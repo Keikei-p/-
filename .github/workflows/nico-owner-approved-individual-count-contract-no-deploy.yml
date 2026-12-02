@@ -1,10 +1,15 @@
 name: NICO approved individual partner count contract (NO DEPLOY)
 on:
   pull_request:
-    branches: [main]
+    branches: [main, integration/sales-shared-screen-eight-tabs-20261119]
     paths:
       - 'functions-partner-workspace/owner-approved-individual-count-input.cjs'
       - 'tests/owner-approved-individual-count-input.test.cjs'
+      - 'functions-partner-workspace/service.cjs'
+      - 'functions-partner-workspace/submission-publication-guard.cjs'
+      - 'functions-partner-workspace/index.js'
+      - 'staging/partner-owner-correction-v3/canonical-entry.cjs'
+      - 'tests/partner-workspace.test.cjs'
       - '.github/workflows/nico-owner-approved-individual-count-contract-no-deploy.yml'
 permissions:
   contents: read
@@ -34,5 +39,17 @@ jobs:
           node --check tests/owner-approved-individual-count-input.test.cjs
           node --test tests/owner-approved-individual-count-input.test.cjs
           echo 'OWNER_APPROVED_INDIVIDUAL_COUNT_CONTRACT_PASS_NO_DEPLOY'
+      - name: Verify shared-catalog input, readback and correction with no Owner switches
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          test -z "$GOOGLE_APPLICATION_CREDENTIALS"
+          test -z "$FIREBASE_TOKEN"
+          node --check functions-partner-workspace/service.cjs
+          node --check functions-partner-workspace/submission-publication-guard.cjs
+          node --check functions-partner-workspace/index.js
+          node --check staging/partner-owner-correction-v3/canonical-entry.cjs
+          node --test --test-name-pattern='shared product input without Owner switches' tests/partner-workspace.test.cjs
       - name: No production changes or actual input acceptance claimed
         run: echo 'PRODUCTION_DEPLOYED=false REAL_PARTNER_INPUT_PROVEN=false SERVICE_WIRING_STILL_REQUIRED=true'
