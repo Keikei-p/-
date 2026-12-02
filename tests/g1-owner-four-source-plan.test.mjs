@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {PREFIX,NAMES,TARGETS,verifyProgress} from '../tools/production/g1-owner-four-metadata-guard.mjs';
 import {CANDIDATE} from '../tools/production/g1-owner-four-review.mjs';
-import {buildSourcePatch,operationPath,executeG1SourcePlan,sourcePlanHash} from '../tools/production/g1-owner-four-source-plan.mjs';
+import {buildSourcePatch,operationPath,executeG1SourcePlan,sourcePlanHash,createG1SourceTransport} from '../tools/production/g1-owner-four-source-plan.mjs';
 
 const clone=x=>JSON.parse(JSON.stringify(x));
 const canon=v=>Array.isArray(v)?v.map(canon):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canon(v[k])])):v;
@@ -67,4 +67,31 @@ test('ambiguous patch failure never retries',async()=>{
 test('progress cannot skip ahead',()=>{
  const f=fixture(),expected=Object.fromEntries(TARGETS.map(n=>[n,f.opts.source]));
  assert.throws(()=>verifyProgress(f.opts.baseline,f.state,expected,[TARGETS[1]]),/PROGRESS_SCOPE/);
+});
+
+test('real transport sends one source PATCH, polls exact LRO and never retries failure',async()=>{
+ const f=fixture(),name=TARGETS[0],op='projects/sales-management-cc116/locations/asia-northeast1/operations/test';
+ const calls=[];
+ const transport=createG1SourceTransport({tokenProvider:async()=> 'test-token',sleep:async()=>{},timeout:()=>undefined,
+  fetchImpl:async(url,opts)=>{calls.push({url,opts});return {status:200,text:async()=>JSON.stringify(opts.method==='PATCH'?{name:op,done:false}:{name:op,done:true,response:{name:PREFIX+name}})}}});
+ assert.deepEqual(await transport.patchSource(name,f.opts.source),{name,done:true});
+ assert.equal(calls.length,2);
+ assert.equal(calls[0].opts.method,'PATCH');assert.equal(calls[1].opts.method,'GET');
+ assert.equal(calls[1].url,'https://cloudfunctions.googleapis.com/v2/'+op);
+ assert.equal(calls[0].opts.redirect,'error');
+ assert.deepEqual(JSON.parse(calls[0].opts.body),buildSourcePatch(name,f.opts.source).body);
+ const failing=createG1SourceTransport({tokenProvider:async()=> 'test-token',sleep:async()=>{},timeout:()=>undefined,
+  fetchImpl:async()=>{throw Error('connection lost')}});
+ await assert.rejects(()=>failing.patchSource(name,f.opts.source),/connection lost/);
+});
+test('generation-fixed source archive read checks bytes and rejects a different hash',async()=>{
+ const f=fixture(),bytes=Buffer.from('mock source archive bytes for test');
+ const sha=createHash('sha256').update(bytes).digest('hex');
+ const calls=[];
+ const transport=createG1SourceTransport({tokenProvider:async()=> 'test-token',timeout:()=>undefined,
+  fetchImpl:async(url,opts)=>{calls.push({url,opts});return new Response(bytes,{headers:{'x-goog-generation':f.opts.source.generation}})}});
+ assert.equal(await transport.verifyArchive(f.opts.source,sha),true);
+ assert.equal(calls[0].opts.method,'GET');
+ assert.ok(calls[0].url.endsWith('alt=media&generation=456'));
+ await assert.rejects(()=>transport.verifyArchive(f.opts.source,'0'.repeat(64)),/ARCHIVE_BYTES/);
 });
