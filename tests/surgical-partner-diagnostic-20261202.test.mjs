@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
-import {gzipSync} from "node:zlib";
-import {ASSET,EXACT_PREVIOUS_VERSION,EXACT_PREVIOUS_GIT_BLOB,validateManifest,uploadReviewedPartnerDiagnostic} from "../tools/hosting/surgical-partner-diagnostic-20261202.mjs";
+import {gunzipSync} from "node:zlib";
+import {ASSET,EXACT_PREVIOUS_VERSION,EXACT_PREVIOUS_GIT_BLOB,EXACT_PREVIOUS_GZIP_SHA256,hostingGzip,validateManifest,uploadReviewedPartnerDiagnostic} from "../tools/hosting/surgical-partner-diagnostic-20261202.mjs";
 const old=execFileSync("git",["show","4e4281500e753e84519d3ff1a78773211250f11f:finance-partner-boundary-check.html"],{maxBuffer:1024*1024});
 const candidate=readFileSync(new URL("../finance-partner-boundary-check.html",import.meta.url));
-const hash=b=>createHash("sha256").update(gzipSync(b,{mtime:0})).digest("hex");
+const hash=b=>createHash("sha256").update(hostingGzip(b)).digest("hex");
 const git=b=>createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
 const entries=["/index.html","/partner-workspace.html","/partner-counts.html","/partner-invite.html","/service-worker.js","/unrelated.js",ASSET,...Array.from({length:26},(_,i)=>"/mock-preserved-"+i+".js")].map((path,i)=>({path,hash:path===ASSET?hash(old):String(i).padStart(64,"a")}));
 function fake(files=entries,version=EXACT_PREVIOUS_VERSION){
@@ -22,7 +22,7 @@ test("exact two reviewed blobs and dry-run GET only",async()=>{
  assert.equal(git(old),EXACT_PREVIOUS_GIT_BLOB);
  assert.equal(git(candidate),"6b573603030a4b50f47751c4c2743f01b5ba2ec3");
  const f=fake();const r=await uploadReviewedPartnerDiagnostic({assetBytes:candidate,originalBytes:old,request:f.request,log:()=>{}});
- assert.equal(r.released,false);assert.equal(r.originalCount,entries.length);assert.deepEqual(f.calls,["GET","GET","GET"]);
+ assert.equal(r.released,false);assert.equal(r.originalCount,entries.length);assert.deepEqual(f.calls,["GET","GET","GET","GET"]);
 });
 test("one replaced asset and every other hash preserved",()=>{
  const {original,next}=validateManifest(entries,new Map([[ASSET,hash(candidate)]]),entries.length,hash(old));
@@ -61,7 +61,7 @@ function releaseFake(mode="ok"){
   }
   if(method==="POST"&&url.startsWith("https://upload-firebasehosting.googleapis.com/upload/")){
    assert.equal(type,"application/octet-stream");
-   assert.deepEqual(body,gzipSync(candidate,{mtime:0}));
+   assert.deepEqual(body,hostingGzip(candidate));
    return {};
   }
   if(method==="PATCH"&&url.includes("/"+created+"?")){
@@ -106,4 +106,26 @@ test("post-release manifest mismatch is detected, never reported as success",asy
  const f=releaseFake("post-hash-mismatch");
  await assert.rejects(uploadReviewedPartnerDiagnostic({assetBytes:candidate,originalBytes:old,request:f.request,release:true,log:()=>{}}),/POST_RELEASE_MANIFEST_MISMATCH/);
  assert.equal(f.calls.filter(c=>c.method==="POST"&&c.url.includes("/releases?versionName=")).length,1);
+});
+
+test("reviewed live gzip is reproduced exactly and both assets roundtrip",()=>{
+ const reviewed="2fb569f88e67321b248724287b50195c5680ba3a2283ac13b3c1224de5b3ac3f";
+ assert.equal(EXACT_PREVIOUS_GZIP_SHA256,reviewed);
+ assert.equal(hash(old),reviewed);
+ for(const bytes of [old,candidate]){
+  const gz=hostingGzip(bytes);
+  assert.equal(gz[9],3);
+  assert.equal(gz.readUInt32LE(4),0);
+  assert.deepEqual(gunzipSync(gz),bytes);
+ }
+});
+test("read-only dry run rejects a concurrent live release",async()=>{
+ const f=fake();let reads=0;
+ const request=async(method,url)=>{
+  if(url.endsWith("/releases?pageSize=1")&&++reads===2)
+   return {releases:[{version:{name:"sites/nico-factory/versions/other"}}]};
+  return f.request(method,url);
+ };
+ await assert.rejects(uploadReviewedPartnerDiagnostic({assetBytes:candidate,originalBytes:old,request,log:()=>{}}),/LIVE_CHANGED_DURING_DRY_RUN/);
+ assert(f.calls.every(x=>x==="GET"));
 });
