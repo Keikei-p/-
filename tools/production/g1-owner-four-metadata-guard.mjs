@@ -34,4 +34,23 @@ export function verifyBefore(saved,fresh,rollbackDescriptions){const a=inventory
 
 function stableTarget(f){const x=JSON.parse(JSON.stringify(f));delete x.updateTime;for(const k of ["build","source","sourceProvenance"])delete x.buildConfig[k];delete x.serviceConfig.revision;return x}
 
-export function verifyAfter(before,after,expectedSources){const a=inventory(before),b=inventory(after);if(!obj(expectedSources))stop("EXPECTED_SOURCE_SET");ensureTargets(Object.keys(expectedSources));for(const n of NAMES){const old=a.get(n),next=b.get(n);if(!TARGETS.includes(n)){if(!same(old,next))stop("NON_TARGET_DRIFT");continue}const prior=identity(old),current=identity(next);if(!same(current.source,storageIdentity(expectedSources[n]))||same(current.source,prior.source)||current.revision===prior.revision||!next.updateTime||next.updateTime===old.updateTime)stop("TARGET_REVISION_OR_SOURCE");if(!same(stableTarget(old),stableTarget(next)))stop("TARGET_CONFIG_DRIFT")}return {updated:4,untouched:20,metadataOnly:true,sourceBytesVerified:false,releaseApproved:false}}
+// A partial rollout may change only an ordered prefix of the four approved targets.
+export function verifyProgress(before,after,expectedSources,completed){
+ const a=inventory(before),b=inventory(after);
+ if(!obj(expectedSources))stop("EXPECTED_SOURCE_SET");
+ ensureTargets(Object.keys(expectedSources));
+ if(!Array.isArray(completed)||completed.length>TARGETS.length||
+    !same(completed,TARGETS.slice(0,completed.length)))stop("PROGRESS_SCOPE");
+ for(const n of NAMES){
+  const old=a.get(n),next=b.get(n);
+  if(!completed.includes(n)){if(!same(old,next))stop("NON_TARGET_DRIFT");continue}
+  const prior=identity(old),current=identity(next);
+  if(!same(current.source,storageIdentity(expectedSources[n]))||same(current.source,prior.source)||
+     current.revision===prior.revision||!next.updateTime||next.updateTime===old.updateTime)stop("TARGET_REVISION_OR_SOURCE");
+  if(!same(stableTarget(old),stableTarget(next)))stop("TARGET_CONFIG_DRIFT");
+ }
+ return {updated:completed.length,untouched:24-completed.length,metadataOnly:true,sourceBytesVerified:false,releaseApproved:false};
+}
+export function verifyAfter(before,after,expectedSources){
+ return verifyProgress(before,after,expectedSources,[...TARGETS]);
+}
