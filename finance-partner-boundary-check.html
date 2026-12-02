@@ -91,7 +91,10 @@ const request=async(url,method,token,data)=>{
   if(response.status===403){
     let error;
     try{error=await response.json();}catch{return {status:"unknown"};}
-    if(error?.error?.status==="PERMISSION_DENIED"&&error.error.code===403)
+    // runQuery returns a one-element error array; document GET returns an object.
+    // Do not treat empty or mixed streaming responses as permission proof.
+    const envelope=Array.isArray(error)?(error.length===1?error[0]:null):error;
+    if(envelope?.error?.status==="PERMISSION_DENIED"&&envelope.error.code===403)
       return {status:"denied"};
     return {status:"unknown"};
   }
