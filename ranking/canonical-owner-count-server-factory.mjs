@@ -41,7 +41,8 @@ export function createCanonicalOwnerCountSnapshot({
   enforcePartnerTabPublication===true&&requireOwnerProductSelection===true;
  return createStagedAtomicOwnerCountLoader({
   db,
-  loadCountsInTransaction:createCanonicalCountTransactionReader({db,clock,zeroSetupLink,includeHistoricalGroups:enforceOwnerSelection}),
+  loadCountsInTransaction:createCanonicalCountTransactionReader({db,clock,zeroSetupLink,includeHistoricalGroups:enforceOwnerSelection,
+   requireOwnerProductSelection}),
   loadPublicationInTransaction:zeroSetupLink===true&&!enforceOwnerSelection?
    createZeroSetupCountPublicationReader({db,verifyCountViewer}):
    createAtomicOwnerPublicationReader({db,FieldValue,verifyCountViewer,includeHistoricalGroups:enforceOwnerSelection}),

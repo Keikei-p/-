@@ -94,7 +94,7 @@ export function createPartnerMonthTransactionReader({
  if(typeof includePrivateCounts!=="boolean")halt();
  if(!db||typeof db.collection!=="function")throw Error("missing server Firestore");
  return async function readPartnerMonthInTransaction({
-  tx,hubCompanyId,partnerCompanyId,month,context
+  tx,hubCompanyId,partnerCompanyId,month,context,sharedHubSource
  }={}){
   if(!tx||typeof tx.get!=="function")halt();
   if(!id(hubCompanyId)||!id(partnerCompanyId)||
@@ -219,6 +219,23 @@ export function createPartnerMonthTransactionReader({
    if([...entries,...summaries].some(row=>Object.hasOwn(row,"ownerProductCounts")||
       Object.hasOwn(row,"ownerProductTotalCount"))){
     if(!includePrivateCounts)halt();
+    if(sharedHubSource!==undefined){
+     // The caller already reads the canonical count-only hub source in this
+     // very transaction. Reuse its projected products; no extra catalog
+     // documents, publication settings or financial fields are needed.
+     const source=await sharedHubSource;
+     if(!source||source.companyId!==hubCompanyId||source.kind!=="own"||
+        source.isComplete!==true||source.consentVerified!==true||
+        source.readTime!==iso||!Array.isArray(source.products)||source.products.length>1000)halt();
+     auditNoFinancialKeys(source);
+     individualPublicCatalog={schema:"nico-reviewed-count-public-catalog-v1",
+      hubCompanyId,products:source.products.map(p=>{
+       if(!p||p.companyId!==hubCompanyId||typeof p.sourceId!=="string"||
+          typeof p.active!=="boolean"||typeof p.name!=="string"||
+          FORBIDDEN_NAME.test(p.name.normalize("NFKC")))halt();
+       return {id:p.sourceId,companyId:hubCompanyId,name:p.name,active:p.active};
+      })};
+    }else{
     const [catalogSnap,visibilitySnap]=await Promise.all([
      tx.get(hub.collection("rankingCountPublicCatalog").doc("shared")),
      tx.get(hub.collection("rankingProductVisibility").doc("shared"))]);
@@ -230,6 +247,7 @@ export function createPartnerMonthTransactionReader({
        catalog.version!==visibility.version||Object.keys(catalog).some(k=>
         !["schema","hubCompanyId","ownerUid","version","createdAt","updatedAt","products"].includes(k)))halt();
     individualPublicCatalog=catalog;
+    }
    }
    // The only two ways to pass are: complete empty month OR every saved
    // entry exactly agrees with the owner company's dated count summary.
