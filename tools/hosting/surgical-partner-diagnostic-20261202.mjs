@@ -166,7 +166,7 @@ export async function uploadReviewedPartnerDiagnostic({
  }
  if([...needed].some(h=>h!==hash)||needed.size>1)throw Error("OLD_LIVE_BLOB_NOT_REUSABLE: abort");
  if(needed.has(hash)){
-  if(typeof uploadUrl!=="string"||uploadUrl!=="https://upload-firebasehosting.googleapis.com/upload/"+created.name)
+  if(typeof uploadUrl!=="string"||uploadUrl!=="https://upload-firebasehosting.googleapis.com/upload/"+created.name+"/files")
    throw Error("UNTRUSTED_UPLOAD_URL");
   await request("POST",uploadUrl+"/"+hash,gz,"application/octet-stream");
  }
