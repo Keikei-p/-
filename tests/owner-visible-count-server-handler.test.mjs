@@ -376,6 +376,45 @@ test("zero-setup rank returns no data if finance-bound publication snapshot cann
  assert.equal((await run(request())).status,503);
 });
 
+test("shared counts skip product ON/OFF while keeping the published tab boundary",async()=>{
+ const f=fake();
+ f.state.delete("companies/hub/rankingProductVisibility/shared");
+ const before=copy([...f.state]);
+ let published=true,verified=true;
+ const run=createStagedOwnerVisibleCountHandler({
+  enabled:true,zeroSetupLink:true,enforcePartnerTabPublication:true,
+  requireOwnerProductSelection:false,db:f.db,auth:f.auth,FieldValue:f.FieldValue,
+  loadAtomicVerifiedCountSnapshot:async({context})=>({
+   input:{...countInput(context),snapshotReadTime:TIME},
+   publication:{serverVerified:verified,zeroSetupVerified:true,ownerSettingsRead:false,
+    productMappingsReviewed:false,ownerUidVerified:true,hubCompanyId:"hub",
+    revision:1,snapshotReadTime:TIME},
+   partnerTabPolicy:{serverVerified:true,ownerUidVerified:true,
+    hubCompanyId:"hub",viewerCompanyId:context.viewerCompanyId,
+    snapshotReadTime:TIME,published,tabs:["product"]}
+  })
+ });
+ const owner=await run(request("hub"));
+ assert.equal(owner.status,200);
+ assert.deepEqual((await owner.json()).summary,{own:2,partner:5,total:7,unidentified:0});
+ const productRequest=()=>request("partner","month=2026-11&tab=product");
+ const partner=await run(productRequest());
+ assert.equal(partner.status,200);
+ const result=await partner.json();
+ assert.equal(result.tab,"product");
+ assert.equal(result.rows[0].count,7);
+ assert.ok(!("summary" in result)&&!("own" in result));
+ assert.doesNotMatch(JSON.stringify(result),/unitPrice|revenue|cashback|10000|20000/);
+ assert.equal((await run(request("partner","month=2026-11&tab=detail"))).status,403);
+ assert.equal((await run(request("partner"))).status,403);
+ published=false;
+ assert.equal((await run(productRequest())).status,403);
+ verified=false;
+ assert.equal((await run(request("hub"))).status,503);
+ assert.deepEqual([...f.state],before);
+ assert.ok(!f.ops.some(op=>op.path?.includes("rankingProductVisibility")));
+});
+
 test("zero-setup response requires a genuine no-settings publication witness, not a fake old setting",async()=>{
  const f=fake();
  for(const override of [

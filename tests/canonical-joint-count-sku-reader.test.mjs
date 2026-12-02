@@ -240,6 +240,24 @@ test("zero-setup reads existing Owner mapping optionally; absent doc never requi
  // The complete-source case without ANY mapping is independently covered
  // by the pure zero-setup count-conservation and Owner publication tests.
 });
+
+test("zero-setup preserves a reviewed combined history ID without an ON switch",()=>{
+ const data=sources();
+ const partner=data.partnerSources[0];
+ partner.products=PARTNER_RANK_SKUS.map((p,i)=>({
+  companyId:"partner",sourceId:p.id,name:p.name,active:true,sortOrder:i
+ }));
+ partner.lines[0].productId="partnerSku05";
+ const historicalId="legacyPartnerSku:partnerSku05";
+ const skuMap={...map,bindings:[{companyId:"partner",productId:"partnerSku05",hubProductId:historicalId}]};
+ const before=structuredClone(data);
+ const input=compose({...data,skuMap,zeroSetupLink:true});
+ const result=buildVerifiedCountDashboard({...input,context});
+ assert.equal(result.productRanking.find(row=>row.id===historicalId).count,5);
+ assert.equal(result.productRanking.find(row=>row.id==="air").count,1);
+ assert.equal(result.summary.total,8);
+ assert.deepEqual(data,before);
+});
 test("zero-setup mode rejects a mismatched role before any mapping or source reading",()=>{
  const invalid={...context,serverVerified:false};
  assert.throws(()=>compose({zeroSetupLink:true,skuMap:null,context:invalid}),

@@ -10,9 +10,10 @@ const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const EMAIL=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const NAME=/^[\p{L}\p{N} 　・ー（）()_.-]{1,60}$/u;
 const DATE=/^\d{4}-\d{2}-\d{2}$/;
-const money=/(?:単価|売上|収益|利益|報酬|[¥￥$€]|\d[\d,]*円)/;
+const money=/(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
+const hasMoneyLabel=x=>money.test(x.normalize("NFKC"));
 const validCompanyName=x=>typeof x==="string"&&x.trim().length>0&&
- x.trim().length<=80&&!money.test(x);
+ x.trim().length<=80&&!hasMoneyLabel(x);
 const clean=x=>typeof x==="string"?x.trim():"";
 function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>false,sharedRankingEnabled=()=>false,
  submissionPublicationEnabled=()=>false,ownerCorrectionReadEnabled=()=>false,
@@ -20,7 +21,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
  if(!db||!getAuth||!FieldValue||!Timestamp||!HttpsError)throw Error("missing_partner_workspace_dependency");
  const fail=(code="permission-denied")=>{throw new HttpsError(code,"権限・入力内容を確認できません。");};
  const verifySubmissionPublication=createPartnerSubmissionPublicationGuard({db});
- const validName=x=>typeof x==="string"&&NAME.test(x)&&!money.test(x);
+ const validName=x=>typeof x==="string"&&NAME.test(x)&&!hasMoneyLabel(x);
  const validDate=x=>{
   if(typeof x!=="string"||!DATE.test(x))fail("invalid-argument");
   const t=Date.parse(x+"T00:00:00Z"),d=new Date(t);
@@ -36,8 +37,8 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   for(const key of KEYS){const n=x[key];if(!Number.isSafeInteger(n)||n<0||n>9999)fail("invalid-argument");counts[key]=n;total+=n;}
   return {counts,total};
  };
- const validPrivateName=x=>typeof x==="string"&&x.trim().length>0&&
- x.trim().length<=80&&!money.test(x);
+ const validPrivateLabel=x=>typeof x==="string"&&x.trim().length>0&&x.trim().length<=80;
+ const validPrivateName=x=>validPrivateLabel(x)&&!hasMoneyLabel(x);
  const validatePrivateCounts=x=>{
   if(!x||typeof x!=="object"||Array.isArray(x)||Object.keys(x).length>100)
     fail("invalid-argument");
@@ -910,9 +911,9 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   const productList=privateProducts.docs.map(sn=>{
    const x=sn.data()||{};
    if(!ID.test(sn.id)||x.companyId!==s.cid||x.origin!=="partner_custom"||
-      x.visibility!=="private"||!validPrivateName(x.name)||typeof x.active!=="boolean")
+      x.visibility!=="private"||!validPrivateLabel(x.name)||typeof x.active!=="boolean")
      fail("data-loss");
-   return {id:sn.id,name:clean(x.name),active:x.active};
+   return {id:sn.id,name:hasMoneyLabel(x.name)?"協力店専用商材（名称非公開）":clean(x.name),active:x.active};
   });
   const privateIdSet=new Set(productList.map(x=>x.id));
   const allowed=new Map();

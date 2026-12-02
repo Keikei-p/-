@@ -127,7 +127,12 @@ export function composeCanonicalMonthlyRankingInput({
     hubSource.isComplete!==true||hubSource.consentVerified!==true||
     !TIME.test(hubSource.readTime||"")||
     !array(hubSource.products))STOP();
- if(includeHistoricalGroups)hubSource={...hubSource,products:withHistoricalCountProducts(hubSource.products,hub,{source:true})};
+ // Preserve existing explicit historical bindings even without a product
+ // selection policy. Unbound historical counts keep their original groups.
+ const hasReviewedHistoricalBinding=zeroSetupLink===true&&
+  (skuMap?.bindings??[]).some(binding=>historicalCountGroup(binding?.hubProductId));
+ if(includeHistoricalGroups||hasReviewedHistoricalBinding)
+  hubSource={...hubSource,products:withHistoricalCountProducts(hubSource.products,hub,{source:true})};
  const sourceProducts=new Map(),hubProducts=new Map();
  const sources=[hubSource,...partnerSources.map(partnerRankingSource)];
  if(!equal(sources.map(s=>s.companyId),context.approvedCompanyIds)||

@@ -505,6 +505,24 @@ test("partner owner adds private products and own counts; hub never learns priva
  assert.equal(shared.totalCount,2);
  assert.deepEqual(db.store.get("records/old"),before);
 });
+test("historical private product amount labels are masked without dropping the count",async()=>{
+ const {db,api,req,zero}=setup(),date="2026-10-31";
+ const team=(await api.manage(req("p",{action:"addTeam",name:"A班"}))).teamId;
+ const staff=(await api.manage(req("p",{action:"addManaged",name:"担当B",teamId:team}))).staffId;
+ const product=(await api.manage(req("p",{action:"addPrivateProduct",name:"独自契約"}))).productId;
+ await api.submit(req("p",{date,staffId:staff,counts:zero(),privateCounts:{[product]:4},expectedVersion:0}));
+ const ref="companies/partner/partnerPrivateProducts/"+product;
+ const previous={...db.store.get(ref),name:"独自契約 ＣＢ ３００００"};
+ db.seed(ref,previous);
+ const result=await api.view(req("p",{date}));
+ assert.deepEqual(result.privateProducts,[{id:product,name:"協力店専用商材（名称非公開）",active:true}]);
+ assert.equal(result.records[0].privateCounts[product],4);
+ assert.doesNotMatch(JSON.stringify(result),/ＣＢ|３００００|30000/);
+ assert.deepEqual(db.store.get(ref),previous);
+ await assert.rejects(api.manage(req("p",{action:"addPrivateProduct",name:previous.name})),
+  error=>error.code==="invalid-argument");
+});
+
 test("private counts can be corrected and product disabled without erasing historical counts",async()=>{
  const {db,api,req,zero}=setup(),date="2026-10-31";
  const team=(await api.manage(req("p",{action:"addTeam",name:"A班"}))).teamId;

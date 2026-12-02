@@ -81,15 +81,13 @@ function sameSet(a,b){
 export function createStagedOwnerVisibleCountHandler({
  enabled=false,auth,db,FieldValue,loadCompleteVerifiedCountInput,
  loadAtomicVerifiedCountSnapshot,loadVerifiedCountContext,zeroSetupLink=false,
- enforcePartnerTabPublication=false
+ enforcePartnerTabPublication=false,requireOwnerProductSelection=true
 }={}){
  if(enabled!==true)return async request=>reply(503,
   {error:"service_disabled"},request?.headers?.get?.("Origin")??"");
  const atomic=typeof loadAtomicVerifiedCountSnapshot==="function";
- // Auto-matching product IDs can never override the Owner's ON/OFF settings
- // when the partner's server-published tabs are enabled.
  const enforceOwnerSelection=zeroSetupLink===true&&
-  enforcePartnerTabPublication===true;
+  enforcePartnerTabPublication===true&&requireOwnerProductSelection===true;
  if(!db||!auth||!FieldValue||
     (!atomic&&typeof loadCompleteVerifiedCountInput!=="function"))
   throw Error("trusted server count dependencies missing");
@@ -200,8 +198,6 @@ export function createStagedOwnerVisibleCountHandler({
        publication.ownerUidVerified!==true||
        publication.snapshotReadTime!==input.snapshotReadTime))
     throw new Block();
-   // Publishing a count is separate from storing its immutable original.
-   // Shared product names may be auto-matched, but Owner OFF always wins.
    const result=zeroSetupLink===true&&!enforceOwnerSelection?
     buildVerifiedCountDashboard(rankingInput):
     buildOwnerVisibleCountRanking({input:rankingInput,publication});
