@@ -8,7 +8,7 @@
  * supplied previousCounts). OFF counts are immutable, not silently reset.
  */
 const {allowedPartnerCategories}=require("./approved-published-categories.cjs");
-const {reconcileOwnerApprovedIndividualCounts}=require("./owner-approved-individual-count-input.cjs");
+const {reconcileOwnerApprovedIndividualCounts,readSharedCountProducts}=require("./owner-approved-individual-count-input.cjs");
 // Strict old 光/AIR combined names only. Generic "旧合算"/"未分類" alone
 // never authorizes an unrelated partner count input or publish target.
 const LEGACY_COMBINED_LIGHT_AIR=/(?:^|[\s（(])(?:SB|ソフトバンク)?光\s*[/／・]\s*(?:AIR|エアー)(?=$|[\s）)（(])/i;
@@ -105,7 +105,7 @@ function validatePolicy({hubId,partnerId,ownerUid,visibility,mapping,products}){
  for(const key of published)allowed.add(key);
  return {allowed,version:visibility.version};
 }
-function createPartnerSubmissionPublicationGuard({db}={}){
+function createPartnerSubmissionPublicationGuard({db,requireOwnerProductSelection=true}={}){
  if(typeof db?.collection!=="function")deny();
  return async function verify({tx,scope,previousCounts,nextCounts,individual}={}){
   if(typeof tx?.get!=="function"||!scope||
@@ -115,6 +115,25 @@ function createPartnerSubmissionPublicationGuard({db}={}){
   const before=counts(previousCounts),after=counts(nextCounts);
   const hub=db.collection("companies").doc(scope.hubId);
   const partner=db.collection("companies").doc(scope.cid);
+  if(requireOwnerProductSelection===false){
+   const [hs,ps,rs]=await Promise.all([
+    tx.get(hub),tx.get(partner),tx.get(db.collection("partnerRelations").doc(scope.cid))
+   ]);
+   const h=snap(hs),p=snap(ps),r=snap(rs);
+   if(!obj(h)||!id(h.ownerUid)||h.active!==true||
+      (h.companyKind!=null&&!["internal","direct"].includes(h.companyKind))||
+      !obj(p)||p.companyKind!=="partner"||p.active!==true||p.hubCompanyId!==scope.hubId||
+      !obj(r)||r.hubCompanyId!==scope.hubId||r.partnerCompanyId!==scope.cid||
+      r.active!==true||r.countSharingApproved!==true)deny();
+   const result=individual===undefined?undefined:reconcileOwnerApprovedIndividualCounts({
+    scope:{...scope,ownerUid:h.ownerUid},
+    sharedProducts:await readSharedCountProducts({tx,db,hubId:scope.hubId}),
+    previous:individual.previous,requested:individual.requested
+   });
+   return Object.freeze({verified:true,publicationVersion:0,
+    enabledCategories:KEYS,
+    ...(result===undefined?{}:{individual:result})});
+  }
   const [hubSnap,partnerSnap,relationSnap,visibilitySnap,mappingSnap,publicCatalogSnap]=
    await Promise.all([
     tx.get(hub),tx.get(partner),
