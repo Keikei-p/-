@@ -45,8 +45,10 @@ test("fresh partner owner with company GET denied can prove same-hub finance GET
     JSON.parse(opts.body)?.structuredQuery?.from?.[0]?.collectionId:
     pathname.includes("/products/")?"products":"records";
   rawFinance.push({token,name,method:opts.method,body:opts.body,url});
-  if(token==="partner-token")
-   return response(403,{error:{code:403,status:"PERMISSION_DENIED"}});
+  if(token==="partner-token"){
+   const denied={error:{code:403,status:"PERMISSION_DENIED"}};
+   return response(403,opts.method==="POST"?[denied]:denied);
+  }
   if(opts.method==="POST")
    return response(200,[{document:{name:base+name+"/"+name+"-sample",
     fields:{companyId:{stringValue:hub}}}}]);
@@ -115,4 +117,29 @@ test("unrelated partner, unverified Hub inventory or forged workspace never prod
  assert.match(htmlSource,/ownerHandoff\.company!==account\.company/);
  assert.match(htmlSource,/ownerHandoff\?\.company===account\.company/);
  assert.doesNotMatch(htmlSource,/localStorage|sessionStorage|console\.log\(/);
+});
+
+test("403 classification requires a single exact permission-denied envelope",async()=>{
+ const requestSource=browser.match(/const request=async\(url,method,token,data\)=>\{[\s\S]*?\n\};/);
+ assert.ok(requestSource);
+ let reply;
+ const request=runInNewContext(requestSource[0]+"\nrequest;",{
+  BASE:"https://firestore.googleapis.com/v1/"+base.slice(0,-1),
+  URL,fetch:async()=>reply
+ });
+ const url="https://firestore.googleapis.com/v1/"+base+"products/sample";
+ const denied={error:{code:403,status:"PERMISSION_DENIED"}};
+ for(const [status,body,expected] of [
+  [403,denied,"denied"],[403,[denied],"denied"],
+  [403,[],"unknown"],[403,[denied,{document:{}}],"unknown"],
+  [403,[denied,denied],"unknown"],[403,null,"unknown"],
+  [403,[{error:{code:403,status:"SERVICE_DISABLED"}}],"unknown"],
+  [403,{error:{code:401,status:"PERMISSION_DENIED"}},"unknown"],
+  [401,denied,"unknown"],[200,denied,"allowed"]
+ ]){
+  reply=response(status,body);
+  assert.equal((await request(url,"GET","test-token")).status,expected);
+ }
+ reply={status:403,json:async()=>{throw Error("invalid JSON")}};
+ assert.equal((await request(url,"GET","test-token")).status,"unknown");
 });
