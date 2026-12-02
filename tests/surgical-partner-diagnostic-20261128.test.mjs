@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {gzipSync} from "node:zlib";
 import {ASSET,EXACT_PREVIOUS_VERSION,EXACT_PREVIOUS_GIT_BLOB,validateManifest,uploadReviewedPartnerDiagnostic} from "../tools/hosting/surgical-partner-diagnostic-20261128.mjs";
 const old=execFileSync("git",["show","23f0f2d52be3590afe3dc0433fa037a51501be99:finance-partner-boundary-check.html"],{maxBuffer:1024*1024});
-const candidate=readFileSync(new URL("../finance-partner-boundary-check.html",import.meta.url));
+// Historical release contract: verify the actual reviewed November 28 bytes, not a later working-tree diagnostic.
+const candidate=execFileSync("git",["show","4e4281500e753e84519d3ff1a78773211250f11f:finance-partner-boundary-check.html"],{maxBuffer:1024*1024});
 const hash=b=>createHash("sha256").update(gzipSync(b,{mtime:0})).digest("hex");
 const git=b=>createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
 const entries=["/index.html","/partner-workspace.html","/partner-counts.html","/partner-invite.html","/service-worker.js","/unrelated.js",ASSET].map((path,i)=>({path,hash:path===ASSET?hash(old):String(i).padStart(64,"a")}));
