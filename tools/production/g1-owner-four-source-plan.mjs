@@ -3,6 +3,7 @@
  * verified source archive reader and authenticated transport must be supplied
  * by the existing manual release gate. No CLI entry point or credentials.
  */
+import {createHash} from 'node:crypto';
 import {PROJECT,REGION,PREFIX,TARGETS,verifyProgress} from './g1-owner-four-metadata-guard.mjs';
 import {CANDIDATE} from './g1-owner-four-review.mjs';
 function stop(code){throw Error("STOP_G1_APPLY_"+code)}
@@ -18,7 +19,7 @@ async function runApprovedSequence({baseline,source,transport,checkProgress,veri
  for(const name of TARGETS){
   if(now()>=plan.expiresAt)stop("APPROVAL_EXPIRED");
   checkProgress(baseline,await transport.getInventory(),expected,[...completed]);
-  await verifyArchive(fixed);
+  if(await verifyArchive(fixed,plan.archiveSha256)!==true)stop('ARCHIVE_UNVERIFIED');
   if(await authorize(plan,name)!==true)stop("EXTERNAL_APPROVAL");
   if(now()>=plan.expiresAt)stop("APPROVAL_EXPIRED");
   // No retry of an ambiguous write. An exception stops all following writes.
@@ -28,6 +29,13 @@ async function runApprovedSequence({baseline,source,transport,checkProgress,veri
  }
  return {updated:completed,metadataVerified:true,realAccountE2EVerified:false,releaseComplete:false};
 }
+function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));return v}
+const hash=v=>createHash('sha256').update(JSON.stringify(canonical(v))).digest('hex');
+export function sourcePlanHash(plan){const {planHash,...fields}=plan;return hash(fields)}
 export async function executeG1SourcePlan(options){
+ const {plan,baseline,review}=options??{};
+ if(!plan||!review||review.candidate!==CANDIDATE||review.metadataAndPackageVerified!==true||review.safeToApply!==false||!Array.isArray(baseline?.functions)||!(/^[0-9a-f]{64}$/.test(plan.archiveSha256??''))||!(/^[0-9a-f]{64}$/.test(review.planHash??''))||plan.reviewHash!==review.planHash||plan.planHash!==sourcePlanHash(plan))stop('REVIEW_BINDING');
+ const actualBaseline=hash([...baseline.functions].sort((a,b)=>a.name.localeCompare(b.name)));
+ if(plan.baselineHash!==actualBaseline||review.baselineHash!==actualBaseline)stop('BASELINE_BINDING');
  return runApprovedSequence({...options,checkProgress:verifyProgress});
 }
