@@ -8,11 +8,11 @@ export const PREFIX="projects/sales-management-cc116/locations/asia-northeast1/f
 
 export const CODEBASE="ranking-owner-approvals";
 
-export const TARGETS=["getOwnerProductVisibility","setOwnerProductVisibility","getOwnerReviewedSkuMapping","setOwnerReviewedSkuMapping"];
+export const TARGETS=Object.freeze(["getOwnerProductVisibility","setOwnerProductVisibility","getOwnerReviewedSkuMapping","setOwnerReviewedSkuMapping"]);
 
-export const NAMES=["getOwnerProductVisibility","setOwnerProductVisibility","getOwnerReviewedSkuMapping","setOwnerReviewedSkuMapping","acceptPartnerCompanyInvitation","acceptPartnerWorkspaceInvite","approvePartnerQuickCounts","correctHubPartnerCounts","createPartnerCompanyInvitation","getPartnerQuickCounts","getPartnerWorkspace","getRankingOwnerConsentStatus","getVerifiedJointCountRanking","listHubPartnerCounts","managePartnerWorkspace","previewPartnerCompanyInvitation","sendMissingReportReminders","setRankingOwnerConsent","submitPartnerQuickCounts","submitPartnerWorkspaceCounts","getOwnerPartnerTabPublication","getPartnerPublishedOptionalTab","getPartnerPublishedTabs","setOwnerPartnerTabPublication"];
+export const NAMES=Object.freeze(["getOwnerProductVisibility","setOwnerProductVisibility","getOwnerReviewedSkuMapping","setOwnerReviewedSkuMapping","acceptPartnerCompanyInvitation","acceptPartnerWorkspaceInvite","approvePartnerQuickCounts","correctHubPartnerCounts","createPartnerCompanyInvitation","getPartnerQuickCounts","getPartnerWorkspace","getRankingOwnerConsentStatus","getVerifiedJointCountRanking","listHubPartnerCounts","managePartnerWorkspace","previewPartnerCompanyInvitation","sendMissingReportReminders","setRankingOwnerConsent","submitPartnerQuickCounts","submitPartnerWorkspaceCounts","getOwnerPartnerTabPublication","getPartnerPublishedOptionalTab","getPartnerPublishedTabs","setOwnerPartnerTabPublication"]);
 
-export const JOINT_FLAGS=["NICO_JOINT_COUNT_RANKING_ENABLED","NICO_JOINT_ZERO_SETUP_COUNT_LINK_ENABLED","NICO_PARTNER_TAB_SERVER_GUARD_VERIFIED"];
+export const JOINT_FLAGS=Object.freeze(["NICO_JOINT_COUNT_RANKING_ENABLED","NICO_JOINT_ZERO_SETUP_COUNT_LINK_ENABLED","NICO_PARTNER_TAB_SERVER_GUARD_VERIFIED"]);
 
 function stop(code){throw Error("STOP_G1_"+code)}
 
