@@ -16,7 +16,7 @@
  */
 import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
-import {gzipSync} from "node:zlib";
+import {gzipSync,gunzipSync} from "node:zlib";
 import {createRequire} from "node:module";
 import {execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
@@ -32,6 +32,17 @@ const ORIGINAL_GIT_COMMIT="4e4281500e753e84519d3ff1a78773211250f11f";
 const gitBlob=b=>createHash("sha1").update("blob "+b.length+String.fromCharCode(0))
  .update(b).digest("hex");
 const sha256=b=>createHash("sha256").update(b).digest("hex");
+// Independently observed live compressed hash, reproduced from the reviewed old Git blob.
+// Fixed level and OS header reproduce the prior Linux Hosting upload on Windows.
+export const EXACT_PREVIOUS_GZIP_SHA256="2fb569f88e67321b248724287b50195c5680ba3a2283ac13b3c1224de5b3ac3f";
+export function hostingGzip(bytes){
+ const gz=gzipSync(bytes,{level:6,mtime:0});
+ if(gz.length<18||gz[0]!==31||gz[1]!==139||gz[2]!==8||gz[3]!==0||
+    gz.readUInt32LE(4)!==0)throw Error("UNEXPECTED_GZIP_HEADER");
+ gz[9]=3;
+ if(!gunzipSync(gz).equals(bytes))throw Error("GZIP_ROUNDTRIP_FAILED");
+ return gz;
+}
 
 export function validateManifest(oldFiles, additions, expectedCount,reviewedOldHash) {
  if(!Array.isArray(oldFiles)||!Number.isSafeInteger(expectedCount)||expectedCount<1||
@@ -66,7 +77,8 @@ export async function uploadReviewedPartnerDiagnostic({
 }){
  if(!Buffer.isBuffer(originalBytes)||gitBlob(originalBytes)!==EXACT_PREVIOUS_GIT_BLOB)
    throw Error("OLD_DIAGNOSTIC_BLOB_UNREVIEWED");
- const oldHash=sha256(gzipSync(originalBytes,{mtime:0}));
+ const oldHash=sha256(hostingGzip(originalBytes));
+ if(oldHash!==EXACT_PREVIOUS_GZIP_SHA256)throw Error("REVIEWED_GZIP_REPRODUCTION_FAILED");
  if(!Buffer.isBuffer(assetBytes)||gitBlob(assetBytes)!=="6b573603030a4b50f47751c4c2743f01b5ba2ec3"||
    !assetBytes.toString("utf8").includes("getIdToken(true)")||
    !assetBytes.toString("utf8").includes("mask.fieldPaths")||
@@ -75,7 +87,7 @@ export async function uploadReviewedPartnerDiagnostic({
    !assetBytes.toString("utf8").includes("signInWithEmailAndPassword(auth,email,password)")||
    /submitPartnerWorkspaceCounts|setDoc\(|updateDoc\(|deleteDoc\(/.test(assetBytes.toString("utf8")))
    throw Error("INVALID_READ_ONLY_DIAGNOSTIC_ASSET");
- const gz=gzipSync(assetBytes,{mtime:0});
+ const gz=hostingGzip(assetBytes);
  const hash=createHash("sha256").update(gz).digest("hex");
  const url=s=>BASE+s;
  const latest=async()=>{
@@ -126,7 +138,10 @@ export async function uploadReviewedPartnerDiagnostic({
  const {next,original}=validateManifest(files,new Map([[ASSET,hash]]),files.length,oldHash);
  log("Verified live version and original files: "+sourceName+" / "+original.size);
  log("Only replaced path: "+ASSET+" (all other live assets unchanged)");
- if(!release) return {released:false,sourceName,originalCount:original.size,newHash:hash};
+ if(!release){
+  if(await latest()!==sourceName)throw Error("LIVE_CHANGED_DURING_DRY_RUN");
+  return {released:false,sourceName,originalCount:original.size,newHash:hash};
+ }
  if(await latest()!==sourceName)throw Error("LIVE_CHANGED_BEFORE_CREATE");
  const created=await request("POST",url("/sites/"+SITE+"/versions"),{config:source.config});
  if(!allowedVersion.test(created?.name)||created.status!=="CREATED")
@@ -243,17 +258,25 @@ async function run(){
  if(args.includes("--dry-run")&&release)throw Error("CONFLICTING_FLAGS");
  if(release&&process.env.NICO_FINANCE_DIAGNOSTIC_RELEASE_CONFIRMATION!=="CONFIRM_REPLACE_PARTNER_DIAGNOSTIC_ONLY_20261202")
   throw Error("RELEASE_CONFIRMATION_REQUIRED");
- if(!process.env.GOOGLE_APPLICATION_CREDENTIALS)
-  throw Error("GOOGLE_APPLICATION_CREDENTIALS_REQUIRED");
- const require=createRequire(new URL("../../functions/package.json",import.meta.url));
- const {applicationDefault}=require("firebase-admin/app");
- const credential=applicationDefault();
+ // A short-lived operator token is accepted for GET-only dry-run, never release.
+ const readOnlyToken=process.env.NICO_READONLY_TOKEN;
+ if(release&&readOnlyToken)throw Error("READ_ONLY_TOKEN_RELEASE_BLOCKED");
+ let credential;
+ if(!readOnlyToken){
+  if(!process.env.GOOGLE_APPLICATION_CREDENTIALS)
+   throw Error("GOOGLE_APPLICATION_CREDENTIALS_REQUIRED");
+  const require=createRequire(new URL("../../functions/package.json",import.meta.url));
+  const {applicationDefault}=require("firebase-admin/app");
+  credential=applicationDefault();
+ }
  const request=async(method,url,body=null,type="application/json")=>{
   if(!(url.startsWith(BASE+"/sites/"+SITE+"/")||
         url.startsWith("https://upload-firebasehosting.googleapis.com/upload/sites/"+SITE+"/versions/")))
    throw Error("UNAPPROVED_HOSTING_ENDPOINT");
-  const {access_token}=await credential.getAccessToken();
+  if(!release&&method!=="GET")throw Error("DRY_RUN_WRITE_BLOCKED");
+  const access_token=readOnlyToken||(await credential.getAccessToken()).access_token;
   const headers={Authorization:"Bearer "+access_token};
+  if(readOnlyToken)headers["x-goog-user-project"]=PROJECT;
   if(body!==null)headers["Content-Type"]=type;
   const opts={method,headers,redirect:"error"};
   if(body!==null)opts.body=type==="application/octet-stream"?body:JSON.stringify(body);
