@@ -57,9 +57,11 @@ function releaseFake(mode="ok"){
   if(method==="POST"&&url.endsWith("/"+created+":populateFiles")){
    expected=body.files;
    return {uploadRequiredHashes:[mode==="old-blob-missing"?entries[0].hash:hash(candidate)],
-    uploadUrl:"https://upload-firebasehosting.googleapis.com/upload/"+(mode==="wrong-upload-url"?"sites/nico-factory/versions/other":created)};
+    uploadUrl:mode==="wrong-upload-host"?"https://untrusted.invalid/upload/"+created+"/files":
+     "https://upload-firebasehosting.googleapis.com/upload/"+(mode==="wrong-upload-url"?"sites/nico-factory/versions/other":created)+(mode==="missing-files-suffix"?"":"/files")+(mode==="upload-query"?"?unexpected=1":"")};
   }
   if(method==="POST"&&url.startsWith("https://upload-firebasehosting.googleapis.com/upload/")){
+   assert.equal(url,"https://upload-firebasehosting.googleapis.com/upload/"+created+"/files/"+hash(candidate));
    assert.equal(type,"application/octet-stream");
    assert.deepEqual(body,hostingGzip(candidate));
    return {};
@@ -128,4 +130,13 @@ test("read-only dry run rejects a concurrent live release",async()=>{
  };
  await assert.rejects(uploadReviewedPartnerDiagnostic({assetBytes:candidate,originalBytes:old,request,log:()=>{}}),/LIVE_CHANGED_DURING_DRY_RUN/);
  assert(f.calls.every(x=>x==="GET"));
+});
+
+test("official upload endpoint binds site, version, files suffix and hash; rejects malformed endpoints",async()=>{
+ for(const mode of ["wrong-upload-url","wrong-upload-host","missing-files-suffix","upload-query"]){
+  const f=releaseFake(mode);
+  await assert.rejects(uploadReviewedPartnerDiagnostic({assetBytes:candidate,originalBytes:old,request:f.request,release:true,log:()=>{}}),/UNTRUSTED_UPLOAD_URL/);
+  assert.equal(f.calls.some(c=>c.url.startsWith("https://upload-firebasehosting.googleapis.com/")||c.url.startsWith("https://untrusted.invalid/")),false);
+  assert.equal(f.calls.some(c=>c.method==="POST"&&c.url.includes("/releases?versionName=")),false);
+ }
 });
