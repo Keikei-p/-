@@ -1,0 +1,25 @@
+name: NICO portable operator offline checks (NO DEPLOY)
+on:
+  pull_request:
+    paths:
+      - 'tools/production/nico-cloud-shell-operator-003.py'
+      - 'tests/nico-cloud-shell-operator-003-test.py'
+      - '.github/workflows/nico-cloud-shell-operator-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      GOOGLE_APPLICATION_CREDENTIALS: ''
+      FIREBASE_SERVICE_ACCOUNT_JSON: ''
+      GH_TOKEN: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and test new operator only
+        run: |
+          python3 -m py_compile tools/production/nico-cloud-shell-operator-003.py
+          python3 tests/nico-cloud-shell-operator-003-test.py
