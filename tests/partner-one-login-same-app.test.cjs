@@ -39,7 +39,8 @@ test("verified partner profiles enter the existing count-only app before interna
 test("partner view is inside same app but legacy finance children are inaccessible",()=>{
  assert.match(index,/<main id="appScreen">/);
  assert.match(index,/id="partnerInlineWorkspace"/);
- assert.match(index,/#appScreen\[data-partner-count-only="true"\] > :not\(\.user-bar\):not\(#partnerInlineWorkspace\)\{display:none!important\}/);
+ assert.match(index,/#appScreen\[data-partner-count-only="true"\] > :not\(\.user-bar\)\{display:none!important\}/);
+ assert.match(index,/\[data-shared-sales-mounted="true"\] > :is\(#recordManagement,#dashboard\)/);
  assert.match(index,/appScreen\.dataset\.partnerCountOnly="true"/);
  assert.match(index,/stopRealtimeListeners\(\)/);
  assert.match(index,/const partnerInlineManage = httpsCallable\(partnerCountFunctions,"managePartnerWorkspace"\)/);

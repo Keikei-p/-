@@ -31,6 +31,8 @@ on:
       - tests/partner-month-readonly-loader.test.mjs
       - tests/verified-dual-count-dashboards.test.mjs
       - tests/partner-one-login-same-app.test.cjs
+      - tests/partner-owner-individual-browser.cjs
+      - tests/sales-self-dashboard-frozen.test.mjs
       - firebase.partner-tabs.json
       - functions-ranking-approvals/ranking/published-partner-tab-server.mjs
       - ranking/owner-visible-count-atomic-loader.mjs
@@ -54,7 +56,7 @@ permissions:
 jobs:
   read-only-joint-ui:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -110,7 +112,21 @@ jobs:
           const fs=require("node:fs"),cp=require("node:child_process"),assert=require("node:assert/strict");
           const base=process.env.BASE_REF;
           const changed=cp.execFileSync("git",["diff","--name-only",base,"HEAD"],{encoding:"utf8"}).trim().split("\n").filter(Boolean);
+          const presentationOnly=[
+            "index.html",
+            "tests/main-company-code-entry.test.mjs",
+            "tests/partner-one-login-same-app.test.cjs",
+            "tests/partner-owner-individual-browser.cjs",
+            "tests/partner-same-app-auth-status.test.mjs",
+            "tests/sales-self-dashboard-frozen.test.mjs",
+            ".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"
+          ];
+          const approvedSource="e2efba151978e506012095167fa86bab0f60b201";
+          cp.execFileSync("git",["merge-base","--is-ancestor",approvedSource,"HEAD"]);
+          const sourceDiff=cp.execFileSync("git",["diff","--name-only",approvedSource,"HEAD"],{encoding:"utf8"}).trim().split("\n").filter(Boolean);
+          assert(sourceDiff.every(x=>presentationOnly.includes(x)),"Previously staged code drift: "+sourceDiff.join(","));
           const allowed=new Set([
+            ...presentationOnly,
             "functions-partner-workspace/service.cjs",
             "functions-partner-workspace/index.js",
             "functions-partner-workspace/submission-publication-guard.cjs",
@@ -140,7 +156,7 @@ jobs:
             ".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"
           ]);
           assert(changed.every(x=>allowed.has(x)),"Unexpected stacked change: "+changed.join(","));
-          for(const p of ["index.html","firestore.rules","firebase.json","functions/index.js","functions-partner-workspace/workspace-identity.cjs","functions-partner-tabs/partner-tab-publication-store.mjs"]){
+          for(const p of ["firestore.rules","firebase.json","functions/index.js","functions-partner-workspace/workspace-identity.cjs","functions-partner-tabs/partner-tab-publication-store.mjs"]){
             const old=cp.execFileSync("git",["show",base+":"+p],{maxBuffer:8*1024*1024});
             assert(fs.readFileSync(p).equals(old),"Protected source drift: "+p);
           }
@@ -150,6 +166,15 @@ jobs:
           console.log("EXACT_STACKED_SCOPE_AND_PROTECTED_SOURCE_PASS");
           NODE
           node --test tests/sales-self-dashboard-frozen.test.mjs tests/nico-login-every-open-existing-ui.test.cjs tests/isolated-joint-count-function-package.test.mjs tests/canonical-hub-owner-package.test.mjs tests/current-owner-correction-package.test.mjs
+      - name: Verify the common form and dashboard in an isolated browser (NO DEPLOY)
+        if: github.head_ref == 'fix/shared-count-catalog-no-owner-on' && github.base_ref == 'integration/sales-shared-screen-eight-tabs-20261119'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/partner-same-app-auth-status.test.mjs tests/main-company-code-entry.test.mjs
+          npm install --prefix "$RUNNER_TEMP/nico-shared-ui" --ignore-scripts --no-audit --no-fund --package-lock=false playwright@1.65.1
+          "$RUNNER_TEMP/nico-shared-ui/node_modules/.bin/playwright" install --with-deps chromium
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/nico-shared-ui/node_modules/playwright" node tests/partner-owner-individual-browser.cjs
       - name: Preserve self finance and verify the isolated integration package
         if: github.head_ref == 'integration/sales-shared-screen-eight-tabs-20261119'
         run: >-
