@@ -18,7 +18,7 @@ pwsh -NoProfile -File .\tools\production\Invoke-NicoRelease003.ps1 `
 
 1. 隔離環境で固定候補を確認する。旧Rulesの公式URLでは既に許可されている本来の業務だけを使い、安全な協力店件数の読込・正規保存・訂正、既存自社の通常動作、実iPhone・Android・旧PWAを確認する。保存・訂正は実際に必要な業務操作に限る。既存経路で安全性・互換性を実証できない場合は保留し、影響範囲をOwnerと独立査読者に提示する。この段階のランナーにFunctions・Hostingの書き込み経路はない。
 2. バックアップ・隔離復元と元データ保全を確認し、Open中の #832 に匿名化した証拠と費用をまとめる。候補Rulesの準備・独立承認は #833 の固定計画 `78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee` を使用する。24関数が未変更、正規業務と実機確認が合格、税込500円と復旧費、排他的な手動切替窓が確認できたら `-Mode RulesWindow -ApprovalCommentId <ID>` を実行する。GETのみで旧Rules blob・固定復旧先・24関数を照合する。
-3. 条件成立後、#834 の現行版を独立人間レビュー・CI合格・手動承認したうえでmainへ取り込む。追加した RulesApply/RulesVerify/RulesReconcile/RulesRollback は同じ PowerShell ランナーを使う。下記の手順でRulesを独立切替する。切替前後でRulesの識別子、実ユーザー認証、Ownerの許可と協力店の拒否、件数の通常動作、原票保全を照合する。候補を公開した実Ruleset名・blob・更新時刻以降の本人証跡が次のゲートとなる。既存目標や有効兼務者が実在しない場合は未実証の区分と独立審査結果を記録する。架空作成・停止者復活・証拠の真偽値の捏造は禁止。
+3. 条件成立後、#834 の現行版を独立査読・CI合格・管理者手動承認したうえでmainへ取り込む。追加した RulesApply/RulesVerify/RulesReconcile/RulesRollback は同じ PowerShell ランナーを使う。下記の手順でRulesを独立切替する。切替前後でRulesの識別子、実ユーザー認証、Ownerの許可と協力店の拒否、件数の通常動作、原票保全を照合する。候補を公開した実Ruleset名・blob・更新時刻以降の本人証跡が次のゲートとなる。既存目標や有効兼務者が実在しない場合は未実証の区分と独立審査結果を記録する。架空作成・停止者復活・証拠の真偽値の捏造は禁止。
 
 ### #832のOwner承認記録
 
@@ -66,6 +66,14 @@ Functions操作応答の喪失や状態不明時は `-Mode FunctionReconcile` �
 
 ## RELEASE-READY-006（ChatGPT引継ぎ / 未公開）
 
-- `RulesApply -ApprovalCommentId <ID>` は現行Rules・固定候補blob・計画・24関数・Hosting版を照合し、READYバックアップ、隔離全ID/fields復元証拠、排他的業務書込停止窓、切替前後の全原票fingerprintを要求。手動確認文字列を表示する。Ownerの#832承認JSONに `rulesCutover.reviewedMainSha`（実main）、`reviewedPrHead`（#834の独立承認済み最終head）、`originals:{mode:"authenticated-readonly",restoreEvidenceSha256,isolatedFieldsAndIdsRestored:true,exclusiveBusinessWriteWindow:true,maxDocuments,reviewedAt}` を追加する。復元元ログが不明なら停止。読み取り回数の費用も承認済み予算に含める。maxDocumentsは実件数を覆う10000以下の承認値。GitHub上の#834独立人間APPROVEDレビューを最終headで照合し、mainへのレビュー済みマージとclean checkoutを要求する。AI自身のコメントを独立人間承認に数えない。
+- `RulesApply -ApprovalCommentId <ID>` は現行Rules・固定候補blob・計画・24関数・Hosting版を照合し、READYバックアップ、隔離全ID/fields復元証拠、排他的業務書込停止窓、切替前後の全原票fingerprintを要求。手動確認文字列を表示する。Ownerの#832承認JSONに `rulesCutover.reviewedMainSha`（実main）、`reviewedPrHead`（#834の独立承認済み最終head）、`originals:{mode:"authenticated-readonly",restoreEvidenceSha256,isolatedFieldsAndIdsRestored:true,exclusiveBusinessWriteWindow:true,maxDocuments,reviewedAt}` を追加する。復元元ログが不明なら停止。読み取り回数の費用も承認済み予算に含める。maxDocumentsは実件数を覆う10000以下の承認値。GitHub上の#834独立人間APPROVEDレビュー、または下記の一人開発用独立監査を最終headで照合し、管理者によるmainへのレビュー済み手動マージとclean checkoutを要求する。実装者自身のコメントを独立承認に数えない。
 - 変更するのはfirebaserulesのruleset作成とactive releaseの参照のみ。Firestore文書書込は0。切替直後の `AUTHENTICATED_PROOF_PENDING` は公開合格ではない。Owner/協力店実認証・独立UID・金額境界・原票保全を確認した別のOwner承認コメントで `RulesVerify` を実行。`RULES_VERIFIED` のジャーナル証跡と一致する場合だけFunctionStageに進む。
 - 通信断は同じ計画の `RulesReconcile`。作成先不明、他作業者の更新、不明な実状態では停止し、盲目的に再POST/PATCHしない。`RulesRollback` は実適用先/元Rules/24関数とHostingの未変更を確認できる最初の段階のみ対応し、`approvedForRulesRollback:true` と `rollbackReviewSha256` を同一承認計画に要求する。Functions/Hosting変更後の復旧は既存逆順復旧で依存機能を閉じ、別途独立審査を要する。Rules APIに原子的CASがないため排他的運用窓は必須。実適用・復旧・本人証跡・請求は未確認。
+
+## RELEASE-READY-007：一人開発者の手動承認経路（未公開）
+
+既存 `docs/SALES_SAFE_CUTOVER.md` は一人開発時の管理者手動マージを認める。別のGitHub利用者の追加を必須としない。ただし独立監査・実環境証跡・費用・復旧・手動確認は省略不可。従来の適格な別人のGitHub APPROVEDも有効。最新headのCHANGES_REQUESTEDが残る場合はどちらも停止する。
+
+一人開発時は実装に参加していないMuseが、最終head・固定候補・実証跡を独立監査する。匿名化した実監査報告JSONを既存rr005の `functions-plan.json` と同じディレクトリの `independent-review.json` として保存する。報告のschemaは `nico-independent-release-review-v1`、reviewerは `Muse`、repositoryは `Keikei-p/-`、prは数値834、reviewedHeadは実際に監査した最終head、candidate/ candidateRulesBlob/ functionsPlanSha256/ rulesPlanHashは固定の実計画と一致。独立実査結果に応じて result、independentOfImplementation、blockingFindings、reviewedAt、evidenceSha256、checks（rulesReleaseRecovery, functionStagesRecovery, compatibilityAndOldClients, financeBoundary, backupRestore, costEvidence, releaseGateIntegrity）を記録する。すべての必要証跡が成立したときだけPASS、blockingFindings空、independentOfImplementation=true。financeBoundaryは切替前の実証・候補検証・対象不存在の扱いと切替後必須ゲートを審査するもので、切替後の実証を前倒しでPASSにしない。未確認はUNVERIFIED、阻害事項があれば列挙し、実装者が自作した報告を代用しない。
+
+Ownerが内容を確認し、#832の既存承認JSONに `rulesCutover.soloOwnerIndependentReview` として `{mode:"owner-accepted-independent-audit",ownerAccepted:true,reviewer:"Muse",reviewedHead:実監査SHA,reportSha256:実ファイルSHA256}` を追加する。これはOwnerが独立報告を確認したという証跡であり、Museの暗号学的な本人認証ではない。ローカルの報告ファイルとSHA、固定計画、チェック項目を照合する。実報告なし・自己レビュー・不一致・未解消指摘は停止。独立監査が成立してからOwnerが手動マージし、実mainを承認JSONに記録。既存の費用・バックアップ・実機・Rules本人確認と9段階のゲートは維持。
