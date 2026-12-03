@@ -1,0 +1,314 @@
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {gzipSync} from 'node:zlib';
+import {setTimeout as wait} from 'node:timers/promises';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-lock.json', import.meta.url)));
+export const origin = 'https://nico-factory.web.app';
+const api = 'https://firebasehosting.googleapis.com/v1beta1';
+const site = 'sites/nico-factory';
+const diagnostic = '/finance-boundary-four.html';
+const index = '/index.html';
+const bridge = '/ranking/published-partner-tab-client.mjs';
+export const rankingPath = '/v1/owner-visible-counts';
+export const directRanking = 'https://asia-northeast1-sales-management-cc116.cloudfunctions.net/getVerifiedJointCountRanking';
+export const route = Object.freeze({glob: rankingPath, function: 'getVerifiedJointCountRanking', functionRegion: 'asia-northeast1'});
+const versionPattern = /^sites\/nico-factory\/versions\/[a-f0-9]{16}$/;
+const hashPattern = /^[a-f0-9]{64}$/;
+const confirmation = 'CONFIRM_NICO_HOSTING_RELEASE';
+const appFlags = ['NICO_SAME_APP_JOINT_HTTP_ENABLED', 'NICO_PARTNER_TAB_UI_ENABLED', 'NICO_PARTNER_TAB_SERVER_GUARD_VERIFIED'];
+export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+export function requireCondition(condition, reason) {
+  if (!condition) throw Error(reason);
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+}
+
+export const fingerprint = value => sha256(JSON.stringify(canonical(value)));
+
+function replaceOnce(source, before, after) {
+  requireCondition(source.split(before).length === 2, 'PINNED_RELEASE_TRANSFORM_MISMATCH');
+  return source.replace(before, after);
+}
+
+export function prepareAssets(readSource) {
+  const assets = new Map();
+  for (const [path, expectedHash] of Object.entries(lock.sourceAssets)) {
+    let bytes = readSource(path.slice(1));
+    requireCondition(Buffer.isBuffer(bytes) && sha256(bytes) === expectedHash, `CANDIDATE_ASSET_MISMATCH ${path}`);
+    if (path === index) {
+      let text = bytes.toString('utf8');
+      for (const flag of appFlags) text = replaceOnce(text, `const ${flag} = false;`, `const ${flag} = true;`);
+      // The existing joint loader uses the same-origin route in both roles.
+      text = replaceOnce(text, `endpoint:"${directRanking}"`, `endpoint:"${origin}${rankingPath}"`);
+      bytes = Buffer.from(text);
+    }
+    if (path === bridge) {
+      bytes = Buffer.from(replaceOnce(bytes.toString('utf8'), `const API="${directRanking}";`, `const API="${origin}${rankingPath}";`));
+    }
+    assets.set(path, bytes);
+  }
+  requireCondition(assets.size === 25 && assets.has(index) && assets.has(bridge) && !assets.has(diagnostic), 'INVALID_OVERLAY_SCOPE');
+  return assets;
+}
+
+export function updatedConfig(config) {
+  requireCondition(config && !Array.isArray(config) && typeof config === 'object' &&
+    (config.rewrites === undefined || Array.isArray(config.rewrites)), 'INVALID_HOSTING_CONFIG');
+  requireCondition(!(config.rewrites ?? []).some(rule => rule.glob === rankingPath || rule.regex === rankingPath ||
+    rule.regex === `^${rankingPath}$`), 'REWRITE_ALREADY_SET_REVIEW_REQUIRED');
+  return {...config, rewrites: [route, ...(config.rewrites ?? [])]};
+}
+
+async function latest(request) {
+  const reply = await request('GET', `${api}/${site}/releases?pageSize=1`);
+  const release = reply.releases?.[0];
+  requireCondition(reply.releases?.length === 1 && versionPattern.test(release?.version?.name) &&
+    /^sites\/nico-factory\/releases\/\d+$/.test(release?.name), 'LIVE_RELEASE_UNVERIFIED');
+  return {name: release.name, version: release.version.name};
+}
+
+async function readVersion(request, name) {
+  requireCondition(versionPattern.test(name), 'INVALID_VERSION_NAME');
+  const version = await request('GET', `${api}/${name}`);
+  requireCondition(version.name === name && version.status === 'FINALIZED' && version.config, 'VERSION_NOT_FINALIZED');
+  const files = new Map();
+  const pageTokens = new Set();
+  let token = '';
+  do {
+    requireCondition(typeof token === 'string' && !pageTokens.has(token) && pageTokens.size < 5, 'MANIFEST_PAGE_LOOP');
+    pageTokens.add(token);
+    const params = new URLSearchParams({pageSize: '1000'});
+    if (token) params.set('pageToken', token);
+    const page = await request('GET', `${api}/${name}/files?${params}`);
+    requireCondition(Array.isArray(page.files), 'MANIFEST_UNAVAILABLE');
+    for (const file of page.files) {
+      requireCondition(file.status === 'ACTIVE' && typeof file.path === 'string' && file.path.startsWith('/') &&
+        !files.has(file.path) && hashPattern.test(file.hash) && files.size < 57, 'UNEXPECTED_MANIFEST_ENTRY');
+      files.set(file.path, file.hash);
+    }
+    token = page.nextPageToken ?? '';
+  } while (token);
+  return {config: version.config, files: Object.fromEntries(files)};
+}
+
+async function checkPublicBytes(publicGet, path, expected) {
+  const response = await publicGet(origin + path);
+  requireCondition(response.status === 200 && sha256(response.bytes) === expected, `PUBLIC_ASSET_MISMATCH ${path}`);
+}
+
+async function checkRanking(publicGet, url) {
+  const response = await publicGet(url);
+  requireCondition(response.status === 401 && /^application\/json\b/i.test(response.contentType) &&
+    /\bno-store\b/i.test(response.cacheControl) && response.bytes.toString() === '{"error":"request_blocked"}',
+  'RANKING_ROUTE_NOT_AUTH_GATED');
+}
+
+async function waitForPublicUpdate(check, pause) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await check(); }
+    catch (error) {
+      if (attempt === 3) throw error;
+      await pause(1500);
+    }
+  }
+}
+
+export async function planHosting({request, publicGet, assets}) {
+  const live = await latest(request);
+  requireCondition(live.version === lock.baselineVersion, 'LIVE_HOSTING_BASELINE_CHANGED');
+  const baseline = await readVersion(request, live.version);
+  requireCondition(Object.keys(lock.originalFiles).length === 33 &&
+    fingerprint(baseline.files) === fingerprint(lock.originalFiles), 'LIVE_33_ASSET_HASHES_CHANGED');
+  await checkPublicBytes(publicGet, diagnostic, lock.diagnosticSha256);
+  await checkPublicBytes(publicGet, index, lock.liveIndexSha256);
+  requireCondition(!Object.hasOwn(baseline.files, rankingPath), 'ROUTE_WOULD_BE_SHADOWED_BY_FILE');
+  const files = {...baseline.files};
+  const uploads = new Map();
+  const raw = {};
+  for (const [path, bytes] of assets) {
+    requireCondition(Object.hasOwn(lock.sourceAssets, path) && (path === index) === Object.hasOwn(files, path), 'OVERLAY_COLLISION');
+    const gzip = gzipSync(bytes, {level: 9});
+    gzip[9] = 255;
+    const digest = sha256(gzip);
+    files[path] = digest;
+    uploads.set(digest, gzip);
+    raw[path] = sha256(bytes);
+  }
+  requireCondition(Object.keys(files).length === 57 && Object.keys(raw).length === 25 &&
+    Object.entries(baseline.files).every(([path, hash]) => path === index || files[path] === hash), 'LIVE_ASSET_NOT_PRESERVED');
+  const config = updatedConfig(baseline.config);
+  const plan = {candidate: lock.candidate, live, original: baseline.files, previousConfig: baseline.config, config, raw};
+  requireCondition((await latest(request)).name === live.name, 'LIVE_RELEASE_CHANGED_DURING_PLAN');
+  return {plan, planHash: fingerprint(plan), files, uploads};
+}
+
+export function checkApproval(approval, planHash) {
+  requireCondition(approval?.candidate === lock.candidate && approval.hostingPlanSha256 === planHash &&
+    hashPattern.test(planHash) && approval.approvedForHosting === true && approval.recurringCostAdded === false &&
+    ['finance', 'existingAccountsAndRealSaves', 'physicalDevicesAndOldPwa', 'backupRestoreAndOriginalData',
+      'fixedSourcesAndFunctionStages', 'authenticatedRankingAndTabs', 'independentReview', 'costReview']
+      .every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim().length > 0) &&
+    Number.isFinite(approval.costJpy?.incurred) && approval.costJpy.incurred >= 0 &&
+    Number.isFinite(approval.costJpy?.remainingWithRollback) && approval.costJpy.remainingWithRollback >= 0 &&
+    Number.isFinite(approval.costJpy?.approvedCeiling) &&
+    approval.costJpy.incurred + approval.costJpy.remainingWithRollback <= approval.costJpy.approvedCeiling,
+  'RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+}
+
+export async function releaseHosting({request, publicGet, assets, expectedPlanHash, manual, approval, verifyFunctions, log = () => {}, pause = wait}) {
+  requireCondition(manual === confirmation && hashPattern.test(expectedPlanHash), 'MANUAL_HOSTING_CONFIRMATION_REQUIRED');
+  checkApproval(approval, expectedPlanHash);
+  const {plan, planHash, files, uploads} = await planHosting({request, publicGet, assets});
+  requireCondition(planHash === expectedPlanHash, 'APPROVED_PLAN_MISMATCH');
+  await verifyFunctions();
+  await checkRanking(publicGet, directRanking);
+  requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_CREATE');
+  const label = planHash.slice(0, 63);
+  const created = await request('POST', `${api}/${site}/versions`, {config: plan.config, labels:{nico_release_plan:label}});
+  requireCondition(versionPattern.test(created?.name) && created.status === 'CREATED', 'CREATED_VERSION_UNVERIFIED');
+  log(`CREATED_NOT_LIVE ${created.name}`);
+  const populated = await request('POST', `${api}/${created.name}:populateFiles`, {files});
+  const needed = populated?.uploadRequiredHashes ?? [];
+  requireCondition(Array.isArray(needed) && new Set(needed).size === needed.length &&
+    needed.every(hash => uploads.has(hash)), 'EXISTING_LIVE_BLOB_NOT_REUSABLE');
+  if (needed.length) {
+    const expectedUpload = `https://upload-firebasehosting.googleapis.com/upload/${created.name}/files`;
+    requireCondition(populated.uploadUrl === expectedUpload, 'UNEXPECTED_UPLOAD_URL');
+    for (const hash of needed) await request('POST', `${expectedUpload}/${hash}`, uploads.get(hash));
+  }
+  await request('PATCH', `${api}/${created.name}?updateMask=status`, {status: 'FINALIZED'});
+  const finalized = await readVersion(request, created.name);
+  requireCondition(fingerprint(finalized.files) === fingerprint(files) &&
+    fingerprint(finalized.config) === fingerprint(plan.config), 'FINALIZED_VERSION_DIFFERS_FROM_PLAN');
+  await checkRanking(publicGet, directRanking);
+  await verifyFunctions();
+  requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_PUBLISH');
+  log(`PUBLISH_ATTEMPT ${created.name} ROLLBACK_BASELINE ${plan.live.version}`);
+  const reply = await request('POST', `${api}/${site}/releases?versionName=${encodeURIComponent(created.name)}`, {});
+  requireCondition(reply?.version?.name === created.name && (await latest(request)).version === created.name, 'PUBLISH_RESULT_UNVERIFIED');
+  await waitForPublicUpdate(async () => {
+    await checkPublicBytes(publicGet, diagnostic, lock.diagnosticSha256);
+    await checkPublicBytes(publicGet, index, plan.raw[index]);
+    await checkPublicBytes(publicGet, bridge, plan.raw[bridge]);
+    await checkRanking(publicGet, origin + rankingPath);
+  }, pause);
+  return {released: created.name, rollback: plan.live.version, planHash, files: Object.keys(files).length};
+}
+
+export async function rollbackHosting({request, publicGet, expectedCurrent, expectedPlanHash, manual, log = () => {}, pause = wait}) {
+  requireCondition(manual === 'CONFIRM_NICO_HOSTING_ROLLBACK' && versionPattern.test(expectedCurrent) &&
+    expectedCurrent !== lock.baselineVersion && hashPattern.test(expectedPlanHash), 'MANUAL_HOSTING_ROLLBACK_CONFIRMATION_REQUIRED');
+  const live = await latest(request);
+  requireCondition(live.version === expectedCurrent, 'ROLLBACK_LIVE_VERSION_CHANGED');
+  const current = await request('GET', `${api}/${expectedCurrent}`);
+  requireCondition(current.name === expectedCurrent && current.labels?.nico_release_plan === expectedPlanHash.slice(0, 63), 'ROLLBACK_VERSION_NOT_FROM_APPROVED_PLAN');
+  const baseline = await readVersion(request, lock.baselineVersion);
+  requireCondition(fingerprint(baseline.files) === fingerprint(lock.originalFiles), 'ROLLBACK_33_ASSETS_CHANGED');
+  requireCondition((await latest(request)).name === live.name, 'ROLLBACK_LIVE_RELEASE_CHANGED');
+  log(`ROLLBACK_ATTEMPT ${expectedCurrent} -> ${lock.baselineVersion}`);
+  const reply = await request('POST', `${api}/${site}/releases?versionName=${encodeURIComponent(lock.baselineVersion)}`, {});
+  requireCondition(reply?.version?.name === lock.baselineVersion && (await latest(request)).version === lock.baselineVersion, 'ROLLBACK_RESULT_UNVERIFIED');
+  await waitForPublicUpdate(async () => {
+    await checkPublicBytes(publicGet, diagnostic, lock.diagnosticSha256);
+    await checkPublicBytes(publicGet, index, lock.liveIndexSha256);
+  }, pause);
+  return {rolledBackTo: lock.baselineVersion};
+}
+
+export function readCandidate(path) {
+  return execFileSync('git', ['-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
+    {maxBuffer: 4 * 1024 * 1024, stdio: ['ignore','pipe','ignore']});
+}
+
+export async function publicGet(url) {
+  requireCondition(url.startsWith(`${origin}/`) || url === directRanking, 'UNKNOWN_PUBLIC_URL');
+  const response = await fetch(url, {redirect:'error', cache:'no-store', signal:AbortSignal.timeout(25000),
+    headers:{'Cache-Control':'no-cache'}});
+  return {status: response.status, bytes: Buffer.from(await response.arrayBuffer()),
+    contentType:response.headers.get('content-type') ?? '', cacheControl:response.headers.get('cache-control') ?? ''};
+}
+
+export function hostingTransport(getToken, writable = false) {
+  return async (method, url, body) => {
+    const target = new URL(url);
+    const management = target.origin === new URL(api).origin && target.pathname.startsWith(`/v1beta1/${site}/`);
+    const upload = target.origin === 'https://upload-firebasehosting.googleapis.com' &&
+      new RegExp(`^/upload/${site}/versions/[a-f0-9]{16}/files/[a-f0-9]{64}$`).test(target.pathname);
+    requireCondition((management || upload) && (method === 'GET' || writable), 'UNAPPROVED_HOSTING_REQUEST');
+    const headers = {Authorization:`Bearer ${await getToken()}`, 'x-goog-user-project':'sales-management-cc116'};
+    if (body !== undefined) headers['Content-Type'] = upload ? 'application/octet-stream' : 'application/json';
+    const response = await fetch(url, {method, headers, redirect:'error', signal:AbortSignal.timeout(60000),
+      body:body === undefined || upload ? body : JSON.stringify(body)});
+    requireCondition(response.ok, `HOSTING_API_${method}_${response.status}`);
+    const content = await response.text();
+    return content && !upload ? JSON.parse(content) : {};
+  };
+}
+
+function ownerApproval(file) {
+  const comment = JSON.parse(readFileSync(file, 'utf8'));
+  requireCondition(comment.user?.login === 'Keikei-p' &&
+    /^https:\/\/api\.github\.com\/repos\/Keikei-p\/-\/issues\/832$/i.test(comment.issue_url ?? ''), 'OWNER_ISSUE_APPROVAL_REQUIRED');
+  return JSON.parse(comment.body.trim());
+}
+
+async function main() {
+  const [mode, approvalFile] = process.argv.slice(2);
+  const assets = mode === 'rollback' ? undefined : prepareAssets(readCandidate);
+  if (mode === 'offline') {
+    console.log(JSON.stringify({candidate:lock.candidate, route, raw:Object.fromEntries([...assets].map(([path,bytes]) => [path,sha256(bytes)]))}));
+    return;
+  }
+  requireCondition(['plan','release','rollback'].includes(mode), 'UNKNOWN_MODE');
+  if (mode !== 'plan') {
+    requireCondition(process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_REF === 'refs/heads/main' &&
+      process.env.GITHUB_REPOSITORY === 'Keikei-p/-' && process.env.GITHUB_WORKFLOW === 'NICO shared Hosting release 003', 'MAIN_MANUAL_WORKFLOW_ONLY');
+  }
+  let getToken;
+  if (mode === 'plan') {
+    const command = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
+    const token = execFileSync(command, ['auth','application-default','print-access-token','--quiet'],
+      {encoding:'utf8', stdio:['ignore','pipe','ignore'], shell:process.platform === 'win32'}).trim();
+    requireCondition(token.length > 30 && !/\s/.test(token), 'OPERATOR_ADC_REQUIRED');
+    getToken = () => token;
+  } else {
+    const require = createRequire(new URL('../../functions/package.json', import.meta.url));
+    const credential = require('firebase-admin/app').applicationDefault();
+    getToken = async () => (await credential.getAccessToken()).access_token;
+  }
+  const request = hostingTransport(getToken, mode !== 'plan');
+  const options = {request, publicGet, assets, expectedPlanHash:process.env.NICO_PLAN_HASH ?? '',
+    expectedCurrent:process.env.NICO_EXPECTED_CURRENT ?? '', manual:process.env.NICO_CONFIRMATION, log:console.log};
+  if (mode === 'plan') {
+    const {plan, planHash, files} = await planHosting(options);
+    console.log(JSON.stringify({plan, planHash, count:Object.keys(files).length, writes:0},null,2));
+  } else if (mode === 'release') {
+    const approval = ownerApproval(approvalFile);
+    checkApproval(approval,options.expectedPlanHash);
+    const {verifyFinalInventory} = await import('../production/nico-release-003-functions.mjs');
+    const verifyFunctions = async () => verifyFinalInventory(await getToken(),approval.finalFunctionsInventorySha256,
+      approval.finalBusiness,approval);
+    console.log(JSON.stringify(await releaseHosting({...options, approval,verifyFunctions})));
+  } else {
+    console.log(JSON.stringify(await rollbackHosting(options)));
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error => {
+    const message = error.message;
+    console.error(`STOP ${/^[A-Z0-9_ /.-]+$/.test(message) ? message : 'RELEASE_OPERATION_UNVERIFIED'}; check live state before any retry`);
+    process.exitCode = 1;
+  });
+}

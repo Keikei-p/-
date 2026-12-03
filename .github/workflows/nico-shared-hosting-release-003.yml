@@ -1,0 +1,109 @@
+name: NICO shared Hosting release 003
+on:
+  pull_request:
+    paths:
+      - 'tools/hosting/nico-release-003*'
+      - 'tools/production/nico-release-003*'
+      - 'tools/production/Verify-NicoFixedArchives003.ps1'
+      - 'tools/production/Invoke-NicoRelease003.ps1'
+      - 'tests/nico-release-003*'
+      - '.github/workflows/nico-shared-hosting-release-003.yml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [release, rollback]
+      confirmation:
+        type: string
+        required: true
+        description: CONFIRM_NICO_HOSTING_RELEASE or CONFIRM_NICO_HOSTING_ROLLBACK
+      plan_sha256:
+        type: string
+        required: true
+      approval_comment_id:
+        type: string
+        description: Owner approval on Issue 832 (release only)
+      expected_current_version:
+        type: string
+        description: Exact live version resource printed by the failed release (rollback only)
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'nico-factory-hosting' || format('nico-hosting-003-review-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Read the frozen candidate from GitHub
+        run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 23f0f2d52be3590afe3dc0433fa037a51501be99
+      - name: Verify exact production overlay and mocked release failure paths
+        run: node --test tests/nico-release-003*.test.mjs
+      - name: Parse existing PowerShell release entrypoints without execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('tools/production/Invoke-NicoRelease003.ps1','tools/production/Verify-NicoFixedArchives003.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw "POWERSHELL_PARSE_FAILED $file" }
+            Write-Host "POWERSHELL_PARSE_PASS $file"
+          }
+
+  publish:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      ((inputs.mode == 'release' && inputs.confirmation == 'CONFIRM_NICO_HOSTING_RELEASE') ||
+       (inputs.mode == 'rollback' && inputs.confirmation == 'CONFIRM_NICO_HOSTING_ROLLBACK'))
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare the reviewed source and Hosting API client
+        run: |
+          git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72
+          npm install --prefix functions --ignore-scripts --package-lock=false --omit=dev
+      - name: Read the Owner's approval and apply or roll back the verified Hosting plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          NICO_OPERATION: ${{ inputs.mode }}
+          NICO_APPROVAL_ID: ${{ inputs.approval_comment_id }}
+          NICO_PLAN_HASH: ${{ inputs.plan_sha256 }}
+          NICO_EXPECTED_CURRENT: ${{ inputs.expected_current_version }}
+          NICO_CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          umask 077
+          secrets_dir="$(mktemp -d "$RUNNER_TEMP/nico-003.XXXXXX")"
+          trap 'rm -f -- "$secrets_dir/adc.json" "$secrets_dir/approval.json"; rmdir -- "$secrets_dir"' EXIT
+          if [[ "$NICO_OPERATION" == release ]]; then
+            [[ "$NICO_APPROVAL_ID" =~ ^[0-9]+$ ]]
+            gh api "repos/Keikei-p/-/issues/comments/$NICO_APPROVAL_ID" > "$secrets_dir/approval.json"
+            [[ "$(gh api repos/Keikei-p/-/pulls/831 --jq '.head.sha')" == 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 ]]
+          fi
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$secrets_dir/adc.json"
+          unset FIREBASE_SERVICE_ACCOUNT_JSON GH_TOKEN
+          export GOOGLE_APPLICATION_CREDENTIALS="$secrets_dir/adc.json"
+          node tools/hosting/nico-release-003.mjs "$NICO_OPERATION" "$secrets_dir/approval.json"
