@@ -279,3 +279,11 @@ test('a nonexistent goal or eligible secondary requires an explicit independent 
   proof.independentAbsenceDecision = {existingRevenueGoalGet:disposition,activeSecondary:disposition};
   assert.equal((await f.run()).state,'APPLIED');
 });
+
+test('no function activation without the exact independently verified Rules journal', async () => {
+  for (const mutate of [j=>{delete j.rules},j=>{j.rules.state='AUTHENTICATED_PROOF_PENDING'},j=>{j.rules.proofSha256='0'.repeat(64)}]) {
+    const f=fixture();mutate(f.journal);
+    await assert.rejects(f.run(),/RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED/);
+    assert.equal(f.patches.length,0);
+  }
+});
