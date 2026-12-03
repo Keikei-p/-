@@ -1,0 +1,141 @@
+{
+  "candidate": "243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72",
+  "functionsPlanSha256": "2614071e0537f39ab4832a36c02c3c1bd3f440e828ca6f8fe653a2346ffee8cc",
+  "hostingPlanSha256": "ba36eb04e1ce6accbb3e885a0ef0f088062a7b3ae18cc7deb0e77995869fd29e",
+  "approvedForFunctionSources": true,
+  "approvedForFunctionFlags": true,
+  "approvedForCombinedUpdates": true,
+  "approvedForHosting": true,
+  "recurringCostAdded": false,
+  "evidence": {
+    "finance": "https://github.com/Keikei-p/-/issues/832#issuecomment-7372115689",
+    "fixedArchives": "https://github.com/Keikei-p/-/issues/832#issuecomment-7369627266",
+    "oldClients": "https://github.com/Keikei-p/-/issues/832#issuecomment-7371234029",
+    "backupRestore": "https://github.com/Keikei-p/-/issues/832#issuecomment-7370544897",
+    "independentReview": "https://github.com/Keikei-p/-/issues/832#issuecomment-7372193574",
+    "costReview": "https://github.com/Keikei-p/-/issues/832#issuecomment-7371813535"
+  },
+  "costJpy": {
+    "incurred": 0,
+    "remainingWithRollback": 350,
+    "approvedCeiling": 500,
+    "usdJpy": 160.9,
+    "taxRate": 0.1,
+    "fxEvidenceSha256": null,
+    "taxEvidenceSha256": null,
+    "billingEvidenceSha256": "24cdc670edca3cbcaa6b9cc349ca1b048dcfd2d7b8b5c20e1eab126034a08a41",
+    "asOf": null,
+    "otherForward": 175,
+    "otherRollback": 175,
+    "stages": [
+      {
+        "stage": 1,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 2,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 3,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 4,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 5,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 6,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 7,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 8,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      },
+      {
+        "stage": 9,
+        "forward": 0,
+        "rollback": 0,
+        "forwardFreeMinutes": 60,
+        "rollbackFreeMinutes": 60
+      }
+    ],
+    "freeTier": {
+      "pool": "e2-standard-2-default",
+      "confirmedAvailable": 2497,
+      "exclusiveBudgetWindow": false,
+      "evidenceSha256": "44efc89ce059890bbf77ff5a69a12f2dae7d1de9f2b330c1ade6e7e4306cce0c"
+    }
+  },
+  "rulesCutover": {
+    "phase": "compatibility-verified",
+    "rulesPlanHash": "78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee",
+    "baselineRuleset": "projects/sales-management-cc116/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e",
+    "candidateRulesBlob": "9eca5c49957d370bbf092b9783dfa0e97f1a735a",
+    "approvedForRules": true,
+    "exclusiveWindow": false,
+    "reviewedMainSha": "aabd81b90a09284b032a30009338a75f0456316b",
+    "reviewedPrHead": "ba798fec039fe76cbf99e3a2d2048e4179e85216",
+    "compatibility": {
+      "mode": "authenticated-production",
+      "officialOrigin": "https://nico-factory.web.app",
+      "noNewPublicAccess": true,
+      "evidenceSha256": null,
+      "officialRegularSave": "PASS",
+      "officialRegularCorrection": "PASS",
+      "officialPartnerCountRoute": "PASS",
+      "existingLogin": "PASS",
+      "oldPwa": "PASS",
+      "physicalDevices": "PASS",
+      "backupRestore": "PASS",
+      "independentReview": "PASS"
+    },
+    "originals": {
+      "mode": "authenticated-readonly",
+      "restoreEvidenceSha256": "32bb8b1dd8b70ecdfd072c70ba9a2613fa6dd489095eeccda661e67c059fce3a",
+      "isolatedFieldsAndIdsRestored": true,
+      "exclusiveBusinessWriteWindow": false,
+      "maxDocuments": null,
+      "reviewedAt": null
+    },
+    "soloOwnerIndependentReview": {
+      "mode": "owner-accepted-independent-audit",
+      "ownerAccepted": true,
+      "reviewer": "Muse",
+      "reviewedHead": "ba798fec039fe76cbf99e3a2d2048e4179e85216",
+      "reportSha256": "ab0a03c88bbb3620f344aed29b1fe003a0d7332aec0ccbb0b938638a0bd045a9"
+    }
+  }
+}
