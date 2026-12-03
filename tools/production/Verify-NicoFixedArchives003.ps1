@@ -69,7 +69,9 @@ function Test-Entries($Spec, [string]$File) {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     try {
         foreach ($entry in $archive.Entries) {
-            $name = $entry.FullName
+            # Windows ZipArchive can display DOS-created ZIP paths with local separators.
+            # The approved archive's raw SHA-256 was verified before opening it.
+            $name = $entry.FullName.Replace('\','/')
             if ($name.EndsWith('/')) {
                 Test-Required ([bool]($Spec.entries.Keys | Where-Object { $_.StartsWith($name,[StringComparison]::Ordinal) } | Select-Object -First 1)) 'UNEXPECTED_ZIP_DIRECTORY'
                 continue
