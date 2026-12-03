@@ -7,7 +7,7 @@ import {gunzipSync} from "node:zlib";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {pathToFileURL} from "node:url";
-import {ASSET,EXACT_PREVIOUS_VERSION,EXACT_PREVIOUS_SHA256,EXACT_CANDIDATE_SHA256,EXACT_FILE_COUNT,hostingGzip,validateManifest,uploadReviewedFourDiagnostic,releasePlanHash} from "../tools/hosting/surgical-finance-four-v6-20261203.mjs";
+import {ASSET,EXACT_PREVIOUS_VERSION,EXACT_PREVIOUS_SHA256,EXACT_CANDIDATE_SHA256,EXACT_FILE_COUNT,reviewedCandidateBytes,hostingGzip,validateManifest,uploadReviewedFourDiagnostic,releasePlanHash} from "../tools/hosting/surgical-finance-four-v6-20261203.mjs";
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const hash=b=>sha(hostingGzip(b));
 async function oldFixture(){
@@ -186,4 +186,25 @@ test("unreviewed historical HTML rejected before any request",async()=>{
  const f=fake();
  await assert.rejects(uploadReviewedFourDiagnostic({assetBytes:candidate,originalBytes:Buffer.concat([old,Buffer.from(" ")]),request:f.request,log:()=>{}}),/OLD_DIAGNOSTIC_BLOB_UNREVIEWED/);
  assert.equal(f.calls.length,0);
+});
+
+test("Windows CRLF checkout reproduces exact reviewed LF bytes and upload hash",()=>{
+ const windows=Buffer.from(candidate.toString("utf8").replace(/\n/g,"\r\n"),"utf8");
+ assert.notEqual(sha(windows),EXACT_CANDIDATE_SHA256);
+ assert.deepEqual(reviewedCandidateBytes(windows),candidate);
+ assert.deepEqual(reviewedCandidateBytes(candidate),candidate);
+ assert.equal(sha(reviewedCandidateBytes(windows)),EXACT_CANDIDATE_SHA256);
+ assert.equal(hash(reviewedCandidateBytes(windows)),hash(candidate));
+});
+test("reject every non-EOL change, mixed line endings, BOM and invalid UTF8",()=>{
+ const text=candidate.toString("utf8");
+ for(const bytes of [
+  Buffer.concat([candidate,Buffer.from(" ")]),
+  Buffer.from(text.replace(/\n/,"\r\n")),
+  Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),candidate]),
+  Buffer.concat([candidate,Buffer.from([0xff])]),
+  Buffer.from(text.replace(/\n/g,"\r\n").replace("STALE_AUTH_PROBE","ALTERED_PROBE"))
+ ]){
+  assert.throws(()=>reviewedCandidateBytes(bytes),/CANDIDATE_SHA256_MISMATCH/);
+ }
 });
