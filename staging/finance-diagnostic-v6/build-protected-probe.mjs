@@ -31,6 +31,8 @@ export function buildProtectedDiagnostic(source=financeAlertFour()){
   'const account=protectedProbe(await readCompany(token,user.uid),ownerHandoff);',"TARGET");
  html=one(html,'if(account.role==="partner-unverified"||workspace){',
   'if(account.role==="partner-unverified"||workspace||account.protectedProbe===true){',"SERVER_PROBE");
+ html=one(html,'...(account.role==="partner-unverified"?{}:{workspaceCompanyId:workspace})',
+  '...((account.role==="partner-unverified"||account.protectedProbe)&&!workspace?{}:{workspaceCompanyId:workspace})',"EMPTY_WORKSPACE");
  html=one(html,'if(["owner","leader","member"].includes(reply?.data?.role)){',
   'if(reply?.data?.date===date&&["owner","leader","member"].includes(reply?.data?.role)){',"SERVER_DATE");
  // Both count-only callables have server-verified identity checks. A
