@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {reviewedSources,buildCutoverPlan,inspectRecovery,BASELINE,CANDIDATE,gitBlob} from "../tools/production/finance-rules-cutover-plan-20261203.mjs";
+import {reviewedSources,buildCutoverPlan,inspectRecovery,rehearseCutover,BASELINE,CANDIDATE,gitBlob} from "../tools/production/finance-rules-cutover-plan-20261203.mjs";
 const root="https://firebaserules.googleapis.com/v1/";
 const release="projects/sales-management-cc116/releases/cloud.firestore";
 const prefix="projects/sales-management-cc116/rulesets/";
@@ -81,4 +81,88 @@ test("reject foreign project or invalid release schema without querying it",asyn
  const calls=[];
  await assert.rejects(buildCutoverPlan({request:async(m,u)=>{calls.push(u);return {name:release,rulesetName:"projects/foreign/rulesets/x"}}}),/RELEASE_ID/);
  assert.deepEqual(calls,[root+release]);
+});
+
+async function rehearsal(){
+ const f=fixture(),plan=await buildCutoverPlan(f);
+ const actions=[];
+ let post={checkedAgainst:"synthetic-only",ownerFinanceAllowed:true,partnerFinanceDenied:true,
+  partnerCountViewAllowed:true,independentIdentitiesVerified:true,officialSafeInputAndCorrection:true};
+ const pre={checkedAgainst:"synthetic-only",independentReview:true,manualApproval:true,exclusiveReleaseWindow:true,
+  officialSafeInputAndCorrection:true,oldPwaAndDevicesVerified:true,independentIdentitiesVerified:true,
+  secondaryDispositionReviewed:true,revenueGoalDispositionReviewed:true,ownerFinanceAllowed:true,
+  partnerCountViewAllowed:true,costApproved:true};
+ let inventory="a".repeat(64),backupTime="2026-12-03T00:00:00Z",lostResponse=false;
+ let afterPost=null,createSource=sources.candidate;
+ const request=async(method,url,body)=>{
+  if(method==="GET")return f.request(method,url);
+  actions.push({method,url,body});
+  if(method==="POST"){
+   assert.equal(url,root+"projects/sales-management-cc116/rulesets");
+   assert.equal(body.source.files[0].content,sources.candidate);
+   f.rules.set(applied,createSource);return {name:applied};
+  }
+  assert.equal(method,"PATCH");assert.equal(url,root+release);
+  assert.equal(body.updateMask,"rulesetName");
+  assert.equal(body.release.name,release);
+  f.setLive(body.release.rulesetName);
+  if(lostResponse&&body.release.rulesetName===applied)throw Error("lost response");
+  return {name:release,rulesetName:body.release.rulesetName};
+ };
+ return {f,actions,pre,post,setInventory:v=>inventory=v,setBackup:v=>backupTime=v,
+  setLostResponse:v=>lostResponse=v,setAfterPost:v=>afterPost=v,setCreatedSource:v=>createSource=v,
+  args:{request,plan,mode:"SYNTHETIC_ONLY",preflight:async()=>pre,
+   postflight:async()=>{afterPost?.();return post},inventory:async()=>inventory,
+   backup:async()=>({readyBackups:1,latestReadySnapshot:backupTime,isolatedRestoreVerified:true}),
+   now:()=>Date.parse("2026-12-03T02:00:00Z")}};
+}
+test("synthetic cutover creates reviewed source, switches one release, verifies and preserves baseline",async()=>{
+ const t=await rehearsal(),x=await rehearseCutover(t.args);
+ assert.equal(x.outcome,"SYNTHETIC_SWITCH_VERIFIED");
+ assert.equal(x.safeToApply,false);assert.equal(x.productionWrites,0);
+ assert.deepEqual(t.actions.map(a=>a.method),["POST","PATCH"]);
+ assert.equal(t.f.rules.get(baseline),sources.baseline);
+});
+test("absent approval, device evidence, or fresh backup prevents all mutation",async()=>{
+ for(const key of ["manualApproval","oldPwaAndDevicesVerified","independentIdentitiesVerified","revenueGoalDispositionReviewed"]){
+  const t=await rehearsal();t.pre[key]=false;
+  await assert.rejects(rehearseCutover(t.args),/PRECONDITIONS/);assert.equal(t.actions.length,0);
+ }
+ const t=await rehearsal();t.setBackup("2026-11-01T00:00:00Z");
+ await assert.rejects(rehearseCutover(t.args),/BACKUP_OR_RESTORE/);assert.equal(t.actions.length,0);
+});
+test("candidate source mismatch never changes live release",async()=>{
+ const t=await rehearsal();t.setCreatedSource(sources.baseline);
+ await assert.rejects(rehearseCutover(t.args),/CREATED_SOURCE/);
+ assert.deepEqual(t.actions.map(a=>a.method),["POST"]);
+});
+test("post-switch failed finance proof restores original release and reports rollback not success",async()=>{
+ const t=await rehearsal();t.post.partnerFinanceDenied=false;
+ const x=await rehearseCutover(t.args);
+ assert.equal(x.outcome,"SYNTHETIC_ROLLBACK_VERIFIED");
+ assert.equal(t.actions.at(-1).body.release.rulesetName,baseline);
+});
+test("lost PATCH response is reconciled before rollback, never blind retry",async()=>{
+ const t=await rehearsal();t.setLostResponse(true);
+ const x=await rehearseCutover(t.args);
+ assert.equal(x.outcome,"SYNTHETIC_ROLLBACK_VERIFIED");
+ assert.deepEqual(t.actions.map(a=>a.method),["POST","PATCH","PATCH"]);
+ assert.equal(t.actions.at(-1).body.release.rulesetName,baseline);
+});
+test("other operator's release is not overwritten",async()=>{
+ const t=await rehearsal();t.setAfterPost(()=>{t.f.setLive(other);t.post.ownerFinanceAllowed=false});
+ await assert.rejects(rehearseCutover(t.args),/CONCURRENT_RELEASE_MANUAL_REVIEW/);
+ assert.deepEqual(t.actions.map(a=>a.method),["POST","PATCH"]);
+});
+test("inventory change after switch rolls back Rules only",async()=>{
+ const t=await rehearsal();t.setAfterPost(()=>t.setInventory("b".repeat(64)));
+ const x=await rehearseCutover(t.args);
+ assert.equal(x.outcome,"SYNTHETIC_ROLLBACK_VERIFIED");
+ assert.match(x.failure,/INVENTORY_CHANGED_AFTER_APPLY/);
+ assert.equal(t.actions.at(-1).body.release.rulesetName,baseline);
+});
+test("real mode is forbidden",async()=>{
+ const t=await rehearsal();
+ await assert.rejects(rehearseCutover({...t.args,mode:"production-live"}),/SYNTHETIC_ONLY/);
+ assert.equal(t.actions.length,0);
 });
