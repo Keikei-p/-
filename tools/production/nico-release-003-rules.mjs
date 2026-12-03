@@ -196,7 +196,44 @@ function ownerApproval(id){
  check(row.user?.login==='Keikei-p'&&/^https:\/\/api\.github\.com\/repos\/Keikei-p\/-\/issues\/832$/i.test(row.issue_url||''),'OWNER_APPROVAL_REQUIRED');
  return JSON.parse(row.body.trim());
 }
-function approvedCheckout(approval){
+/**
+ * The repository explicitly permits a solo owner to merge manually.
+ * In that case an independently prepared, owner-reviewed audit report is
+ * acceptable instead of a second GitHub account. This is an attestation,
+ * not proof of the reviewer's cryptographic identity. No self-review,
+ * outstanding findings, wrong SHA, or missing report is accepted.
+ */
+export function verifyIndependentReview({reviews,pr,approval,reportBytes}){
+ check(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+ const latestReviews=new Map();
+ for(const review of reviews){
+  if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(review.state))latestReviews.set(review.user?.login,review);
+ }
+ const rows=[...latestReviews.values()];
+ check(!rows.some(review=>review.state==='CHANGES_REQUESTED'&&review.commit_id===pr.head.sha),'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+ if(rows.some(review=>review.state==='APPROVED'&&review.commit_id===pr.head.sha&&
+  review.user?.type==='User'&&review.user.login!=='Keikei-p'&&review.user.login!==pr.user?.login&&
+  ['MEMBER','COLLABORATOR','OWNER'].includes(review.author_association)))return 'GITHUB_INDEPENDENT_APPROVAL';
+ const receipt=approval?.rulesCutover?.soloOwnerIndependentReview;
+ check(receipt?.mode==='owner-accepted-independent-audit'&&receipt.ownerAccepted===true&&
+  receipt.reviewer==='Muse'&&receipt.reviewedHead===pr.head.sha&&
+  hex(receipt.reportSha256)&&Buffer.isBuffer(reportBytes)&&reportBytes.length>0&&reportBytes.length<=1024*1024&&
+  createHash('sha256').update(reportBytes).digest('hex')===receipt.reportSha256,'EXACT_INDEPENDENT_REVIEW_REQUIRED');
+ let report;
+ try{report=JSON.parse(reportBytes.toString('utf8').replace(/^\uFEFF/,''));}catch{throw Error('INDEPENDENT_AUDIT_REPORT_INVALID');}
+ check(report?.schema==='nico-independent-release-review-v1'&&report.reviewer==='Muse'&&
+  report.repository==='Keikei-p/-'&&report.pr===834&&report.reviewedHead===pr.head.sha&&
+  report.candidate===lock.candidate&&report.candidateRulesBlob===candidateRulesBlob&&
+  report.functionsPlanSha256===approval.functionsPlanSha256&&report.rulesPlanHash===rulesPlanHash&&
+  report.result==='PASS'&&report.independentOfImplementation===true&&
+  Array.isArray(report.blockingFindings)&&report.blockingFindings.length===0&&
+  Number.isFinite(Date.parse(report.reviewedAt))&&Date.parse(report.reviewedAt)<=Date.now()&&
+  ['rulesReleaseRecovery','functionStagesRecovery','compatibilityAndOldClients','financeBoundary','backupRestore','costEvidence','releaseGateIntegrity']
+   .every(key=>report.checks?.[key]==='PASS')&&hex(report.evidenceSha256),
+  'INDEPENDENT_AUDIT_REPORT_INVALID');
+ return 'OWNER_ACCEPTED_INDEPENDENT_AUDIT';
+}
+function approvedCheckout(approval,planFile){
  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
  const head=git('rev-parse','HEAD');
  check(git('status','--porcelain','--untracked-files=no')===''&&git('branch','--show-current')==='main'&&
@@ -210,14 +247,10 @@ function approvedCheckout(approval){
  check(pr.merged===true&&pr.merge_commit_sha===head&&pr.head?.sha===approval.rulesCutover.reviewedPrHead,
   'REVIEWED_RELEASE_PR_NOT_MERGED');
  const reviews=gh('repos/Keikei-p/-/pulls/834/reviews?per_page=100');
- check(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
- const latestReviews=new Map();
- for(const review of reviews){
-  if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(review.state))latestReviews.set(review.user?.login,review);
- }
- check([...latestReviews.values()].some(review=>review.state==='APPROVED'&&review.commit_id===pr.head.sha&&
-  review.user?.type==='User'&&review.user.login!=='Keikei-p'&&review.user.login!==pr.user?.login&&
-  ['MEMBER','COLLABORATOR','OWNER'].includes(review.author_association)), 'EXACT_INDEPENDENT_REVIEW_REQUIRED');
+ const reportPath=resolve(planFile,'../independent-review.json');
+ const reportBytes=approval.rulesCutover.soloOwnerIndependentReview&&existsSync(reportPath)?readFileSync(reportPath):undefined;
+ verifyIndependentReview({reviews,pr,approval,reportBytes});
+
 }
 function transport(token,writable){
  return async(method,url,body)=>{
@@ -242,7 +275,7 @@ async function main(){
  const [mode,id,planFile,journalFile]=process.argv.slice(2);
  check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
  const approval=mode==='reconcile'?undefined:ownerApproval(id);
- if(mode!=='reconcile')approvedCheckout(approval);
+ if(mode!=='reconcile')approvedCheckout(approval,planFile);
  const token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
   {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
  check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
