@@ -321,6 +321,10 @@ export async function executeStep({request, bundle, journal, direction, manual, 
     'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
   if (forward) {
     functionsApproval(approval,planHash,plan.stages.length);
+    check(journal.rules?.state==='RULES_VERIFIED' && journal.rules.rulesPlanHash===rulesPlanHash &&
+      journal.rules.functionsPlanSha256===planHash && journal.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset &&
+      journal.rules.proofSha256===approval.rulesCutover?.authenticatedPostCutover?.evidenceSha256 &&
+      hashPattern.test(journal.rules.proofSha256), 'RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
     if (next > 0) checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
       checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
     await verifyActivationRules(request,approval.rulesCutover);
