@@ -55,7 +55,7 @@ test("one replaced asset and every other hash preserved",()=>{
 });
 test("changed version, altered previous hash, missing required page or unreviewed candidate fail before any write",async()=>{
  for(const [f,asset,pattern] of [[fake(entries,"sites/nico-factory/versions/different"),candidate,/LIVE_BASELINE_CHANGED/],[fake(entries.map(x=>x.path===ASSET?{...x,hash:"f".repeat(64)}:x)),candidate,/LIVE_DIAGNOSTIC_NOT_EXACT_PREVIOUS_BYTES/],[fake(entries.map(x=>x.path==="/partner-workspace.html"?{...x,path:"/replacement-not-allowed.html"}:x)),candidate,/LIVE_REQUIRED_ASSETS_UNVERIFIED/],[fake(),Buffer.concat([candidate,Buffer.from(" ")]),/INVALID_READ_ONLY_DIAGNOSTIC_ASSET/]]){
- await assert.rejects(uploadReviewedFourDiagnostic({assetBytes:asset,originalBytes:old,request:f.request,release:true,expectedPlanHash:reviewedPlan,log:()=>{}}),pattern);
+ await assert.rejects(uploadReviewedFourDiagnostic({assetBytes:asset,originalBytes:old,request:f.request,release:true,log:()=>{}}),pattern);
  assert(f.calls.every(x=>x==="GET"));
  }
 });
