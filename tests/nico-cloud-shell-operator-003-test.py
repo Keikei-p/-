@@ -28,7 +28,7 @@ class PortableOperator(unittest.TestCase):
         self.write(m.JOURNAL, self.journal)
         self.write(root / "recovery-complete.json", {"functionsPlanSha256": m.FUNCTION_PLAN, "hostingPlanSha256": m.HOSTING_PLAN, "rulesPlanHash": m.RULES_PLAN})
         self.runner = patch.object(m, "run")
-        self.run = self.runner.start()
+        self.invoke_mock = self.runner.start()
         self.addCleanup(self.runner.stop)
 
     def write(self, path, value):
@@ -38,13 +38,13 @@ class PortableOperator(unittest.TestCase):
         with patch("builtins.input", return_value="no"):
             with self.assertRaisesRegex(RuntimeError, "MANUAL_CONFIRMATION_REQUIRED"):
                 m.operate("rules-apply", ["123"])
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
     def test_rules_apply_delegates_to_original_exact_runner(self):
         expected = "CONFIRM_NICO_RULES_APPLY " + m.RULES_PLAN
         with patch("builtins.input", return_value=expected):
             m.operate("rules-apply", ["123"])
-        args, kwargs = self.run.call_args
+        args, kwargs = self.invoke_mock.call_args
         self.assertEqual(args[0], ["node", m.RULES, "apply", "123", str(m.PLAN), str(m.JOURNAL)])
         self.assertEqual(kwargs["env"]["NICO_RULES_CONFIRMATION"], expected)
 
@@ -52,36 +52,36 @@ class PortableOperator(unittest.TestCase):
         with patch.dict(os.environ, {"NICO_RULES_CONFIRMATION": "injected"}), patch("builtins.input", return_value=""):
             with self.assertRaisesRegex(RuntimeError, "MANUAL_CONFIRMATION_REQUIRED"):
                 m.operate("rules-apply", ["123"])
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
     def test_pending_function_requires_reconciliation(self):
         self.journal["pending"] = {"index": 0}
         self.write(m.JOURNAL, self.journal)
         with self.assertRaisesRegex(RuntimeError, "RECONCILE_REQUIRED"):
             m.operate("function-stage", ["123"])
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
     def test_next_stage_requires_prior_business_receipt(self):
         self.journal["done"] = [{}]
         self.write(m.JOURNAL, self.journal)
         with self.assertRaisesRegex(RuntimeError, "APPROVAL_OR_BUSINESS_ID_REQUIRED"):
             m.operate("function-stage", ["123"])
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
     def test_hosting_does_not_dispatch_early(self):
         with self.assertRaisesRegex(RuntimeError, "FINAL_STAGES_REQUIRED"):
             m.operate("hosting", ["123"])
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
     def test_recovery_refuses_existing_state(self):
         with self.assertRaisesRegex(RuntimeError, "EXISTING_STATE_DO_NOT_OVERWRITE"):
             m.recover()
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
     def test_hosting_rollback_requires_exact_version(self):
         with self.assertRaisesRegex(RuntimeError, "EXACT_LIVE_VERSION_REQUIRED"):
             m.operate("hosting-rollback", ["latest"])
-        self.run.assert_not_called()
+        self.invoke_mock.assert_not_called()
 
 
 if __name__ == "__main__":
