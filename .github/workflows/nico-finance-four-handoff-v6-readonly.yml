@@ -5,6 +5,8 @@ on:
     paths:
       - 'staging/finance-diagnostic-v6/**'
       - 'tests/finance-four-membership-handoff-v6.test.mjs'
+      - 'tests/surgical-finance-four-v6-20261203.test.mjs'
+      - 'tools/hosting/surgical-finance-four-v6-20261203.mjs'
       - '.github/workflows/nico-finance-four-handoff-v6-readonly.yml'
 permissions:
   contents: read
@@ -14,16 +16,19 @@ concurrency:
 jobs:
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Test four-source diagnostic with mocked Auth and Firestore
         run: node --test tests/finance-four-membership-handoff-v6.test.mjs
+      - name: Test exact single-asset release plan in mock API only
+        run: node --test tests/surgical-finance-four-v6-20261203.test.mjs
   public-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 7
