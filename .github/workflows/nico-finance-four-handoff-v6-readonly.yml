@@ -41,7 +41,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify exact historic public diagnostic and candidate SHA256 (anonymous GET only)
+      - name: Verify exact approved published V6 diagnostic and historic rollback bytes (anonymous GET only)
         shell: bash
         run: |
           set -euo pipefail
@@ -80,8 +80,10 @@ jobs:
             console.log('REVIEWED_BASELINE_SHA256='+sha(expected));
             console.log('PUBLIC_DIAGNOSTIC_SHA256='+sha(body));
             console.log('CANDIDATE_SHA256='+sha(candidate));
-            if(!body.equals(expected))throw Error('LIVE_BASELINE_DIFFERS_REVIEW_REQUIRED');
-            console.log('PUBLIC_BASELINE_BYTES_MATCH');
+            if(sha(expected)!=='5962674f3515f8e4cb8aebb0230439e3e051b1cb3bb98a79741527102516f5b0')throw Error('HISTORIC_ROLLBACK_HASH_CHANGED');
+            if(sha(candidate)!=='bebf426882ccedf2a5e17d410277466e050ac7bfbdcba357e1911facc4f76249')throw Error('PUBLISHED_CANDIDATE_CHANGED');
+            if(!body.equals(candidate))throw Error('LIVE_PUBLISHED_V6_DIFFERS_REVIEW_REQUIRED');
+            console.log('PUBLIC_V6_BYTES_MATCH');
             console.log('FIREBASE_WRITES=0 / DEPLOYS=0');
           } finally {rmSync(root,{recursive:true,force:true});}
           NODE
