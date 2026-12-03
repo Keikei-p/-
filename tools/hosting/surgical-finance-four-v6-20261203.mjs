@@ -23,6 +23,20 @@ export const EXACT_PREVIOUS_SHA256="5962674f3515f8e4cb8aebb0230439e3e051b1cb3bb9
 export const EXACT_CANDIDATE_SHA256="bebf426882ccedf2a5e17d410277466e050ac7bfbdcba357e1911facc4f76249";
 export const EXACT_FILE_COUNT=33;
 const sha256=b=>createHash("sha256").update(b).digest("hex");
+/** Windows Git may check out the reviewed LF HTML as CRLF. Only its exact
+ * canonical LF bytes may be uploaded. Do not ignore any other byte change,
+ * including whitespace, BOM, encoding errors or unexpected line endings. */
+export function reviewedCandidateBytes(bytes){
+ if(!Buffer.isBuffer(bytes))throw Error("CANDIDATE_BYTES_REQUIRED");
+ if(sha256(bytes)===EXACT_CANDIDATE_SHA256)return bytes;
+ const text=bytes.toString("utf8");
+ const normalized=Buffer.from(text.replace(/\r\n/g,"\n"),"utf8");
+ if(!Buffer.from(text,"utf8").equals(bytes)||!text.includes("\r\n")||
+    !Buffer.from(normalized.toString("utf8").replace(/\n/g,"\r\n"),"utf8").equals(bytes)||
+    sha256(normalized)!==EXACT_CANDIDATE_SHA256)
+   throw Error("CANDIDATE_SHA256_MISMATCH");
+ return normalized;
+}
 const canonical=value=>Array.isArray(value)?value.map(canonical):
  value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 export function releasePlanHash({sourceName,original,config,oldHash,newHash}){
@@ -284,7 +298,11 @@ async function run(){
   const txt=await result.text();
   return txt?JSON.parse(txt):{};
  };
- const asset=readFileSync(new URL("../../staging/finance-diagnostic-v6/finance-boundary-four.html",import.meta.url));
+ const checkedOut=readFileSync(new URL("../../staging/finance-diagnostic-v6/finance-boundary-four.html",import.meta.url));
+ const asset=reviewedCandidateBytes(checkedOut);
+ console.log("CANDIDATE_CHECKOUT_SHA256="+sha256(checkedOut));
+ console.log("CANDIDATE_CANONICAL_SHA256="+sha256(asset));
+ console.log("CANDIDATE_EOL="+(asset.equals(checkedOut)?"EXACT":"CRLF_TO_REVIEWED_LF"));
  // Public bytes are accepted only if they match the independently reconstructed
  // historical generator hash. Never pin arbitrary current live content.
  const oldPage=await fetch("https://"+SITE+".web.app"+ASSET,{redirect:"error",cache:"no-store",signal:AbortSignal.timeout(25000)});
