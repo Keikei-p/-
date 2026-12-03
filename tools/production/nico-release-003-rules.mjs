@@ -59,6 +59,12 @@ function checkReceipt(approval,bundle){
   'RULES_ORIGINAL_DATA_RESTORE_REVIEW_REQUIRED');
  return receipt;
 }
+async function hostingBaseline(request){
+ const data=await request('GET','https://firebasehosting.googleapis.com/v1beta1/sites/'+lock.site+'/releases?pageSize=1');
+ check(data.releases?.length===1&&data.releases[0]?.version?.name==='sites/nico-factory/versions/5bcb1cbd823f82c3'&&
+  /^sites\/nico-factory\/releases\/\d+$/.test(data.releases[0].name),'RULES_HOSTING_BASELINE_CHANGED');
+ return data.releases[0].name;
+}
 async function backupReady(request){
  const b=summarizeBackups(await request('GET',backupUrl));
  check(b.recentReadyWithin48hAndExpiryBuffer>0,'FRESH_READY_BACKUP_REQUIRED');
@@ -85,6 +91,7 @@ export async function applyRules({request,bundle,journal,approval,manual,save,pr
  check(typeof save==='function'&&!journal.rules,'RULES_ALREADY_STARTED_RECONCILE_REQUIRED');
  const receipt=checkReceipt(approval,bundle);
  await preSwitch({request,bundle,journal,approval});
+ const hosting=await hostingBaseline(request);
  await backupReady(request);
  const before=await expectActive(request,liveRuleset,legacyRulesBlob);
  const originalsSha256=await scan(request,receipt);
@@ -101,6 +108,7 @@ export async function applyRules({request,bundle,journal,approval,manual,save,pr
  await preSwitch({request,bundle,journal,approval});
  await backupReady(request);
  check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
+ check(await hostingBaseline(request)===hosting,'RULES_HOSTING_BASELINE_CHANGED');
  const final=await expectActive(request,liveRuleset,legacyRulesBlob);
  check(final.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
  record.state='PATCH_PENDING';save(journal);
@@ -115,7 +123,10 @@ export async function applyRules({request,bundle,journal,approval,manual,save,pr
 }
 
 export async function reconcileRules({request,bundle,journal,save}){
- const r=journal.rules;recordCheck(r,bundle);
+ const r=journal.rules;
+ if(r?.state==='CREATING'&&!r.appliedRuleset)return {state:'UNKNOWN_RULESET_CREATION_REVIEW_REQUIRED',productionDocumentWrites:0,verified:false};
+ recordCheck(r,bundle);
+ check(['CREATED','PATCH_PENDING','AUTHENTICATED_PROOF_PENDING','ROLLBACK_PENDING','BASELINE_ACTIVE_REVIEW_REQUIRED'].includes(r.state),'RULES_RECONCILE_STATE_UNVERIFIED');
  const active=await readActive(request);
  if(active.rulesetName===liveRuleset){
   await expectActive(request,liveRuleset,legacyRulesBlob);
@@ -155,18 +166,20 @@ export async function rollbackRules({request,bundle,journal,approval,manual,save
   approval.rulesCutover.appliedRuleset===r.appliedRuleset&&approval.rulesCutover.rulesPlanHash===rulesPlanHash&&
   approval.rulesCutover.exclusiveWindow===true&&hex(approval.rulesCutover.rollbackReviewSha256),
   'RULES_ROLLBACK_DEPENDENCY_REVIEW_REQUIRED');
- const windowApproval={...approval,rulesCutover:{...approval.rulesCutover,phase:'compatibility-verified'}};
  // checkRulesWindow expects OLD active Rules; check the actual Functions
  // independently through the same existing readonly inventory endpoint.
  const data=await request('GET','https://cloudfunctions.googleapis.com/v2/projects/'+project+'/locations/-/functions?pageSize=100');
  check(Array.isArray(data.functions)&&!data.nextPageToken&&!data.unreachable?.length&&
   data.functions.length===lock.functionNames.length&&fingerprint(Object.fromEntries(data.functions.map(fn=>[fn.name,fingerprint(fn)])))===fingerprint(bundle.plan.before),
   'RULES_ROLLBACK_FUNCTIONS_CHANGED');
- const hosting=await request('GET','https://firebasehosting.googleapis.com/v1beta1/sites/'+lock.site+'/releases?pageSize=1');
- check(hosting.releases?.[0]?.version?.name==='sites/nico-factory/versions/5bcb1cbd823f82c3','RULES_ROLLBACK_HOSTING_CHANGED');
+ const hosting=await hostingBaseline(request);
  const current=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(!r.appliedUpdateTime||current.updateTime===r.appliedUpdateTime,'RULES_ROLLBACK_CONCURRENT_CHANGE');
  await readSource(request,liveRuleset,legacyRulesBlob);
+ check(await hostingBaseline(request)===hosting,'RULES_ROLLBACK_HOSTING_CHANGED');
+ const rechecked=await request('GET','https://cloudfunctions.googleapis.com/v2/projects/'+project+'/locations/-/functions?pageSize=100');
+ check(Array.isArray(rechecked.functions)&&!rechecked.nextPageToken&&!rechecked.unreachable?.length&&
+  rechecked.functions.length===lock.functionNames.length&&fingerprint(Object.fromEntries(rechecked.functions.map(fn=>[fn.name,fingerprint(fn)])))===fingerprint(bundle.plan.before),'RULES_ROLLBACK_FUNCTIONS_CHANGED');
  const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(final.updateTime===current.updateTime,'RULES_ROLLBACK_CONCURRENT_CHANGE');
  r.state='ROLLBACK_PENDING';save(journal);
@@ -192,6 +205,19 @@ function approvedCheckout(approval){
   'REVIEWED_CLEAN_MAIN_REQUIRED');
  const remote=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/git/ref/heads/main'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
  check(remote.object?.sha===head,'REVIEWED_MAIN_MOVED');
+ const gh=(endpoint)=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+ const pr=gh('repos/Keikei-p/-/pulls/834');
+ check(pr.merged===true&&pr.merge_commit_sha===head&&pr.head?.sha===approval.rulesCutover.reviewedPrHead,
+  'REVIEWED_RELEASE_PR_NOT_MERGED');
+ const reviews=gh('repos/Keikei-p/-/pulls/834/reviews?per_page=100');
+ check(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+ const latestReviews=new Map();
+ for(const review of reviews){
+  if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(review.state))latestReviews.set(review.user?.login,review);
+ }
+ check([...latestReviews.values()].some(review=>review.state==='APPROVED'&&review.commit_id===pr.head.sha&&
+  review.user?.type==='User'&&review.user.login!=='Keikei-p'&&review.user.login!==pr.user?.login&&
+  ['MEMBER','COLLABORATOR','OWNER'].includes(review.author_association)), 'EXACT_INDEPENDENT_REVIEW_REQUIRED');
 }
 function transport(token,writable){
  return async(method,url,body)=>{
