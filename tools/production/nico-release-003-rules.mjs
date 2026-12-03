@@ -1,0 +1,234 @@
+/**
+ * Manual Rules-only release. Reuses the reviewed #834 gate and exact #831
+ * candidate. No Firestore document writes. Do not run without approved
+ * compatibility, real-account evidence, exclusive window and cost proof.
+ * A switch is pending authenticated verification, never automatically PASS.
+ */
+import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {checkRulesWindow,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
+import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
+import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
+
+const project=lock.project;
+const root='https://firebaserules.googleapis.com/v1/';
+const releaseName='projects/'+project+'/releases/cloud.firestore';
+const releaseUrl=root+releaseName;
+const backupUrl='https://firestore.googleapis.com/v1/projects/'+project+'/locations/-/backups';
+const rulesetUrl=root+'projects/'+project+'/rulesets';
+const validRuleset=x=>typeof x==='string'&&/^projects\/sales-management-cc116\/rulesets\/[A-Za-z0-9_-]{1,200}$/.test(x);
+const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const gitBlob=x=>createHash('sha1').update('blob '+Buffer.byteLength(x)+'\0').update(x).digest('hex');
+const source=readCandidate('firestore.rules').toString('utf8');
+const confirmation=(mode,plan)=>'CONFIRM_NICO_RULES_'+mode.toUpperCase()+' '+plan;
+const hashPlan=()=>createHash('sha256').update(JSON.stringify({project,releaseName,baselineRuleset:liveRuleset,baselineBlob:legacyRulesBlob,candidateBlob:candidateRulesBlob})).digest('hex');
+function exactCandidate(){
+ check(gitBlob(source)===candidateRulesBlob&&hashPlan()===rulesPlanHash,'RULES_CANDIDATE_OR_PLAN_MISMATCH');
+ return source;
+}
+async function readSource(request,name,blob){
+ check(validRuleset(name),'RULESET_NAME_UNVERIFIED');
+ const result=await request('GET',root+name);
+ const file=result?.source?.files?.[0];
+ check(result?.name===name&&result.source?.files?.length===1&&file?.name==='firestore.rules'&&
+  typeof file.content==='string'&&gitBlob(file.content)===blob,'RULESET_SOURCE_UNVERIFIED');
+}
+async function readActive(request){
+ const state=await request('GET',releaseUrl);
+ check(state?.name===releaseName&&validRuleset(state.rulesetName)&&Number.isFinite(Date.parse(state.updateTime)),'RULES_RELEASE_UNVERIFIED');
+ return state;
+}
+async function expectActive(request,name,blob){
+ const a=await readActive(request);
+ check(a.rulesetName===name,'RULES_RELEASE_CHANGED');
+ await readSource(request,name,blob);
+ const b=await readActive(request);
+ check(a.rulesetName===b.rulesetName&&a.updateTime===b.updateTime,'RULES_RELEASE_CHANGED_DURING_CHECK');
+ return b;
+}
+function checkReceipt(approval,bundle){
+ const receipt=approval?.rulesCutover?.originals;
+ check(approval?.functionsPlanSha256===bundle?.planHash&&receipt?.mode==='authenticated-readonly'&&
+  hex(receipt.restoreEvidenceSha256)&&receipt.isolatedFieldsAndIdsRestored===true&&
+  receipt.exclusiveBusinessWriteWindow===true&&receipt.maxDocuments>0&&Number.isSafeInteger(receipt.maxDocuments)&&receipt.maxDocuments<=10000&&
+  Number.isFinite(Date.parse(receipt.reviewedAt))&&Date.parse(receipt.reviewedAt)<=Date.now()&&Date.now()-Date.parse(receipt.reviewedAt)<=24*3600000,
+  'RULES_ORIGINAL_DATA_RESTORE_REVIEW_REQUIRED');
+ return receipt;
+}
+async function backupReady(request){
+ const b=summarizeBackups(await request('GET',backupUrl));
+ check(b.recentReadyWithin48hAndExpiryBuffer>0,'FRESH_READY_BACKUP_REQUIRED');
+}
+async function originalFingerprint(request,receipt){
+ // Never return document bodies or identifiers to logs or GitHub.
+ return snapshotHash(await collect(request,{maxDocuments:receipt.maxDocuments}));
+}
+function recordCheck(record,bundle){
+ check(record?.rulesPlanHash===rulesPlanHash&&record?.functionsPlanSha256===bundle.planHash&&
+  record.baselineRuleset===liveRuleset&&validRuleset(record.appliedRuleset)&&record.appliedRuleset!==liveRuleset&&
+  hex(record.originalsSha256)&&Number.isSafeInteger(record.maxDocuments)&&record.maxDocuments>0&&record.maxDocuments<=10000,
+  'RULES_JOURNAL_UNVERIFIED');
+}
+function exactManual(mode,manual){check(manual===confirmation(mode,rulesPlanHash),'MANUAL_RULES_CONFIRMATION_REQUIRED');}
+async function point(request,name){
+ return request('PATCH',releaseUrl,{release:{name:releaseName,rulesetName:name},updateMask:'rulesetName'});
+}
+
+/** Injected transport; CI uses mocks only. CLI additionally checks reviewed main. */
+export async function applyRules({request,bundle,journal,approval,manual,save,preSwitch=checkRulesWindow,scan=originalFingerprint}){
+ exactManual('apply',manual);
+ const candidate=exactCandidate();
+ check(typeof save==='function'&&!journal.rules,'RULES_ALREADY_STARTED_RECONCILE_REQUIRED');
+ const receipt=checkReceipt(approval,bundle);
+ await preSwitch({request,bundle,journal,approval});
+ await backupReady(request);
+ const before=await expectActive(request,liveRuleset,legacyRulesBlob);
+ const originalsSha256=await scan(request,receipt);
+ check(hex(originalsSha256),'ORIGINALS_FINGERPRINT_REQUIRED');
+ // Persist the intent before creating a ruleset. A lost POST response never
+ // authorizes a retry; reconcile an unknown creation manually.
+ const record={state:'CREATING',rulesPlanHash,functionsPlanSha256:bundle.planHash,
+  baselineRuleset:liveRuleset,baselineUpdateTime:before.updateTime,originalsSha256,maxDocuments:receipt.maxDocuments};
+ journal.rules=record;save(journal);
+ const created=await request('POST',rulesetUrl,{source:{files:[{name:'firestore.rules',content:candidate}]}});
+ check(validRuleset(created?.name)&&created.name!==liveRuleset,'CREATED_RULESET_UNKNOWN');
+ record.appliedRuleset=created.name;record.state='CREATED';save(journal);
+ await readSource(request,record.appliedRuleset,candidateRulesBlob);
+ await preSwitch({request,bundle,journal,approval});
+ await backupReady(request);
+ check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
+ const final=await expectActive(request,liveRuleset,legacyRulesBlob);
+ check(final.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
+ record.state='PATCH_PENDING';save(journal);
+ await point(request,record.appliedRuleset);
+ const applied=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
+ record.appliedUpdateTime=applied.updateTime;record.state='AUTHENTICATED_PROOF_PENDING';save(journal);
+ // Do not report the switch successful if ordinary writes or data changed.
+ check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ const reread=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
+ check(reread.updateTime===record.appliedUpdateTime,'RULES_RELEASE_CHANGED_AFTER_PATCH');
+ return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,productionDocumentWrites:0,verified:false};
+}
+
+export async function reconcileRules({request,bundle,journal,save}){
+ const r=journal.rules;recordCheck(r,bundle);
+ const active=await readActive(request);
+ if(active.rulesetName===liveRuleset){
+  await expectActive(request,liveRuleset,legacyRulesBlob);
+  // A failed attempt or an external rollback is not permission to re-apply.
+  r.state='BASELINE_ACTIVE_REVIEW_REQUIRED';save(journal);
+ }else if(active.rulesetName===r.appliedRuleset){
+  const live=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
+  r.appliedUpdateTime=live.updateTime;r.state='AUTHENTICATED_PROOF_PENDING';save(journal);
+ }else return {state:'UNKNOWN_CONCURRENT_RELEASE',productionDocumentWrites:0,verified:false};
+ return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:false};
+}
+
+export async function finalizeRules({request,bundle,journal,approval,save,scan=originalFingerprint}){
+ const r=journal.rules;recordCheck(r,bundle);
+ check(r.state==='AUTHENTICATED_PROOF_PENDING'&&approval?.rulesCutover?.appliedRuleset===r.appliedRuleset&&
+  approval.functionsPlanSha256===bundle.planHash,'RULES_PENDING_PROOF_REQUIRED');
+ const receipt=checkReceipt(approval,bundle);
+ check(receipt.maxDocuments===r.maxDocuments,'RULES_SCAN_LIMIT_CHANGED');
+ await verifyActivationRules(request,approval.rulesCutover);
+ const current=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
+ check(current.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_BEFORE_VERIFY');
+ check(await scan(request,receipt)===r.originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
+ check(final.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_DURING_VERIFY');
+ r.state='RULES_VERIFIED';r.proofSha256=approval.rulesCutover.authenticatedPostCutover.evidenceSha256;
+ save(journal);
+ return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:true};
+}
+
+export async function rollbackRules({request,bundle,journal,approval,manual,save}){
+ exactManual('rollback',manual);
+ const r=journal.rules;recordCheck(r,bundle);
+ // This operator only reverses Rules BEFORE any Functions/Hosting release.
+ // Later recovery requires independent proof all dependent features are closed.
+ check(!journal.pending&&journal.done.length===0&&fingerprint(journal.inventory)===fingerprint(bundle.plan.before)&&
+  approval?.functionsPlanSha256===bundle.planHash&&approval?.rulesCutover?.approvedForRulesRollback===true&&
+  approval.rulesCutover.appliedRuleset===r.appliedRuleset&&approval.rulesCutover.rulesPlanHash===rulesPlanHash&&
+  approval.rulesCutover.exclusiveWindow===true&&hex(approval.rulesCutover.rollbackReviewSha256),
+  'RULES_ROLLBACK_DEPENDENCY_REVIEW_REQUIRED');
+ const windowApproval={...approval,rulesCutover:{...approval.rulesCutover,phase:'compatibility-verified'}};
+ // checkRulesWindow expects OLD active Rules; check the actual Functions
+ // independently through the same existing readonly inventory endpoint.
+ const data=await request('GET','https://cloudfunctions.googleapis.com/v2/projects/'+project+'/locations/-/functions?pageSize=100');
+ check(Array.isArray(data.functions)&&!data.nextPageToken&&!data.unreachable?.length&&
+  data.functions.length===lock.functionNames.length&&fingerprint(Object.fromEntries(data.functions.map(fn=>[fn.name,fingerprint(fn)])))===fingerprint(bundle.plan.before),
+  'RULES_ROLLBACK_FUNCTIONS_CHANGED');
+ const hosting=await request('GET','https://firebasehosting.googleapis.com/v1beta1/sites/'+lock.site+'/releases?pageSize=1');
+ check(hosting.releases?.[0]?.version?.name==='sites/nico-factory/versions/5bcb1cbd823f82c3','RULES_ROLLBACK_HOSTING_CHANGED');
+ const current=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
+ check(!r.appliedUpdateTime||current.updateTime===r.appliedUpdateTime,'RULES_ROLLBACK_CONCURRENT_CHANGE');
+ await readSource(request,liveRuleset,legacyRulesBlob);
+ const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
+ check(final.updateTime===current.updateTime,'RULES_ROLLBACK_CONCURRENT_CHANGE');
+ r.state='ROLLBACK_PENDING';save(journal);
+ await point(request,liveRuleset);
+ await expectActive(request,liveRuleset,legacyRulesBlob);
+ r.state='ROLLED_BACK';save(journal);
+ return {state:r.state,productionDocumentWrites:0,verified:false};
+}
+
+function readJson(file){return JSON.parse(readFileSync(file,'utf8').replace(/^\uFEFF/,''));}
+function ownerApproval(id){
+ check(/^\d+$/.test(id),'OWNER_APPROVAL_REQUIRED');
+ const row=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+ check(row.user?.login==='Keikei-p'&&/^https:\/\/api\.github\.com\/repos\/Keikei-p\/-\/issues\/832$/i.test(row.issue_url||''),'OWNER_APPROVAL_REQUIRED');
+ return JSON.parse(row.body.trim());
+}
+function approvedCheckout(approval){
+ const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+ const head=git('rev-parse','HEAD');
+ check(git('status','--porcelain','--untracked-files=no')===''&&git('branch','--show-current')==='main'&&
+  head===git('rev-parse','origin/main')&&approval?.rulesCutover?.reviewedMainSha===head&&
+  ['https://github.com/Keikei-p/-.git','https://github.com/Keikei-p/-','git@github.com:Keikei-p/-.git'].includes(git('remote','get-url','origin')),
+  'REVIEWED_CLEAN_MAIN_REQUIRED');
+ const remote=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/git/ref/heads/main'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+ check(remote.object?.sha===head,'REVIEWED_MAIN_MOVED');
+}
+function transport(token,writable){
+ return async(method,url,body)=>{
+  const u=new URL(url);
+  const rulesRead=method==='GET'&&(url===releaseUrl||url.startsWith(root)&&validRuleset(url.slice(root.length)));
+  const supportingRead=method==='GET'&&(url===backupUrl||
+   url==='https://cloudfunctions.googleapis.com/v2/projects/'+project+'/locations/-/functions?pageSize=100'||
+   url==='https://firebasehosting.googleapis.com/v1beta1/sites/'+lock.site+'/releases?pageSize=1');
+  const rulesCreate=writable&&method==='POST'&&url===rulesetUrl&&body?.source?.files?.length===1&&
+   body.source.files[0].name==='firestore.rules'&&body.source.files[0].content===exactCandidate();
+  const rulesPatch=writable&&method==='PATCH'&&url===releaseUrl&&body?.updateMask==='rulesetName'&&
+   body.release?.name===releaseName&&validRuleset(body.release.rulesetName);
+  check(rulesRead||supportingRead||validateSafeCall(method,url,body)||rulesCreate||rulesPatch,'UNAPPROVED_RULES_API_REQUEST');
+  check(!u.username&&!u.password&&!u.hash,'UNAPPROVED_RULES_API_REQUEST');
+  const response=await fetch(url,{method,headers:{Authorization:'Bearer '+token,'x-goog-user-project':project,...(body?{'Content-Type':'application/json'}:{})},
+   body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(60000)});
+  check(response.ok,'RULES_API_'+method+'_'+response.status);
+  return response.json();
+ };
+}
+async function main(){
+ const [mode,id,planFile,journalFile]=process.argv.slice(2);
+ check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
+ const approval=mode==='reconcile'?undefined:ownerApproval(id);
+ if(mode!=='reconcile')approvedCheckout(approval);
+ const token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
+  {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
+ check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ const file=journalFile+'.lock',fd=openSync(file,'wx',0o600);
+ try{
+  writeFileSync(fd,JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));
+  const save=value=>{const tmp=journalFile+'.'+process.pid+'.rules.tmp';writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(tmp,journalFile);};
+  const options={request:transport(token,['apply','rollback'].includes(mode)),bundle:readJson(planFile),journal:readJson(journalFile),approval,manual:process.env.NICO_RULES_CONFIRMATION,save};
+  const result=await ({apply:applyRules,reconcile:reconcileRules,verify:finalizeRules,rollback:rollbackRules}[mode])(options);
+  console.log(JSON.stringify(result));
+ }finally{closeSync(fd);unlinkSync(file);}
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ main().catch(error=>{console.error('STOP '+(/^[A-Z0-9_]+$/.test(error.message)?error.message:'RULES_OPERATION_UNVERIFIED')+'; inspect existing journal; no blind retry');process.exitCode=1;});
+}
