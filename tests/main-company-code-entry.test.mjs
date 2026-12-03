@@ -341,7 +341,9 @@ test("same-page code workspace displays shared count dashboard only after server
   partnerMainDate:()=> "2026-11-20",
   stopRealtimeListeners:async()=>calls.push("stop_finance"),
   resetPartnerInline:()=>calls.push("reset_old_count"),
-  mountPartnerCanonicalNavigation:()=>{calls.push("mount_original_cards");return true},
+  mountPartnerCanonicalNavigation:()=>{
+   calls.push("mount_original_cards");appScreen.dataset.sharedSalesMounted="true";return true;
+  },
   mountPartnerSafeManagementMenu:()=>calls.push("mount_count_menu"),
   partnerSameAppSelectPanel:name=>calls.push("select_"+name),
   partnerInlineFetch:async()=>{
@@ -362,7 +364,7 @@ test("same-page code workspace displays shared count dashboard only after server
  assert.equal(ctx.currentCompanyData,null);
  assert.equal(ctx.userEmail.textContent,"");
  assert.equal(ctx.loginStatus.textContent,"ログイン済み・協力店");
- assert.equal(node("partnerInlineWorkspace").hidden,false);
+ assert.equal(appScreen.dataset.sharedSalesMounted,"true");
  assert.equal(node("pInlineReturnToOwnCompany").hidden,true);
 });
 test("company-code page uses count-only API for read, write and corrections with server-verified readback",()=>{

@@ -67,12 +67,31 @@ test('Owner-approved historical source groups publish all 245 counts through the
   const masterBefore=(await db.doc('products/historyRealHtb').get()).data();
   const handle=createCanonicalOwnerCountHandler({enabled:true,auth,db,FieldValue,clock:()=>new Date(now),
    zeroSetupLink:true,enforcePartnerTabPublication:true});
-  const read=async(uid,kind='month',tab='')=>{
+  const readRequest=(uid,kind='month',tab='')=>{
    const q=(kind==='month'?'month=2026-11':kind+'='+date)+(tab?'&tab='+tab:'');
-   const r=await handle(new Request('https://nico-factory.web.app/v1/owner-visible-counts?'+q,
-    {headers:{Origin:'https://nico-factory.web.app',Authorization:'Bearer '+token(uid)}}));
+   return new Request('https://nico-factory.web.app/v1/owner-visible-counts?'+q,
+    {headers:{Origin:'https://nico-factory.web.app',Authorization:'Bearer '+token(uid)}});
+  };
+  const read=async(uid,kind='month',tab='')=>{
+   const r=await handle(readRequest(uid,kind,tab));
    const value=await r.json();assert.equal(r.status,200,JSON.stringify(value));return value;
   };
+  const sharedHandle=createCanonicalOwnerCountHandler({enabled:true,auth,db,FieldValue,clock:()=>new Date(now),
+   zeroSetupLink:true,enforcePartnerTabPublication:true,requireOwnerProductSelection:false});
+  for(const kind of ['day','week','month']){
+   const ownerRank=await sharedHandle(readRequest(owner,kind));
+   assert.equal(ownerRank.status,200);
+   assert.deepEqual((await ownerRank.json()).summary,{own:0,partner:245,total:245,unidentified:0});
+   const partnerRank=await sharedHandle(readRequest(owners[0],kind,'product'));
+   assert.equal(partnerRank.status,200);
+   const tab=await partnerRank.json();
+   assert.equal(tab.rows.reduce((n,row)=>n+row.count,0),245);
+   assert.equal(tab.rows.find(row=>row.name==='SB光・AIR（旧合算・未分類）')?.count,35);
+   assert.equal(tab.rows.find(row=>row.name==='つばさ・HTB')?.count,86);
+   assert.doesNotMatch(JSON.stringify(tab),/revenuePerUnit|unitPrice|cashback|12345/);
+  }
+  assert.equal((await sharedHandle(readRequest(owners[0]))).status,403);
+  assert.equal((await db.doc('companies/'+hub+'/rankingProductVisibility/shared').get()).exists,false);
   assert.equal((await read(owner)).summary.total,0,'history is not public by default');
   const store=createOwnerProductVisibilityStore({db,FieldValue,includeHistoricalGroups:true});
   const principal={uid:owner,email:email(owner),emailVerified:true};

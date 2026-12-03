@@ -359,3 +359,27 @@ test("an incoherent optional name snapshot suppresses names without accepting pa
  assert.equal(out.publicNamesVerified,false);
  assert.equal(out.lines.reduce((n,r)=>n+r.count,0),4);
 });
+
+test("shared canonical catalog resolves individual counts without publication documents",async()=>{
+ const f=fake();
+ for(const [path,row] of f.documents){
+  if(path.includes("/partnerWorkEntries/")){row.privateCounts={};row.privateTotalCount=0;}
+ }
+ const entry=f.documents.get("companies/partner/partnerWorkEntries/2026-11-07__member1");
+ const daily=f.documents.get("companies/own/partnerWorkCountDays/2026-11-07/reports/partner");
+ for(const row of [entry,daily]){
+  row.ownerProductCounts={light:2,air:3};row.ownerProductTotalCount=5;
+ }
+ const source={companyId:"own",kind:"own",isComplete:true,consentVerified:true,readTime:"2026-11-08T02:00:00.000Z",
+  products:[{companyId:"own",sourceId:"light",name:"光",active:true,sortOrder:0},
+            {companyId:"own",sourceId:"air",name:"AIR",active:false,sortOrder:1}]};
+ const before=clone([...f.documents]);
+ const read=createPartnerMonthTransactionReader({db:f.db,includePrivateCounts:true});
+ const out=await f.db.runTransaction(tx=>read({...request(),tx,sharedHubSource:Promise.resolve(source)}),{readOnly:true});
+ assert.equal(out.records.reduce((n,x)=>n+x.totalCount,0),9);
+ assert.equal(out.lines.reduce((n,x)=>n+x.count,0),9);
+ assert.equal(out.products.find(p=>p.name==="AIR").active,false);
+ assert(!f.events.some(e=>/rankingCountPublicCatalog|rankingProductVisibility/.test(e.path??"")));
+ assert.deepEqual([...f.documents],before);
+ await assert.rejects(f.db.runTransaction(tx=>read({...request(),tx,sharedHubSource:{...source,readTime:"2026-11-08T03:00:00.000Z"}}),{readOnly:true}));
+});

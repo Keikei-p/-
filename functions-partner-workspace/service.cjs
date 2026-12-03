@@ -1,26 +1,27 @@
 "use strict";
-// Isolated partner operations: no reads/writes to sales products, records or prices.
+// Isolated partner operations: only projected count catalog fields may be read from products; no sales records or price access.
 const crypto=require("node:crypto");
 const {buildApprovedPartnerCountStandings}=require("./shared-count-standings.cjs");
 const {allowedPartnerCategories}=require("./approved-published-categories.cjs");
 const {createPartnerSubmissionPublicationGuard}=require("./submission-publication-guard.cjs");
-const {reconcileOwnerApprovedIndividualCounts}=require("./owner-approved-individual-count-input.cjs");
+const {reconcileOwnerApprovedIndividualCounts,readSharedCountProducts}=require("./owner-approved-individual-count-input.cjs");
 const KEYS=Object.freeze(["NURO","SBMNP","YMMNP","YM純新規","SB光・AIR","ウォーター","つばさ・HTB","太陽光・蓄電池AP","U-NEXT"]);
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const EMAIL=/^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const NAME=/^[\p{L}\p{N} 　・ー（）()_.-]{1,60}$/u;
 const DATE=/^\d{4}-\d{2}-\d{2}$/;
-const money=/(?:単価|売上|収益|利益|報酬|[¥￥$€]|\d[\d,]*円)/;
+const money=/(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
+const hasMoneyLabel=x=>money.test(x.normalize("NFKC"));
 const validCompanyName=x=>typeof x==="string"&&x.trim().length>0&&
- x.trim().length<=80&&!money.test(x);
+ x.trim().length<=80&&!hasMoneyLabel(x);
 const clean=x=>typeof x==="string"?x.trim():"";
 function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>false,sharedRankingEnabled=()=>false,
  submissionPublicationEnabled=()=>false,ownerCorrectionReadEnabled=()=>false,
- ownerCorrectionWriteEnabled=()=>false,individualCountInputEnabled=()=>false,now=()=>Date.now()}={}){
+ ownerCorrectionWriteEnabled=()=>false,individualCountInputEnabled=()=>false,requireOwnerProductSelection=true,now=()=>Date.now()}={}){
  if(!db||!getAuth||!FieldValue||!Timestamp||!HttpsError)throw Error("missing_partner_workspace_dependency");
  const fail=(code="permission-denied")=>{throw new HttpsError(code,"権限・入力内容を確認できません。");};
- const verifySubmissionPublication=createPartnerSubmissionPublicationGuard({db});
- const validName=x=>typeof x==="string"&&NAME.test(x)&&!money.test(x);
+ const verifySubmissionPublication=createPartnerSubmissionPublicationGuard({db,requireOwnerProductSelection});
+ const validName=x=>typeof x==="string"&&NAME.test(x)&&!hasMoneyLabel(x);
  const validDate=x=>{
   if(typeof x!=="string"||!DATE.test(x))fail("invalid-argument");
   const t=Date.parse(x+"T00:00:00Z"),d=new Date(t);
@@ -36,8 +37,8 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   for(const key of KEYS){const n=x[key];if(!Number.isSafeInteger(n)||n<0||n>9999)fail("invalid-argument");counts[key]=n;total+=n;}
   return {counts,total};
  };
- const validPrivateName=x=>typeof x==="string"&&x.trim().length>0&&
- x.trim().length<=80&&!money.test(x);
+ const validPrivateLabel=x=>typeof x==="string"&&x.trim().length>0&&x.trim().length<=80;
+ const validPrivateName=x=>validPrivateLabel(x)&&!hasMoneyLabel(x);
  const validatePrivateCounts=x=>{
   if(!x||typeof x!=="object"||Array.isArray(x)||Object.keys(x).length>100)
     fail("invalid-argument");
@@ -910,9 +911,9 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   const productList=privateProducts.docs.map(sn=>{
    const x=sn.data()||{};
    if(!ID.test(sn.id)||x.companyId!==s.cid||x.origin!=="partner_custom"||
-      x.visibility!=="private"||!validPrivateName(x.name)||typeof x.active!=="boolean")
+      x.visibility!=="private"||!validPrivateLabel(x.name)||typeof x.active!=="boolean")
      fail("data-loss");
-   return {id:sn.id,name:clean(x.name),active:x.active};
+   return {id:sn.id,name:hasMoneyLabel(x.name)?"協力店専用商材（名称非公開）":clean(x.name),active:x.active};
   });
   const privateIdSet=new Set(productList.map(x=>x.id));
   const allowed=new Map();
@@ -943,7 +944,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
       (x.privateTotalCount??0)!==privateCounts.total)fail("data-loss");
    const workLocation=x.workLocation??"";
    if(typeof workLocation!=="string"||workLocation.length>100||
-      /[\x00-\x1f\x7f]/.test(workLocation)||money.test(workLocation))
+      /[\x00-\x1f\x7f]/.test(workLocation)||hasMoneyLabel(workLocation))
     fail("data-loss");
    rows.push({staffId:x.staffId,counts,totalCount:total,version:x.version,
      teamIdSnapshot,workLocation,
@@ -1038,6 +1039,21 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
  const readOwnerIndividualPolicy=async(tx,hub,uid,partnerId)=>{
   if(!individualOn()||hub.kind!=="hub"||hub.role!=="owner"||hub.uid!==uid)fail();
   const root=db.collection("companies").doc(hub.cid);
+  if(requireOwnerProductSelection===false){
+   const [company,partner,relation]=await Promise.all([
+    tx.get(root),tx.get(db.collection("companies").doc(partnerId)),
+    tx.get(db.collection("partnerRelations").doc(partnerId))
+   ]);
+   const c=company.data(),p=partner.data(),r=relation.data();
+   if(!company.exists||c?.ownerUid!==uid||c?.active!==true||
+      (c.companyKind!=null&&!["internal","direct"].includes(c.companyKind))||
+      !partner.exists||p?.companyKind!=="partner"||p?.active!==true||p?.hubCompanyId!==hub.cid||
+      !relation.exists||r?.hubCompanyId!==hub.cid||r?.partnerCompanyId!==partnerId||
+      r?.active!==true||r?.countSharingApproved!==true)fail("failed-precondition");
+   return {scope:{verifiedByServer:true,kind:"hub_owner",role:"owner",uid,
+    cid:partnerId,hubId:hub.cid,ownerUid:uid},
+    sharedProducts:await readSharedCountProducts({tx,db,hubId:hub.cid})};
+  }
   const [company,visibility,catalog]=await Promise.all([
    tx.get(root),tx.get(root.collection("rankingProductVisibility").doc("shared")),
    tx.get(root.collection("rankingCountPublicCatalog").doc("shared"))
@@ -1183,7 +1199,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
    const recordedLocation=old.workLocation??"";
    if(typeof recordedLocation!=="string"||recordedLocation.length>100||
       /[\x00-\x1f\x7f]/.test(recordedLocation)||
-      money.test(recordedLocation))fail("data-loss");
+      hasMoneyLabel(recordedLocation))fail("data-loss");
    tx.create(audit,{companyId:d.partnerCompanyId,hubCompanyId:hub.cid,
     staffId:d.staffId,date,staffNameSnapshot:recordedName,
     teamIdSnapshot:old.teamIdSnapshot??null,
@@ -1221,7 +1237,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   const requestedLocation=d.workLocation;
   if(requestedLocation!==undefined&&
      (typeof requestedLocation!=="string"||requestedLocation.length>100||
-      /[\x00-\x1f\x7f]/.test(requestedLocation)||money.test(requestedLocation)))
+      /[\x00-\x1f\x7f]/.test(requestedLocation)||hasMoneyLabel(requestedLocation)))
    fail("invalid-argument");
   const requestedTeamId=d.workTeamId;
   if(requestedTeamId!==undefined&&(!ID.test(requestedTeamId)||
@@ -1330,7 +1346,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
    }
    const oldLocation=old.workLocation??"";
    if(typeof oldLocation!=="string"||oldLocation.length>100||
-      /[\x00-\x1f\x7f]/.test(oldLocation)||money.test(oldLocation))
+      /[\x00-\x1f\x7f]/.test(oldLocation)||hasMoneyLabel(oldLocation))
     fail("data-loss");
    const workLocation=requestedLocation===undefined?oldLocation:
      requestedLocation.trim();

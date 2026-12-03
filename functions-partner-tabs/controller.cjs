@@ -17,7 +17,7 @@ const safeTabs=v=>Array.isArray(v)&&v.length<=8&&
  v.every(x=>typeof x==="string"&&allowed.has(x))&&new Set(v).size===v.length;
 function makePartnerTabPublicationCallables({
  db,FieldValue,getAuth,HttpsError,enabled=()=>false,
- optionalDataEnabled=()=>false,
+ optionalDataEnabled=()=>false,requireOwnerProductSelection=true,
  modules=()=>Promise.all([
   import("./trusted-token-reader.mjs"),
   import("./partner-tab-publication-store.mjs"),
@@ -142,7 +142,7 @@ function makePartnerTabPublicationCallables({
      ...(codeMode?{codeSessionToken:d.codeSessionToken}:{actor,
       workspaceCompanyId:d.workspaceCompanyId||""}),
      tab:d.tab,date:d.date,
-     reader:readModule.readPublishedPartnerOptionalTab
+     reader:args=>readModule.readPublishedPartnerOptionalTab({...args,requireOwnerProductSelection})
     });
    const common=["schema","tab","date","companyName","reportStatus",
     "totalCount","reportedStaffCount"];

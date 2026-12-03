@@ -72,7 +72,7 @@ exports.getVerifiedJointCountRanking=onRequest({
    // DO NOT enable until live finance denial, isolated restore and E2E pass.
    zeroSetupLink:process.env.NICO_JOINT_ZERO_SETUP_COUNT_LINK_ENABLED==="enabled",
    // New partner rank route never returns an unrestricted dashboard.
-   enforcePartnerTabPublication:true
+   enforcePartnerTabPublication:true,requireOwnerProductSelection:false
   });
  }
 }));

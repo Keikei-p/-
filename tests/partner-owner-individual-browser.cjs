@@ -5,18 +5,29 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const {KEYS}=require('../functions-partner-workspace/service.cjs');
 const html=readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const section=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i+a.length);assert(i>=0&&j>i,a);return html.slice(i,j);};
-const source=section('function partnerUsesVerifiedOwnerCatalog(','function renderPartnerPrivateProductCatalog(')+
+const source=section('let restoreSharedSalesSlots=null;','// Count-only counterpart')+
+ section('let partnerSameAppSelectedPanel=','function partnerInlineStatus(')+
+ section('function partnerUsesVerifiedOwnerCatalog(','function renderPartnerPrivateProductCatalog(')+
  section('const PARTNER_NURO_CB_TIERS=','function partnerInlineRender(){')+
  section('function partnerSavedCountReadbackState(','function partnerCountSaveFailureMessage(')+
  section('function partnerIndividualCatalog(','// Hub Owner-only partner count correction.');
 (async()=>{
- const browser=await chromium.launch({headless:true,...(process.platform==='win32'?{channel:'msedge'}:{})});
+ const browser=await chromium.launch({headless:true,...(process.platform==='win32'&&!process.env.PLAYWRIGHT_BROWSERS_PATH?{channel:'msedge'}:{})});
  try{for(const width of [375,390,1280]){
   const page=await browser.newPage({viewport:{width,height:900},serviceWorkers:'block'});let blocked=0;
   await page.route('**/*',r=>{blocked++;return r.abort();});
   await page.setContent(html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi,''));
   await page.addScriptTag({content:`
-   const pInline=id=>document.getElementById(id);let partnerInlineBusy=false;
+   const pInline=id=>document.getElementById(id);
+   const appScreen=pInline('appScreen');
+   const NICO_PARTNER_TAB_UI_ENABLED=true;
+   let partnerPublishedTabIds=null,partnerInlineBusy=false;
+   const partnerPublishedTabAllowed=name=>name==='record'||partnerPublishedTabIds?.has(name);
+   const partnerOptionalPublicationProtectionActive=()=>true;
+   const loadPartnerPublishedOptionalPanel=name=>{
+    if(name!=='report')throw Error('unexpected optional tab');
+    pInline('pPartnerReportText').value='架空報告：14件';
+   };
    const legacyKeys=${JSON.stringify(KEYS)};
    const legacyCounts=Object.fromEntries(legacyKeys.map(k=>[k,k==='SB光・AIR'?35:k==='つばさ・HTB'?86:0]));
    const ownerProducts=[{id:'light',name:'SB光新規'},{id:'air',name:'SBAIR'},{id:'energy',name:'つばさ電気'},{id:'htb',name:'HTB'}];
@@ -38,17 +49,50 @@ const source=section('function partnerUsesVerifiedOwnerCatalog(','function rende
    const partnerMainCountRead=async()=>({data:structuredClone(partnerInlineData)});
   `+source+`
    document.querySelectorAll('body > *').forEach(n=>n.style.display='none');
-   let node=pInline('partnerPanelRecord');
-   while(node&&node!==document.body){node.hidden=false;node.style.display='block';node=node.parentElement;}
-   pInline('appScreen').dataset.partnerCountOnly='true';
+   for(let node=appScreen;node&&node!==document.body;node=node.parentElement)node.style.display='block';
+   const originalForm=pInline('recordManagement'),originalDashboard=pInline('dashboard');
+   const originalGrid=originalDashboard.querySelector('.dashboard-app-grid');
+   const ownerState=[originalForm.innerHTML,originalDashboard.innerHTML];
+   let ownerClicks=0;
+   pInline('saveRecordButton').addEventListener('click',()=>ownerClicks++);
+   appScreen.dataset.partnerCountOnly='true';
+   if(getComputedStyle(originalForm).display!=='none')throw Error('Owner form visible before scope mount');
+   if(!mountPartnerCanonicalNavigation())throw Error('count presentation did not mount');
+   if(pInline('recordManagement')!==originalForm||pInline('dashboard')!==originalDashboard||
+      pInline('partnerSameAppNavigation')!==originalGrid)throw Error('different presentation roots');
+   if(pInline('recordTotalRevenue')||pInline('salesAnalysisToggle')||pInline('productInputList')||
+      pInline('dashboardDetailArea')||pInline('saveRecordButton'))throw Error('Owner-only content connected');
+   if(!pInline('pInlineCountFields').closest('#recordManagement'))throw Error('duplicate input layout');
+   window.__restoreAndVerify=()=>{
+    pInline('partnerSameAppDashboardDetails').hidden=true;
+    restoreSharedSalesPresentation();
+    delete appScreen.dataset.partnerCountOnly;
+    if(pInline('pInlineCountFields').closest('#recordManagement'))throw Error('partner inputs left mounted');
+    if(originalForm.innerHTML!==ownerState[0]||originalDashboard.innerHTML!==ownerState[1])
+     throw Error('Owner DOM changed after restoring');
+    pInline('saveRecordButton').click();
+    return ownerClicks;
+   };
    pInline('pInlineStaff').replaceChildren(new Option('架空担当','staff'));pInline('pInlineStaff').value='staff';
    pInline('pInlineDate').value=partnerInlineData.date;partnerInlineRenderCounts();
+   window.__publishReport=()=>{
+    partnerPublishedTabIds=new Set(['report']);
+    originalGrid.querySelector('[data-partner-panel="report"]').hidden=false;
+   };
   `});
   assert.equal(await page.locator('#pInlineCountFields input[data-owner-product-id]').count(),4);
   const text=await page.locator('#pInlineCountFields').innerText();
   for(const label of ['SB光新規','SBAIR','つばさ電気','HTB','35件','86件'])assert(text.includes(label));
   for(const [id,n] of Object.entries({light:2,air:3,energy:4,htb:5}))
    await page.locator('input[data-owner-product-id="'+id+'"]').fill(String(n));
+  const report=page.locator('#dashboard button[data-partner-panel="report"]');
+  assert.equal(await report.isVisible(),false);
+  await page.evaluate(()=>window.__publishReport());
+  await report.click();
+  assert.equal(await page.locator('#pPartnerReportText').inputValue(),'架空報告：14件');
+  await report.click();
+  assert.equal(await page.locator('#partnerSameAppDashboardDetails').isVisible(),false);
+  assert.equal(await page.locator('input[data-owner-product-id="light"]').inputValue(),'2');
   const box=await page.locator('#pInlineCountFields').evaluate(n=>({width:n.getBoundingClientRect().width,scroll:n.scrollWidth}));
   assert(box.width<=width&&box.scroll<=box.width+1,JSON.stringify({width,box}));
   await page.locator('#pInlineSave').click();await page.waitForFunction(()=>window.__result||window.__failure);
@@ -58,7 +102,8 @@ const source=section('function partnerUsesVerifiedOwnerCatalog(','function rende
   assert(Object.values(result.calls[0].counts).every(n=>n===0));
   console.log(JSON.stringify({width,inputs:4,savedCount:14,retainedHistory:121,externalRequestsBlocked:blocked,realAccounts:false}));
   if(width===375&&process.env.NICO_QA_SCREENSHOT)
-   await page.locator('#partnerPanelRecord').screenshot({path:process.env.NICO_QA_SCREENSHOT});
+   await page.locator('#recordManagement').screenshot({path:process.env.NICO_QA_SCREENSHOT});
+  assert.equal(await page.evaluate(()=>window.__restoreAndVerify()),1);
   await page.close();
  }}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

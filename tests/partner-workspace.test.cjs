@@ -18,15 +18,16 @@ class Coll {
  limit(n){return new Query(this.db,this.path,null,n);}
 }
 class Query {
- constructor(db,path,filter,lim=Infinity){this.db=db;this.path=path;this.filter=filter;this.lim=lim;}
- limit(n){return new Query(this.db,this.path,this.filter,n);}
+ constructor(db,path,filter,lim=Infinity,fields=null){this.db=db;this.path=path;this.filter=filter;this.lim=lim;this.fields=fields;}
+ limit(n){return new Query(this.db,this.path,this.filter,n,this.fields);}
+ select(...fields){assert.deepEqual(fields,["companyId","name","active"]);return new Query(this.db,this.path,this.filter,this.lim,fields);}
  where(k,op,v){assert(["==",">=","<="].includes(op));
   return new Query(this.db,this.path,[...(this.filter||[]),{k,op,v}],this.lim)}
  async get(){const docs=[];for(const [p,v] of this.db.store){
   if(p.startsWith(this.path+"/")&&!p.slice(this.path.length+1).includes("/")&&
      (this.filter||[]).every(f=>f.op==="=="?v[f.k]===f.v:
       f.op===">="?v[f.k]>=f.v:v[f.k]<=f.v))
-    docs.push({exists:true,id:p.split("/").at(-1),data:()=>clone(v)});
+    docs.push({exists:true,id:p.split("/").at(-1),data:()=>clone(this.fields?Object.fromEntries(this.fields.filter(k=>Object.hasOwn(v,k)).map(k=>[k,v[k]])):v)});
   }const rows=docs.slice(0,this.lim);return {size:rows.length,docs:rows};}
 }
 class DB {
@@ -505,6 +506,24 @@ test("partner owner adds private products and own counts; hub never learns priva
  assert.equal(shared.totalCount,2);
  assert.deepEqual(db.store.get("records/old"),before);
 });
+test("historical private product amount labels are masked without dropping the count",async()=>{
+ const {db,api,req,zero}=setup(),date="2026-10-31";
+ const team=(await api.manage(req("p",{action:"addTeam",name:"A班"}))).teamId;
+ const staff=(await api.manage(req("p",{action:"addManaged",name:"担当B",teamId:team}))).staffId;
+ const product=(await api.manage(req("p",{action:"addPrivateProduct",name:"独自契約"}))).productId;
+ await api.submit(req("p",{date,staffId:staff,counts:zero(),privateCounts:{[product]:4},expectedVersion:0}));
+ const ref="companies/partner/partnerPrivateProducts/"+product;
+ const previous={...db.store.get(ref),name:"独自契約 ＣＢ ３００００"};
+ db.seed(ref,previous);
+ const result=await api.view(req("p",{date}));
+ assert.deepEqual(result.privateProducts,[{id:product,name:"協力店専用商材（名称非公開）",active:true}]);
+ assert.equal(result.records[0].privateCounts[product],4);
+ assert.doesNotMatch(JSON.stringify(result),/ＣＢ|３００００|30000/);
+ assert.deepEqual(db.store.get(ref),previous);
+ await assert.rejects(api.manage(req("p",{action:"addPrivateProduct",name:previous.name})),
+  error=>error.code==="invalid-argument");
+});
+
 test("private counts can be corrected and product disabled without erasing historical counts",async()=>{
  const {db,api,req,zero}=setup(),date="2026-10-31";
  const team=(await api.manage(req("p",{action:"addTeam",name:"A班"}))).teamId;
@@ -2140,4 +2159,50 @@ test("Owner and partner retain previously recorded SB split and adjust only the 
  const mismatch=clone([...db.store]);
  await assert.rejects(api.submit(req("p",{date,staffId:staff,expectedVersion:3,counts:{...initial,"SB光・AIR":7}})),{code:"data-loss"});
  assert.deepEqual([...db.store],mismatch);
+});
+
+test("shared product input without Owner switches saves, reads and corrects existing IDs without touching legacy counts or finance",async()=>{
+ const {db,api,req,zero,dependencies}=setup(false,true,true,true);
+ const legacy=makeWorkspace({...dependencies,submissionPublicationEnabled:()=>false});
+ const team=(await api.manage(req("p",{action:"addTeam",name:"1班"}))).teamId;
+ const staff=(await api.manage(req("p",{action:"addManaged",name:"担当",teamId:team}))).staffId;
+ const date="2026-10-31",legacyCounts={...zero(),"SB光・AIR":7};
+ await legacy.submit(req("p",{date,staffId:staff,expectedVersion:0,counts:legacyCounts}));
+ db.seed("products/hikari",{companyId:"hub",name:"光",active:true,unitPrice:98765});
+ db.seed("products/air",{companyId:"hub",name:"AIR",active:true,revenue:12345});
+ db.seed("products/retired",{companyId:"hub",name:"旧商材",active:false});
+ db.seed("products/secret",{companyId:"hub",name:"光 ＣＢ ３００００",active:true});
+ db.seed("products/foreign",{companyId:"other",name:"他社",active:true});
+ const shared=makeWorkspace({...dependencies,requireOwnerProductSelection:false,individualCountInputEnabled:()=>true});
+ const ep="companies/partner/partnerWorkEntries/"+date+"__"+staff;
+ const sp="companies/hub/partnerWorkCountDays/"+date+"/reports/partner";
+ const before=clone([...db.store]);
+ const first=await shared.view(req("p",{date}));
+ assert.deepEqual(first.ownerProducts,[{id:"hikari",name:"光"},{id:"air",name:"AIR"}]);
+ assert.deepEqual(first.records[0].counts,legacyCounts);
+ assert.doesNotMatch(JSON.stringify(first),/98765|12345|30000|ＣＢ|３００００|他社/);
+ for(const bad of ["foreign","secret","retired"]){
+  await assert.rejects(shared.submit(req("p",{date,staffId:staff,expectedVersion:1,counts:zero(),ownerProductCounts:{[bad]:1}})),{code:"failed-precondition"});
+ }
+ await assert.rejects(shared.submit(req("p",{date,staffId:staff,expectedVersion:1,counts:zero(),ownerProductCounts:{air:1},workLocation:"ＣＢ ３００００"})),{code:"invalid-argument"});
+ assert.deepEqual([...db.store],before);
+ const saved=await shared.submit(req("p",{date,staffId:staff,expectedVersion:1,counts:zero(),ownerProductCounts:{hikari:2,air:3}}));
+ assert.equal(saved.version,2);
+ const read=await shared.view(req("p",{date}));
+ assert.deepEqual(read.records[0].ownerProductCounts,{hikari:2,air:3});
+ assert.deepEqual(read.records[0].counts,legacyCounts);
+ const listed=await shared.listHubPartnerCounts(req("h",{date,partnerCompanyId:"partner"}));
+ assert.deepEqual(listed.entries[0].ownerProductCounts,{hikari:2,air:3});
+ const payload={date,partnerCompanyId:"partner",staffId:staff,expectedVersion:2,
+  counts:legacyCounts,sbBreakdown:{"SB光":0,"SB AIR":0,"旧未分類":7},
+  correctionReason:"件数確認による訂正",ownerProductCounts:{hikari:5}};
+ await assert.rejects(shared.correctHubPartnerCounts(req("p",payload)),{code:"permission-denied"});
+ await shared.correctHubPartnerCounts(req("h",payload));
+ for(const path of [ep,sp]){
+  const row=db.store.get(path);
+  assert.deepEqual(row.counts,legacyCounts);assert.equal(row.totalCount,7);
+  assert.deepEqual(row.ownerProductCounts,{hikari:5,air:3});assert.equal(row.ownerProductTotalCount,8);
+ }
+ for(const [path,value] of before)if(path.startsWith("products/")||path.startsWith("records/"))assert.deepEqual(db.store.get(path),value);
+ for(const name of ["rankingProductVisibility","rankingSkuMappings","rankingCountPublicCatalog"])assert.equal(db.store.has("companies/hub/"+name+"/shared"),false);
 });

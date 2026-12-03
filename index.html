@@ -4443,11 +4443,12 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree>section>h4{font-size:15px;margin:10px 2px}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree details>div.p-inline-row{margin:7px 2px;padding:10px}
 
-#appScreen[data-partner-count-only="true"] > :not(.user-bar):not(#partnerInlineWorkspace){display:none!important}
+#appScreen[data-partner-count-only="true"] > :not(.user-bar){display:none!important}
+#appScreen[data-partner-count-only="true"][data-shared-sales-mounted="true"] > :is(#recordManagement,#dashboard){display:block!important}
+#partnerInlineWorkspace[hidden]{display:none!important}
 #appScreen[data-partner-count-only="true"] .user-bar .management-tab-shell{display:none!important}
 #appScreen:not([data-partner-count-only="true"]) .partner-safe-menu{display:none!important}
 #appScreen[data-partner-count-only="true"] .user-bar .partner-safe-menu{display:block!important}
-#partnerInlineWorkspace #partnerPanelRecord > .p-inline-card{background:transparent;border:0;border-radius:0;padding:0;margin:8px 0}
 
 /* The very same count-only team cards are used by partners and the original
    owner's partner section. Never style the owner's existing sales cards. */
@@ -4496,56 +4497,53 @@ body.product-reordering .product-list {
 @media(max-width:360px){.partner-count-team-member-products>.partner-count-team-cb-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
 
 
-#partnerInlineWorkspace .dashboard-app-grid .dashboard-app-button{font:inherit}
-#appScreen[data-partner-count-only="true"] #partnerInlineWorkspace{display:block!important}
+#appScreen[data-partner-count-only="true"] .dashboard-app-grid .dashboard-app-button{font:inherit}
 #authScreen[data-partner-invite="true"] .auth-wrapper{display:none!important}
-#partnerInlineWorkspace .p-inline-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:12px 0}
-#partnerInlineWorkspace #partnerGlobalDateToolbar[hidden]{display:none!important}
-#partnerInlineWorkspace .p-inline-field{display:flex;flex-direction:column;gap:6px;min-width:0}
-#partnerInlineWorkspace .p-inline-field input,#partnerInlineWorkspace .p-inline-field select{width:100%;min-height:44px;min-width:0}
-#partnerInlineWorkspace .p-inline-actions{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
-#partnerInlineWorkspace .p-inline-actions button{min-height:44px}
-#partnerInlineWorkspace .p-inline-list{display:grid;gap:8px;margin:10px 0}
-#partnerInlineWorkspace .p-inline-row{padding:12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
-#partnerInlineWorkspace .p-inline-muted{color:var(--sub);font-size:13px}
-#partnerInlineWorkspace .p-inline-card{background:var(--card,#fff);border:1px solid var(--border);border-radius:12px;padding:16px;margin:12px 0}
-#partnerInlineWorkspace .p-inline-card h3{margin:0 0 12px}
-#partnerInlineWorkspace #pInlineCountFields .p-inline-field{margin-bottom:8px}
-#partnerInlineWorkspace #pInlineStatus{min-height:24px;font-weight:700}
+#appScreen[data-partner-count-only="true"] .p-inline-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:12px 0}
+#appScreen[data-partner-count-only="true"] #partnerGlobalDateToolbar[hidden]{display:none!important}
+#appScreen[data-partner-count-only="true"] .p-inline-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+#appScreen[data-partner-count-only="true"] .p-inline-field input,#appScreen[data-partner-count-only="true"] .p-inline-field select{width:100%;min-height:44px;min-width:0}
+#appScreen[data-partner-count-only="true"] .p-inline-actions{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+#appScreen[data-partner-count-only="true"] .p-inline-actions button{min-height:44px}
+#appScreen[data-partner-count-only="true"] .p-inline-list{display:grid;gap:8px;margin:10px 0}
+#appScreen[data-partner-count-only="true"] .p-inline-row{padding:12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
+#appScreen[data-partner-count-only="true"] .p-inline-muted{color:var(--sub);font-size:13px}
+#appScreen[data-partner-count-only="true"] .p-inline-card{background:var(--card,#fff);border:1px solid var(--border);border-radius:12px;padding:16px;margin:12px 0}
+#appScreen[data-partner-count-only="true"] .p-inline-card h3{margin:0 0 12px}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field{margin-bottom:8px}
+#appScreen[data-partner-count-only="true"] #pInlineStatus{min-height:24px;font-weight:700}
 #partnerInviteAtMain{max-width:600px;margin:24px auto;padding:20px;border:1px solid var(--border);border-radius:14px;background:var(--card,#fff)}
 #partnerInviteAtMain button{min-height:46px}
-#partnerInlineWorkspace #pInlineCountFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-#partnerInlineWorkspace #pInlineCountFields .p-inline-field{min-width:0;padding:10px 8px;border:1px solid var(--border);border-radius:10px}
-#partnerInlineWorkspace #pInlineCountFields .p-inline-field input{width:100%;min-width:0;box-sizing:border-box;text-align:center;font-size:18px;font-weight:700}
-#partnerInlineWorkspace #pInlineCountFields .product-input-name{white-space:normal;overflow-wrap:anywhere}
-#partnerInlineWorkspace #pInlineCountFields .product-input-group-title{width:100%}
-#partnerInlineWorkspace #pInlineCountFields .partner-cb-card{grid-column:1/-1;display:block}
-#partnerInlineWorkspace #pInlineCountFields .partner-cb-card .partner-cb-title{font-size:16px;font-weight:800;margin-bottom:10px}
-#partnerInlineWorkspace #pInlineCountFields .partner-cb-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-#partnerInlineWorkspace #pInlineCountFields .partner-cb-options .p-inline-field{min-width:0;overflow-wrap:anywhere}
-#partnerInlineWorkspace #pInlineCountFields .partner-cb-options .p-inline-field input{min-height:46px}
-#partnerInlineWorkspace #pInlineCountFields .partner-cb-legacy{grid-column:1/-1;background:var(--card,#fff)}
-@media(max-width:350px){#partnerInlineWorkspace #pInlineCountFields .partner-cb-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
-#partnerInlineWorkspace #partnerSameAppDashboardDetails{grid-column:1/-1;min-width:0;width:100%;box-sizing:border-box}
-#partnerInlineWorkspace #partnerSameAppNavigation>[data-partner-panel][aria-expanded="true"]{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
-#partnerInlineWorkspace #partnerSameAppNavigation{align-items:stretch}
-#partnerInlineWorkspace #partnerPanelRecord .p-inline-card{background:var(--card,#fff);border:1px solid var(--border);border-radius:12px;padding:16px}
-#appScreen[data-partner-count-only="true"] #partnerPanelRecord{display:block!important;width:100%;box-sizing:border-box}
-#appScreen[data-partner-count-only="true"] #partnerPanelRecord[hidden]{display:block!important}
-#partnerInlineWorkspace #pInlineSaveStatus[data-result="success"]{color:#166534;font-size:16px;font-weight:800;background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:14px;margin:12px 0;line-height:1.5}
-#partnerInlineWorkspace #pInlineSaveStatus[data-result="error"]{color:#b91c1c;font-weight:700;line-height:1.5}
-#partnerInlineWorkspace #pInlineSaveStatus[data-result="pending"]{font-weight:700}
-#partnerInlineWorkspace #partnerPanelInvite .partner-invite-form{display:block;max-width:600px;margin:14px auto 0}
-#partnerInlineWorkspace #partnerPanelInvite .form-group{margin:0 0 14px;min-width:0}
-#partnerInlineWorkspace #partnerPanelInvite .form-group>label{display:block;font-size:14px;font-weight:800;margin-bottom:7px}
-#partnerInlineWorkspace #partnerPanelInvite .form-group input,
-#partnerInlineWorkspace #partnerPanelInvite .form-group select{display:block;width:100%;max-width:100%;min-height:48px;box-sizing:border-box}
-#partnerInlineWorkspace #partnerPanelInvite #pInlineCreateInvite{display:block;width:100%;min-height:48px;white-space:normal}
-#partnerInlineWorkspace #partnerPanelInvite #pInlineInviteResult{max-width:600px;margin:16px auto 0;padding:14px;border:1px solid var(--border);border-radius:12px}
-#partnerInlineWorkspace #partnerPanelInvite .management-input-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
-#partnerInlineWorkspace #partnerPanelInvite .management-input-row button{min-height:48px}
-#partnerInlineWorkspace #partnerPanelInvite #pInlineResendInvite{min-height:46px;width:100%;margin-top:10px}
-#partnerInlineWorkspace #partnerPanelInvite #pInlineInviteEmailStatus{overflow-wrap:anywhere}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field{min-width:0;padding:10px 8px;border:1px solid var(--border);border-radius:10px}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field input{width:100%;min-width:0;box-sizing:border-box;text-align:center;font-size:18px;font-weight:700}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .product-input-name{white-space:normal;overflow-wrap:anywhere}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .product-input-group-title{width:100%}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-card{grid-column:1/-1;display:block}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-card .partner-cb-title{font-size:16px;font-weight:800;margin-bottom:10px}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-options .p-inline-field{min-width:0;overflow-wrap:anywhere}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-options .p-inline-field input{min-height:46px}
+#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-legacy{grid-column:1/-1;background:var(--card,#fff)}
+@media(max-width:350px){#appScreen[data-partner-count-only="true"] #pInlineCountFields .partner-cb-options{grid-template-columns:repeat(2,minmax(0,1fr))}}
+#appScreen[data-partner-count-only="true"] #partnerSameAppDashboardDetails{grid-column:1/-1;min-width:0;width:100%;box-sizing:border-box}
+#appScreen[data-partner-count-only="true"] #partnerSameAppNavigation>[data-partner-panel][aria-expanded="true"]{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
+#appScreen[data-partner-count-only="true"] #partnerSameAppNavigation{align-items:stretch}
+#partnerSameAppNavigation > button[hidden]{display:none!important}
+#appScreen[data-partner-count-only="true"] #pInlineSaveStatus[data-result="success"]{color:#166534;font-size:16px;font-weight:800;background:#f0fdf4;border:1px solid #86efac;border-radius:10px;padding:14px;margin:12px 0;line-height:1.5}
+#appScreen[data-partner-count-only="true"] #pInlineSaveStatus[data-result="error"]{color:#b91c1c;font-weight:700;line-height:1.5}
+#appScreen[data-partner-count-only="true"] #pInlineSaveStatus[data-result="pending"]{font-weight:700}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .partner-invite-form{display:block;max-width:600px;margin:14px auto 0}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .form-group{margin:0 0 14px;min-width:0}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .form-group>label{display:block;font-size:14px;font-weight:800;margin-bottom:7px}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .form-group input,
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .form-group select{display:block;width:100%;max-width:100%;min-height:48px;box-sizing:border-box}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite #pInlineCreateInvite{display:block;width:100%;min-height:48px;white-space:normal}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite #pInlineInviteResult{max-width:600px;margin:16px auto 0;padding:14px;border:1px solid var(--border);border-radius:12px}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .management-input-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite .management-input-row button{min-height:48px}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite #pInlineResendInvite{min-height:46px;width:100%;margin-top:10px}
+#appScreen[data-partner-count-only="true"] #partnerPanelInvite #pInlineInviteEmailStatus{overflow-wrap:anywhere}
 .owner-partner-dashboard{margin-top:16px}
 .owner-partner-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:end}
 .owner-partner-filters .team-action-button{min-height:46px}
@@ -4559,15 +4557,15 @@ body.product-reordering .product-list {
 .owner-partner-additional{margin-top:16px}
 @media(max-width:430px){.owner-partner-filters{grid-template-columns:1fr}}
 
-#partnerInlineWorkspace .partner-management-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:16px 0}
-#partnerInlineWorkspace .partner-management-tabs .quick-menu-button{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-width:0;min-height:48px;padding:10px 8px;border:1px solid var(--border);border-radius:10px;background:var(--card,#fff);font:inherit;font-weight:700}
-#partnerInlineWorkspace .partner-management-tabs .quick-menu-button[hidden]{display:none!important}
-#partnerInlineWorkspace .partner-management-tabs .quick-menu-button[aria-pressed="true"]{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
-#partnerInlineWorkspace #pInlinePeople{grid-template-columns:repeat(2,minmax(0,1fr))}
-#partnerInlineWorkspace #partnerPanelMembers .p-inline-field{margin-bottom:10px}
-@media(max-width:350px){#partnerInlineWorkspace #pInlinePeople{grid-template-columns:1fr}}
+#appScreen[data-partner-count-only="true"] .partner-management-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:16px 0}
+#appScreen[data-partner-count-only="true"] .partner-management-tabs .quick-menu-button{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;min-width:0;min-height:48px;padding:10px 8px;border:1px solid var(--border);border-radius:10px;background:var(--card,#fff);font:inherit;font-weight:700}
+#appScreen[data-partner-count-only="true"] .partner-management-tabs .quick-menu-button[hidden]{display:none!important}
+#appScreen[data-partner-count-only="true"] .partner-management-tabs .quick-menu-button[aria-pressed="true"]{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
+#appScreen[data-partner-count-only="true"] #pInlinePeople{grid-template-columns:repeat(2,minmax(0,1fr))}
+#appScreen[data-partner-count-only="true"] #partnerPanelMembers .p-inline-field{margin-bottom:10px}
+@media(max-width:350px){#appScreen[data-partner-count-only="true"] #pInlinePeople{grid-template-columns:1fr}}
 
-@media(max-width:430px){#partnerInlineWorkspace #pInlineCountFields{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#partnerInlineWorkspace #pInlineCountFields .p-inline-field{padding:8px 5px;font-size:12px}}
+@media(max-width:430px){#appScreen[data-partner-count-only="true"] #pInlineCountFields{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field{padding:8px 5px;font-size:12px}}
 </style>
 
 
@@ -5015,13 +5013,11 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
 <main id="appScreen">
 
 <!-- Same Firebase sign-in as the original sales app; count-only partner APIs. -->
-<section id="partnerInlineWorkspace" hidden aria-label="協力店 実績・班管理">
-  <div class="dashboard-card">
-  <h2 id="pInlineTitle" class="dashboard-title">協力店 実績管理</h2>
+<div id="partnerInlineWorkspace" hidden>
+  <span id="pInlineTitle">協力店 実績管理</span>
   <button id="pInlineReturnToOwnCompany" type="button" class="team-action-button" hidden>
     自社アカウントの画面に戻る
   </button>
-  <p class="p-inline-muted">今日の実績を登録・確認できます。</p>
   <div id="partnerGlobalDateToolbar" class="p-inline-grid">
     <label class="p-inline-field">ダッシュボードの表示日<input id="pInlineDate" type="date"></label>
     <div class="p-inline-field"><label for="pInlineRefresh">最新データ</label><button id="pInlineRefresh" type="button">更新</button></div>
@@ -5032,14 +5028,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
     <div class="summary-card"><div class="summary-label">報告した担当者</div><div id="pPartnerStaffCount" class="summary-value">-</div></div>
     <div class="summary-card"><div class="summary-label">班数</div><div id="pPartnerTeamCount" class="summary-value">-</div></div>
   </div>
-  <div class="p-inline-card" id="partnerLegacyShortcuts" hidden>
-    <div class="dashboard-title">✏️ 実績入力</div>
-    <button id="pPartnerRecordToggle" type="button" class="team-action-button">入力欄を開く・閉じる</button>
-    <button id="pPartnerMemberShortcut" type="button" class="team-action-button">班・メンバー管理</button>
-    <div id="partnerInputMount"></div>
-  </div>
-  <div class="dashboard-title">📈 実績ダッシュボード</div>
-  <div id="partnerSameAppNavigation" class="dashboard-app-grid" role="group" aria-label="営業実績管理メニュー">
+  <div id="partnerDashboardControls">
     <button class="dashboard-app-button" type="button" data-partner-panel="record"><span class="dashboard-app-icon">✏️</span><span class="dashboard-app-title">実績入力</span><span class="dashboard-app-meta">登録・訂正</span></button>
     <button class="dashboard-app-button" type="button" data-partner-panel="analysis"><span class="dashboard-app-icon">📈</span><span class="dashboard-app-title">件数分析</span><span class="dashboard-app-meta">全体・班・商材</span></button>
     <button class="dashboard-app-button" type="button" data-partner-panel="individual"><span class="dashboard-app-icon">🏆</span><span class="dashboard-app-title">個人ランキング</span><span class="dashboard-app-meta">件数順</span></button>
@@ -5137,37 +5126,24 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
       <div id="pInlinePrivateProductList" class="p-inline-list"></div>
     </div>
   </section>
-  <section id="partnerPanelRecord" data-partner-view="record">
-  <div class="p-inline-card record-card">
-    <div class="record-title">📊 実績入力</div>
-    <div class="record-description">自社と同じ入力形式です。日付・担当者を選び、商材ごとの件数を2列で入力してください。</div>
-    <div class="record-grid">
-      <div class="form-group">
-        <label for="pInlineRecordDate">日付</label>
-        <input id="pInlineRecordDate" type="date">
-      </div>
-      <div class="form-group">
-        <label for="pInlineStaff">担当者</label>
-        <select id="pInlineStaff"></select>
-      </div>
-    </div>
+  <div id="partnerRecordControls">
+    <label for="pInlineRecordDate">日付</label>
+    <input id="pInlineRecordDate" type="date">
+    <label for="pInlineStaff">担当者</label>
+    <select id="pInlineStaff"></select>
     <div class="form-group"><label for="pInlineWorkingTeam">この日の稼働班</label>
       <select id="pInlineWorkingTeam" aria-label="この日の稼働班"></select>
       <small class="p-inline-muted">初回登録時のみ選択できます。過去の所属班・実績は変更しません。</small></div>
     <div class="form-group"><label for="pInlineWorkLocation">現場場所</label>
       <input id="pInlineWorkLocation" type="text" maxlength="100" autocomplete="off" placeholder="例：○○市 ○○店"></div>
-    <div class="section-title">商材別件数</div>
     <div id="pInlineCountFields" class="product-input-list" aria-label="商材ごとの件数入力・2列表示"></div>
     <p id="pInlineEntryTotals" class="record-total-value" aria-live="polite">共有商材 0件｜協力店専用 0件</p>
-    <div class="p-inline-actions">
-      <button id="pInlineSave" class="record-save-button" type="button">実績を一括登録</button>
-      <button id="pInlineZero" class="record-clear-button" type="button">実績なし（0件報告）</button>
-      <button id="pInlineClear" class="record-clear-button" type="button">入力をクリア</button>
-      <span id="pInlineVersion" class="p-inline-muted"></span>
-    </div>
+    <button id="pInlineSave" class="record-save-button" type="button">実績を一括登録</button>
+    <button id="pInlineZero" class="record-clear-button" type="button" style="margin-left:8px;">実績なし（0件報告）</button>
+    <button id="pInlineClear" class="record-clear-button" type="button">入力をクリア</button>
+    <span id="pInlineVersion" class="p-inline-muted"></span>
     <p id="pInlineSaveStatus" class="p-inline-muted" role="status" aria-live="polite"></p>
   </div>
-  </section>
   <section id="partnerPanelRankings" data-partner-view="ranking" hidden>
     <div class="p-inline-card"><h3 id="partnerRankingHeading">🏆 ランキング（件数のみ）</h3><div id="pInlineRanking" class="p-inline-list"></div></div>
     <div class="p-inline-card" id="partnerSharedRankingsSection">
@@ -5207,8 +5183,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
     </div>
   </section>
   </div>
-  </div>
-</section>
+</div>
 
 
   <!-- ユーザー情報 -->
@@ -13343,7 +13318,7 @@ async function refreshPartnerPublishedTabNavigation(){
   if(!partnerPublishedTabIds.has("daily"))pInline("pInlineDailySummary").replaceChildren();
   if(!partnerPublishedTabIds.has("history"))pInline("pInlineHistory").replaceChildren();
   if(codeMode)for(const b of document.querySelectorAll(
-   '#partnerInlineWorkspace [data-partner-panel="invite"]'))b.hidden=true;
+   '#appScreen[data-partner-count-only="true"] [data-partner-panel="invite"]'))b.hidden=true;
   if(!view.selectedPanelAllowed)partnerSameAppSelectedPanel="record";
   return true;
  }catch{
@@ -13355,7 +13330,7 @@ async function refreshPartnerPublishedTabNavigation(){
   for(const panel of ["individual","product","team","detail","report",
     "daily","history","goal","analysis","chart","products"]){
    for(const b of document.querySelectorAll(
-    '#partnerInlineWorkspace [data-partner-panel="'+panel+'"]'))
+    '#appScreen[data-partner-count-only="true"] [data-partner-panel="'+panel+'"]'))
     b.hidden=true;
   }
   pInline("partnerSameAppDashboardDetails").hidden=true;
@@ -13434,8 +13409,8 @@ function resetPartnerInline(){
  pInline("pInlineSave").disabled=true;
  const saveStatus=pInline("pInlineSaveStatus");
  if(saveStatus)saveStatus.textContent="";
+ restoreSharedSalesPresentation();
  appScreen.removeAttribute("data-partner-count-only");
- pInline("partnerInlineWorkspace").hidden=true;
  pInline("pInlineStatus").textContent="";
  partnerLeaderLastInvitation=null;
  pInline("pInlineInviteEmailStatus").textContent="";
@@ -13445,131 +13420,94 @@ function resetPartnerInline(){
  authScreen.removeAttribute("data-partner-invite");
  pInline("partnerInviteAtMain").hidden=true;
 }
-function mountPartnerRecordLayout(){
- const source=pInline("recordManagement"),panel=pInline("partnerPanelRecord");
- const current=panel?.querySelector(":scope > .record-card");
- if(!source||!current)return false;
- if(current.dataset.sharedRecordLayout==="true")return true;
- const sourceGrid=source.querySelector(":scope > .record-grid");
- const [sourceDate,sourceStaff]=sourceGrid?.children||[];
- const template=[sourceGrid,sourceDate,sourceStaff,
-  source.querySelector(":scope > .record-title"),source.querySelector(":scope > .section-title"),
-  source.querySelector(":scope > .record-total"),pInline("recordTotalCount")?.parentElement,
-  source.querySelector(".record-total-label")];
- if(template.some(node=>node?.localName!=="div"))return false;
- const [grid,dateGroup,staffGroup,title,section,total,countGroup,countLabel]=template.map(node=>{
-  // Copy the existing layout shell. Never copy children, field values,
-  // element IDs, data attributes, or the adjacent internal revenue column.
-  const shell=document.createElement("div");shell.className=node.className;
-  return shell;
- });
- const field=id=>[current.querySelector('label[for="'+id+'"]'),pInline(id)];
- const date=field("pInlineRecordDate"),staff=field("pInlineStaff"),location=field("pInlineWorkLocation");
- const team=pInline("pInlineWorkingTeam")?.parentElement;
- const description=current.querySelector(":scope > .record-description");
- const nodes=[description,pInline("pInlineCountFields"),pInline("pInlineEntryTotals"),
-  pInline("pInlineSave"),pInline("pInlineZero"),pInline("pInlineClear"),pInline("pInlineVersion"),
-  pInline("pInlineSaveStatus")];
- if([...date,...staff,...location,team,...nodes].some(node=>!node||!current.contains(node)))return false;
- const [,products,entryTotal,save,zero,clear,version,status]=nodes;
- const buttons=[pInline("saveRecordButton"),pInline("noResultButton"),pInline("clearRecordButton")];
- if(buttons.some(node=>node?.localName!=="button"))return false;
- for(const [index,button] of [save,zero,clear].entries()){
-  button.className=buttons[index].className;
-  button.style.marginLeft=buttons[index].style.marginLeft;
- }
- title.textContent="📊 実績入力";section.textContent="商材別実績";
- countLabel.textContent="合計件数";
- team.style.marginTop="14px";location[0].style.marginTop="14px";
- dateGroup.append(...date,team);staffGroup.append(...staff,...location);
- grid.append(dateGroup,staffGroup);
- countGroup.append(countLabel,entryTotal);total.append(countGroup);
- const card=document.createElement("div");card.className=source.className;
- card.dataset.sharedRecordLayout="true";
- card.append(title,description,grid,section,products,total,save,zero,clear,version,status);
- current.replaceWith(card);
- return true;
+let restoreSharedSalesSlots=null;
+function restoreSharedSalesPresentation(){
+ if(!restoreSharedSalesSlots)return;
+ delete appScreen.dataset.sharedSalesMounted;
+ restoreSharedSalesSlots();
+ restoreSharedSalesSlots=null;
 }
-// Clone the eleven button styles, icons and order from the internal
-// dashboard. Never clone internal event listeners or financial data.
 function mountPartnerCanonicalNavigation(){
- const original=document.querySelector("#dashboard > .dashboard-app-grid");
- const target=pInline("partnerSameAppNavigation");
- if(!original||!target)return false;
- const tabs=[
-  ["salesAnalysisToggle","analysis","📈","件数分析","班・担当者・商材"],
-  ["individualRankingToggle","individual",null,null,"件数順"],
-  ["productRankingToggle","product",null,null,"件数順"],
-  ["teamRankingToggle","team",null,null,"件数順"],
-  ["revenueChartToggle","chart",null,"件数グラフ","班別の件数"],
-  ["allTeamsOverviewToggle","detail",null,null,"班・担当者"],
-  ["productSummaryToggle","products",null,null,"商材別件数"],
-  ["reportBuilderToggle","report",null,null,"件数報告をコピー"],
-  ["dailyGoalCalculatorToggle","goal",null,null,"件数から計算"],
-  ["dailySummaryToggle","daily",null,null,"日別件数"],
-  ["recordHistoryToggle","history",null,null,"登録・訂正"]
- ];
- const destinations={analysis:"partnerPanelAnalysis",individual:"partnerPanelRankings",
-  product:"partnerPanelRankings",team:"partnerPanelRankings",
-  chart:"partnerPanelChart",detail:"partnerPanelDetail",
-  products:"partnerPanelProductSummary",report:"partnerPanelReport",
-  goal:"partnerPanelGoal",daily:"partnerPanelDaily",history:"partnerPanelHistory"};
- const cards=[];
- // The existing sales dashboard has eleven canonical cards. Add the
- // simple count-input card with the same card template and styles.
- const recordButton=original.querySelector("#salesAnalysisToggle")?.cloneNode(true);
- if(!recordButton)return false;
- recordButton.removeAttribute("id");recordButton.removeAttribute("style");
- recordButton.querySelectorAll("[id]").forEach(node=>node.removeAttribute("id"));
- recordButton.dataset.partnerPanel="record";
- recordButton.setAttribute("aria-pressed","false");
- recordButton.setAttribute("aria-expanded","false");
- recordButton.setAttribute("aria-controls","partnerPanelRecord");
- recordButton.querySelector(".dashboard-app-icon").textContent="✏️";
- recordButton.querySelector(".dashboard-app-title").textContent="実績入力";
- recordButton.querySelector(".dashboard-app-meta").textContent="件数を登録・訂正";
- cards.push(recordButton);
- for(const [id,panel,icon,title,meta] of tabs){
-  const originalButton=original.querySelector("#"+id);
-  if(!originalButton)return false;
-  const card=originalButton.cloneNode(true);
-  card.removeAttribute("id");
-  card.removeAttribute("style");
-  card.querySelectorAll("[id]").forEach(node=>node.removeAttribute("id"));
-  card.dataset.partnerPanel=panel;
-  card.setAttribute("aria-pressed","false");
-  card.setAttribute("aria-expanded","false");
-  card.setAttribute("aria-controls",destinations[panel]);
-  if(icon)card.querySelector(".dashboard-app-icon").textContent=icon;
-  if(title)card.querySelector(".dashboard-app-title").textContent=title;
-  card.querySelector(".dashboard-app-meta").textContent=meta;
-  cards.push(card);
- }
- target.replaceChildren(...cards);
- // Deny all optional tabs during policy lookup. Until the settings API
- // and every protected count endpoint are live, this remains disabled.
- if(NICO_PARTNER_TAB_UI_ENABLED===true){
-  partnerPublishedTabIds=null;
-  for(const button of cards){
-   if(button.dataset.partnerPanel!=="record")button.hidden=true;
-  }
- }
+ if(restoreSharedSalesSlots)return true;
+
+ const form=pInline("recordManagement"), dashboard=pInline("dashboard");
+ const workspace=pInline("partnerInlineWorkspace");
+ const formControls=pInline("partnerRecordControls");
+ const dashboardControls=pInline("partnerDashboardControls");
+ const formGrid=form.querySelector(":scope > .record-grid");
+ const [dateGroup,staffGroup]=formGrid.children;
+ const totals=form.querySelector(".record-total-grid");
+ const countGroup=pInline("recordTotalCount").parentElement;
+ const dashTitle=dashboard.querySelector(":scope > .dashboard-title");
+ const dashSummary=dashboard.querySelector(":scope > .dashboard-summary");
+ const dashGrid=dashboard.querySelector(":scope > .dashboard-app-grid");
+ const partnerSummary=workspace.querySelector(".dashboard-summary");
  const details=pInline("partnerSameAppDashboardDetails");
- if(details.parentNode!==target)target.append(details);
- // Input must always be visible, like the original HQ record form, without
- // opening a dashboard card. Reparent the SAME element, never clone inputs,
- // event handlers or values, and never move any finance components.
- const record=pInline("partnerPanelRecord");
- const summary=pInline("partnerInlineWorkspace").querySelector(".dashboard-summary");
- if(record&&summary){
-  mountPartnerRecordLayout();
-  if(record.previousElementSibling!==summary)summary.after(record);
-  record.hidden=false;
+ const field=id=>[formControls.querySelector('label[for="'+id+'"]'),pInline(id)];
+ const date=field("pInlineRecordDate");
+ const staff=field("pInlineStaff");
+ const location=field("pInlineWorkLocation");
+ const team=pInline("pInlineWorkingTeam").parentElement;
+ const cards=[...dashboardControls.children];
+ const panels={record:"recordManagement",individual:"partnerPanelRankings",
+  product:"partnerPanelRankings",team:"partnerPanelRankings",detail:"partnerPanelDetail",
+  products:"partnerPanelProductSummary",report:"partnerPanelReport",goal:"partnerPanelGoal",
+  daily:"partnerPanelDaily",history:"partnerPanelHistory",analysis:"partnerPanelAnalysis",
+  chart:"partnerPanelChart",members:"partnerPanelMembers"};
+ const snapshot=new Map([
+  workspace,formControls,dashboardControls,partnerSummary,location[0].parentElement,
+  details.parentElement,form,dashboard,dateGroup,staffGroup,totals,countGroup,
+  dashTitle,dashSummary,dashGrid
+ ].map(node=>[node,[...node.childNodes]]));
+
+ // Swap the content of the original form, summary and grid. The original
+ // role-specific controls and values are detached with their listeners.
+ form.replaceChildren(
+  form.querySelector(":scope > .record-title"),
+  form.querySelector(":scope > .record-description"),
+  formGrid,
+  form.querySelector(":scope > .section-title"),
+  pInline("pInlineCountFields"),
+  totals.parentElement,
+  pInline("pInlineSave"),pInline("pInlineZero"),pInline("pInlineClear"),
+  pInline("pInlineVersion"),pInline("pInlineSaveStatus")
+ );
+ team.style.marginTop="14px";
+ location[0].style.marginTop="14px";
+ dateGroup.replaceChildren(...date,team);
+ staffGroup.replaceChildren(...staff,...location);
+ countGroup.replaceChildren(countGroup.querySelector(".record-total-label"),pInline("pInlineEntryTotals"));
+ totals.replaceChildren(countGroup);
+
+ dashTitle.replaceChildren(pInline("pInlineTitle"));
+ dashSummary.replaceChildren(...partnerSummary.children);
+ dashGrid.id="partnerSameAppNavigation";
+ dashGrid.setAttribute("role","group");
+ dashGrid.setAttribute("aria-label","営業実績管理メニュー");
+ for(const button of cards){
+  const name=button.dataset.partnerPanel;
+  button.hidden=NICO_PARTNER_TAB_UI_ENABLED===true&&name!=="record";
+  button.removeAttribute("aria-hidden");
+  button.setAttribute("aria-pressed","false");
+  button.setAttribute("aria-expanded","false");
+  button.setAttribute("aria-controls",panels[name]);
  }
- // Reuse the same user header placement as the internal company.
- const userBar=appScreen.querySelector(".user-bar");
- if(userBar&&userBar.nextElementSibling!==pInline("partnerInlineWorkspace"))
-  userBar.after(pInline("partnerInlineWorkspace"));
+ partnerPublishedTabIds=null;
+ dashGrid.replaceChildren(...cards,details);
+ dashboard.replaceChildren(dashTitle,pInline("pInlineReturnToOwnCompany"),
+  pInline("partnerGlobalDateToolbar"),pInline("pInlineStatus"),dashSummary,
+  dashGrid,pInline("partnerManagementTabs"));
+ const ownerMonthlyPending=dashboard.classList.contains("monthly-records-pending");
+ dashboard.classList.remove("monthly-records-pending");
+
+ restoreSharedSalesSlots=()=>{
+  for(const [node,children] of snapshot)node.replaceChildren(...children);
+  dashGrid.removeAttribute("id");
+  dashGrid.removeAttribute("role");
+  dashGrid.removeAttribute("aria-label");
+  dashboard.classList.toggle("monthly-records-pending",ownerMonthlyPending);
+ };
+ appScreen.dataset.sharedSalesMounted="true";
  return true;
 }
 // Count-only counterpart of the self dashboard's analysis scope/actions.
@@ -13782,12 +13720,6 @@ pInline("pPartnerCopyReport").onclick=async()=>{
  catch{status.textContent="コピーできませんでした。報告内容を選択してコピーしてください。";}
  finally{button.disabled=false;}
 };
-pInline("pPartnerRecordToggle").onclick=()=>{
- // Old hidden shortcut is kept for compatibility, but must never hide input.
- partnerSameAppSelectPanel("record");
-};
-pInline("pPartnerMemberShortcut").onclick=()=>partnerSameAppSelectPanel("members");
-
 // The native menu contains finance/owner actions. Keep its shell visually
 // identical while routing partner actions ONLY to the count-only workspace.
 function mountPartnerSafeManagementMenu(){
@@ -14561,15 +14493,14 @@ function partnerSameAppSelectPanel(name){
   return;
  }
  if(name==="record"){
-  // The form is permanently mounted below the daily summary; this card is a
-  // shortcut, not a toggle. Ranking/detail panels remain independently open.
-  const form=pInline("partnerPanelRecord");
-  form.hidden=false;
+  // The record card stays in its original position. A shortcut must not
+  // close a dashboard panel or reset a draft.
+  const form=pInline("recordManagement");
   if(partnerInlineData)form.scrollIntoView({behavior:"smooth",block:"start"});
   return;
  }
  pInline("partnerGlobalDateToolbar").hidden=false;
- const map={record:"partnerPanelRecord",individual:"partnerPanelRankings",
+ const map={record:"recordManagement",individual:"partnerPanelRankings",
   product:"partnerPanelRankings",team:"partnerPanelRankings",
   detail:"partnerPanelDetail",daily:"partnerPanelDaily",
   history:"partnerPanelHistory",teams:"partnerPanelTeams",members:"partnerPanelMembers",
@@ -14659,10 +14590,10 @@ window.addEventListener("resize",()=>{
  if(!pInline("partnerSameAppDashboardDetails").hidden)
   partnerSameAppPositionPanel(partnerSameAppSelectedPanel);
 });
-for(const nav of ["partnerSameAppNavigation","partnerManagementTabs"]){
- pInline(nav).addEventListener("click",event=>{
+for(const nav of [document.querySelector("#dashboard > .dashboard-app-grid"),pInline("partnerManagementTabs")]){
+ nav.addEventListener("click",event=>{
   const button=event.target.closest("[data-partner-panel]");
-  if(button&&pInline(nav).contains(button)&&!button.hidden)
+  if(appScreen.dataset.partnerCountOnly==="true"&&button&&nav.contains(button)&&!button.hidden)
    partnerSameAppTogglePanel(button.dataset.partnerPanel);
  });
 }
@@ -15241,7 +15172,7 @@ async function partnerInlineOpenHistoryCorrection(staffId,expectedDate){
    "登録履歴から最新の第"+latest.version+
    "版を読み込みました。修正後「変更した件数を保存（訂正）」を押してください。過去の履歴は残ります。";
   partnerInlineStatus("履歴の実績を編集できます。保存前の内容は変更されていません。");
-  pInline("partnerPanelRecord").scrollIntoView({behavior:"smooth",block:"start"});
+  pInline("recordManagement").scrollIntoView({behavior:"smooth",block:"start"});
  }catch(error){
   if(identity!==partnerInlineIdentity()||workspace!==partnerInlineWorkspaceCompany)return;
   partnerInlineStatus("実績の編集画面を開けません。最新の所属・履歴を更新してください。入力内容は変更していません。",true);
@@ -15433,7 +15364,6 @@ async function openSameAppCompanyCodeWorkspace(){
  authScreen.style.display="none";
  appScreen.dataset.partnerCountOnly="true";
  appScreen.style.display="block";
- pInline("partnerInlineWorkspace").hidden=false;
  pInline("pInlineReturnToOwnCompany").hidden=true;
  userName.textContent="協力店";
  userEmail.textContent="";
@@ -15484,7 +15414,6 @@ async function openSameAppPartnerWorkspace(user,workspaceCompanyId=""){
  authScreen.style.display="none";
  appScreen.dataset.partnerCountOnly="true";
  appScreen.style.display="block";
- pInline("partnerInlineWorkspace").hidden=false;
  userName.textContent=user.displayName||"協力店スタッフ";
  userEmail.textContent=user.email||"";
  userRole.textContent="協力店・件数管理";
@@ -15493,7 +15422,9 @@ async function openSameAppPartnerWorkspace(user,workspaceCompanyId=""){
  pInline("pInlineDate").value=partnerMainDate();
  pInline("pInlineRecordDate").value=pInline("pInlineDate").value;
  partnerInlineEditingStaffId="";
- mountPartnerCanonicalNavigation();
+ if(!mountPartnerCanonicalNavigation()){
+  loginStatus.textContent="共通画面を確認できません";return;
+ }
  mountPartnerSafeManagementMenu();
  partnerSameAppSelectPanel("record");
  const loaded=await partnerInlineFetch();

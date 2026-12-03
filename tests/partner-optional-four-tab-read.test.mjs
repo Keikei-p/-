@@ -19,7 +19,7 @@ const paths={
  owner:"pOwner",user:"pMember"
 };
 const blocked=fn=>assert.rejects(fn,/(?:PARTNER_TAB_PUBLICATION_NOT_AUTHORIZED_OR_UNVERIFIED|PARTNER_OPTIONAL_COUNT_ACCESS_UNVERIFIED)/);
-function env({selection=["report","daily","history","goal"],published=true,asMember=false}={}){
+function env({selection=["report","daily","history","goal"],published=true,asMember=false,sharedMode=false}={}){
  const principal=asMember?paths.user:paths.owner;
  const data=new Map();
  data.set(paths.hub,{active:true,companyKind:"internal",ownerUid:"hOwner"});
@@ -60,7 +60,8 @@ function env({selection=["report","daily","history","goal"],published=true,asMem
   doc(id){return reference(path+"/"+id);},
   collection(name){return reference(path+"/"+name);},
   where(field,operator,value){return {...reference(path),
-   query:{field,operator,value},limit(n){return {...this,max:n};}};},
+   query:{field,operator,value},limit(n){return {...this,max:n};},
+   select(...fields){assert.deepEqual(fields,["companyId","name","active"]);return {...this,fields};}};},
   limit(n){return {...this,max:n};}
  });
  const db={
@@ -71,12 +72,15 @@ function env({selection=["report","daily","history","goal"],published=true,asMem
     async get(ref){
      reads.push(ref.path);
      if(ref.max){
-      if(!["partnerWorkStaff","partnerWorkEntries","partnerWorkAudits"].some(x=>
+      if(ref.path==="products"){
+       assert(sharedMode);assert.deepEqual(ref.query,{field:"companyId",operator:"==",value:HUB});
+       assert.deepEqual(ref.fields,["companyId","name","active"]);
+      }else if(!["partnerWorkStaff","partnerWorkEntries","partnerWorkAudits"].some(x=>
        ref.path===paths.company+"/"+x))throw Error("UNAUTHORIZED_COLLECTION");
       const docs=[...data.entries()].filter(([path])=>path.startsWith(ref.path+"/")&&
        !path.slice(ref.path.length+1).includes("/")).filter(([path,value])=>
         !ref.query||value[ref.query.field]===ref.query.value).map(([path,value])=>
-        ({id:path.slice(ref.path.length+1),data:()=>structuredClone(value),exists:true}));
+        ({id:path.slice(ref.path.length+1),data:()=>structuredClone(ref.fields?Object.fromEntries(ref.fields.filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]])):value),exists:true}));
       return {docs:docs.slice(0,ref.max),size:docs.length};
      }
      const value=data.get(ref.path);
@@ -102,7 +106,7 @@ function env({selection=["report","daily","history","goal"],published=true,asMem
   serverTimestamp:()=>({mock:true})
  }});
  const get=(tab,uid=principal)=>store.readPublishedOptional({
-  actor:actor(uid),tab,date:DATE,reader:readPublishedPartnerOptionalTab
+  actor:actor(uid),tab,date:DATE,reader:args=>readPublishedPartnerOptionalTab({...args,requireOwnerProductSelection:!sharedMode})
  });
  const codeSessionToken="Z".repeat(43);
  const code="NICO-"+"A".repeat(24);
@@ -372,4 +376,36 @@ test("individual optional-tab catalog verifier is byte-identical to the existing
  const {readFileSync}=await import("node:fs");
  assert.equal(readFileSync(new URL("../functions-partner-tabs/owner-approved-individual-count-input.cjs",import.meta.url),"utf8"),
   readFileSync(new URL("../functions-partner-workspace/owner-approved-individual-count-input.cjs",import.meta.url),"utf8"));
+});
+
+test("all four tabs read shared individual products without Owner switches or financial fields",async()=>{
+ const f=env({sharedMode:true});
+ const root=paths.company;
+ f.data.set("products/light",{companyId:HUB,name:"光",active:true,unitPrice:98765});
+ f.data.set("products/air",{companyId:HUB,name:"AIR",active:true,revenue:12345});
+ f.data.set("products/secret",{companyId:HUB,name:"ＣＢ ３００００",active:true});
+ f.data.set("products/foreign",{companyId:"foreign",name:"他社",active:true});
+ const entry=f.data.get(root+"/partnerWorkEntries/"+DATE+"__s1");
+ const audit=f.data.get(root+"/partnerWorkAudits/"+DATE+"__s1__v1");
+ for(const row of [entry,audit]){
+  row.counts["SB光・AIR"]=4;row.totalCount+=4;
+  row.ownerProductCounts={light:2,air:7};row.ownerProductTotalCount=9;
+ }
+ audit.previousOwnerProductCounts={light:1,air:0};
+ const original=structuredClone([...f.data]);
+ for(const tab of ["daily","report","history","goal"]){
+  const result=await f.get(tab);
+  assert.equal(result.totalCount,21);
+  assert.doesNotMatch(JSON.stringify(result),/98765|12345|30000|ＣＢ|３００００|他社/);
+ }
+ const daily=await f.get("daily");
+ assert.equal(daily.products.find(x=>x.name==="SB光・AIR").count,4);
+ assert.equal(daily.products.find(x=>x.name==="AIR").count,7);
+ assert.equal(daily.products.find(x=>x.name==="光").count,2);
+ assert(!f.reads.some(x=>x.includes("rankingProductVisibility")||x.includes("rankingCountPublicCatalog")));
+ assert.deepEqual([...f.data],original);assert.equal(f.writes(),0);
+ f.data.get(paths.policy).published=false;
+ const before=f.reads.length;
+ await blocked(()=>f.get("daily"));
+ assert(!f.reads.slice(before).includes("products"));
 });

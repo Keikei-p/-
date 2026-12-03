@@ -19,6 +19,7 @@ const service=makePartnerTabPublicationCallables({
  db:getFirestore(),FieldValue,getAuth,HttpsError,
  enabled:()=>process.env.NICO_PARTNER_TAB_PUBLICATION_ENABLED==="enabled",
  // New isolated report/daily/history/goal server route remains separately OFF.
+ requireOwnerProductSelection:false,
  optionalDataEnabled:()=>process.env.NICO_PARTNER_OPTIONAL_TAB_DATA_VERIFIED==="enabled"
 });
 exports.getOwnerPartnerTabPublication=onCall(options,service.loadOwner);

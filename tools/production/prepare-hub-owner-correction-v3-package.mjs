@@ -51,18 +51,18 @@ export const INTEGRATED_CANDIDATE=Object.freeze({
   "staging/partner-sb-v2/sb-category-v2.cjs": "7f1f7214dd38c6aae3339bab26a8378f1e556f4c",
   "functions-partner-workspace/package.json": "6572599ecac0b8e2b05c166f9e921dc07c0b39f1",
   "functions/index.js": "dfb4c48ada6fa89a24c898cd4a2f911bcede822f",
-  "functions-partner-workspace/index.js": "245cfa7241dec0c0424e4cf347c9cdc61ab06cdc",
-  "functions-partner-workspace/service.cjs": "17540d18ac2bc90a77a6507f52cb2b53e3f23102",
+  "functions-partner-workspace/index.js": "f62686ffa4f43a3a92bc541066a02d111d08e328",
+  "functions-partner-workspace/service.cjs": "e0124a8bb7a4dc972b075feea4946fad1047f23d",
   "firestore.rules": "9eca5c49957d370bbf092b9783dfa0e97f1a735a",
-  "index.html": "c6e416bee43b41ace58f0149e22744ec3ecf79d7", // Owner-approved email-only entry, PR #828
+  "index.html": "e1da88b1159338830150d7d2c94331f6c660d5a9", // PR #831 shared presentation, original Owner entry retained
   "partner-workspace.html": "c4a51077dd05099e644b1bdc3dcdba05924a0d94",
   "functions-partner-workspace/workspace-identity.cjs": "e06305c7dd151a3e5bab93a394396754fd25088e",
   "functions-ranking-approvals/functions-partner-workspace/workspace-identity.cjs": "e06305c7dd151a3e5bab93a394396754fd25088e",
-  "staging/partner-owner-correction-v3/canonical-entry.cjs": "b925313fb4c0a560338daee845f9773d33be8b6b",
+  "staging/partner-owner-correction-v3/canonical-entry.cjs": "0fbb01acfd6f21f51939d1de3b2fb1e749213d3a",
   "functions-partner-workspace/shared-count-standings.cjs": "6db486042c7cea83e1e2d557cb9a7b7a10f8c3f6",
   "functions-partner-workspace/approved-published-categories.cjs": "fad94694eabb21aaa35de889ed14903289f955b3",
-  "functions-partner-workspace/submission-publication-guard.cjs": "c495baacd49a50bddc60ba4f27038113da0ed793",
-  "functions-partner-workspace/owner-approved-individual-count-input.cjs": "772c4808771e236576565a2e8bec92308b8e3ab2"
+  "functions-partner-workspace/submission-publication-guard.cjs": "f00782d86651f69056121fb7fb7f60f02d33f348",
+  "functions-partner-workspace/owner-approved-individual-count-input.cjs": "21a577547b7a59bfbadec46134b8069021b3553c"
 });
 const stop=x=>{throw Error("STOP_OWNER_V3_PACKAGE_"+x)};
 export function gitBlob(s){

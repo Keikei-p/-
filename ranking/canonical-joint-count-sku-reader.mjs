@@ -127,7 +127,12 @@ export function composeCanonicalMonthlyRankingInput({
     hubSource.isComplete!==true||hubSource.consentVerified!==true||
     !TIME.test(hubSource.readTime||"")||
     !array(hubSource.products))STOP();
- if(includeHistoricalGroups)hubSource={...hubSource,products:withHistoricalCountProducts(hubSource.products,hub,{source:true})};
+ // Preserve existing explicit historical bindings even without a product
+ // selection policy. Unbound historical counts keep their original groups.
+ const hasReviewedHistoricalBinding=zeroSetupLink===true&&
+  (skuMap?.bindings??[]).some(binding=>historicalCountGroup(binding?.hubProductId));
+ if(includeHistoricalGroups||hasReviewedHistoricalBinding)
+  hubSource={...hubSource,products:withHistoricalCountProducts(hubSource.products,hub,{source:true})};
  const sourceProducts=new Map(),hubProducts=new Map();
  const sources=[hubSource,...partnerSources.map(partnerRankingSource)];
  if(!equal(sources.map(s=>s.companyId),context.approvedCompanyIds)||
@@ -222,7 +227,7 @@ function trustedJapanAsOf(month,clock){
   .toISOString().slice(0,10);
  return month===today.slice(0,7)?today:end;
 }
-export function createCanonicalCountTransactionReader({db,clock=()=>new Date(),zeroSetupLink=false,includeHistoricalGroups=false}={}){
+export function createCanonicalCountTransactionReader({db,clock=()=>new Date(),zeroSetupLink=false,includeHistoricalGroups=false,requireOwnerProductSelection=true}={}){
  if(typeof clock!=="function")STOP();
  if(!db||typeof db.collection!=="function")STOP();
  const loadHub=createInternalMonthTransactionReader({db});
@@ -249,11 +254,13 @@ export function createCanonicalCountTransactionReader({db,clock=()=>new Date(),z
   const hubRef=db.collection("companies").doc(hubId);
   const mappingRef=hubRef.collection("rankingSkuMappings").doc("shared");
   const partners=context.approvedCompanyIds.filter(x=>x!==hubId);
+  const hubSourcePromise=loadHub({tx,hubCompanyId:hubId,month,context});
   const snapshots=await Promise.all([
     tx.get(hubRef),tx.get(mappingRef),
-    loadHub({tx,hubCompanyId:hubId,month,context}),
+    hubSourcePromise,
     ...partners.map(partnerCompanyId=>loadPartner({
-     tx,hubCompanyId:hubId,partnerCompanyId,month,context
+     tx,hubCompanyId:hubId,partnerCompanyId,month,context,
+     ...(zeroSetupLink===true&&requireOwnerProductSelection===false?{sharedHubSource:hubSourcePromise}:{})
     }))
    ]);
   const [hubCompanySnap,mappingSnap,hubSource,...partnerSources]=snapshots;

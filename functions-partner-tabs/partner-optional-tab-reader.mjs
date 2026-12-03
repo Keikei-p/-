@@ -5,7 +5,7 @@
  * Existing getPartnerWorkspace remains the count entry / correction API.
  */
 import individualContract from "./owner-approved-individual-count-input.cjs";
-const {reconcileOwnerApprovedIndividualCounts}=individualContract;
+const {reconcileOwnerApprovedIndividualCounts,readSharedCountProducts}=individualContract;
 const KEYS=Object.freeze(["NURO","SBMNP","YMMNP","YM純新規","SB光・AIR",
  "ウォーター","つばさ・HTB","太陽光・蓄電池AP","U-NEXT"]);
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
@@ -42,19 +42,25 @@ function individualCounts(raw){
  if(!sum(total))stop();
  return {counts:raw,total};
 }
-async function individualDisplayPolicy({tx,db,identity}){
+async function individualDisplayPolicy({tx,db,identity,requireOwnerProductSelection}){
  if(!validId(identity.ownerUid))stop();
- const hub=db.collection("companies").doc(identity.hub);
- const [v,c]=await Promise.all([
-  tx.get(hub.collection("rankingProductVisibility").doc("shared")),
-  tx.get(hub.collection("rankingCountPublicCatalog").doc("shared"))
- ]);
- if(!v.exists||!c.exists)stop();
- const {publishedProducts}=reconcileOwnerApprovedIndividualCounts({
-  scope:{verifiedByServer:true,kind:"partner",uid:identity.uid,cid:identity.partner,
-   hubId:identity.hub,ownerUid:identity.ownerUid},
-  visibility:v.data(),publicCatalog:c.data(),previous:{}
- });
+ const scope={verifiedByServer:true,kind:"partner",uid:identity.uid,cid:identity.partner,
+  hubId:identity.hub,ownerUid:identity.ownerUid};
+ let policy;
+ if(requireOwnerProductSelection===false){
+  // The store already verified membership, sharing relation and selected tab
+  // in this very transaction. Read only the same projected catalog as input.
+  policy={sharedProducts:await readSharedCountProducts({tx,db,hubId:identity.hub})};
+ }else{
+  const hub=db.collection("companies").doc(identity.hub);
+  const [v,c]=await Promise.all([
+   tx.get(hub.collection("rankingProductVisibility").doc("shared")),
+   tx.get(hub.collection("rankingCountPublicCatalog").doc("shared"))
+  ]);
+  if(!v.exists||!c.exists)stop();
+  policy={visibility:v.data(),publicCatalog:c.data()};
+ }
+ const {publishedProducts}=reconcileOwnerApprovedIndividualCounts({scope,...policy,previous:{}});
  // Keep old fixed/combined categories intact. New IDs sharing a display
  // label must never overwrite an old count or a different new product.
  const used=new Set(KEYS),products=[];
@@ -98,7 +104,7 @@ function rowForStaff(staff,identity){
  * are partner-local; this reader never touches financial or other companies.
  */
 export async function readPublishedPartnerOptionalTab({
- tx,db,identity,tab,date
+ tx,db,identity,tab,date,requireOwnerProductSelection=true
 }={}){
  if(!tx||typeof tx.get!=="function"||!db||typeof db.collection!=="function"||
     !plain(identity)||!validId(identity.partner)||!validId(identity.hub)||
@@ -124,7 +130,7 @@ export async function readPublishedPartnerOptionalTab({
  const individualMode=[...entries,...auditRows].some(item=>{
   const row=item.data?.();return plain(row)&&eligible.has(row.staffId)&&hasIndividual(row);
  });
- const individualProducts=individualMode?await individualDisplayPolicy({tx,db,identity}):[];
+ const individualProducts=individualMode?await individualDisplayPolicy({tx,db,identity,requireOwnerProductSelection}):[];
  const categories=[...KEYS,...individualProducts.map(p=>p.label)];
  const products=Object.fromEntries(categories.map(k=>[k,0]));
  const stored=new Map(),lineItems=[];

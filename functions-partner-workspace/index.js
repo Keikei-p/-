@@ -16,6 +16,7 @@ const service=makeWorkspace({
  submissionPublicationEnabled:()=>process.env.NICO_PARTNER_COUNT_PUBLICATION_WRITE_ENABLED==="enabled",
  // Individual input stays OFF unless both publication and individual gates
  // are explicitly enabled after the canonical joint ranking is ready.
+ requireOwnerProductSelection:false,
  individualCountInputEnabled:()=>process.env.NICO_PARTNER_INDIVIDUAL_COUNT_INPUT_ENABLED==="enabled",
  // Independent gates; neither list nor correction is enabled by the workspace.
  ownerCorrectionReadEnabled:()=>process.env.NICO_PARTNER_OWNER_CORRECTION_READ_ENABLED==="enabled",

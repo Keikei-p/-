@@ -35,7 +35,11 @@ function scenario({verified=true,readSuccess=true,workspace=""}={}){
    },
    stopRealtimeListeners:()=>calls.push("stop-finance-listeners"),
    partnerMainDate:()=> "2026-11-20",
-   mountPartnerCanonicalNavigation:()=>calls.push("mount-common-navigation"),
+   mountPartnerCanonicalNavigation:()=>{
+     calls.push("mount-common-navigation");
+     ui.appScreen.dataset.sharedSalesMounted="true";
+     return true;
+   },
    mountPartnerSafeManagementMenu:()=>calls.push("mount-count-only-menu"),
    partnerSameAppSelectPanel:v=>calls.push("open-"+v),
    partnerInlineFetch:async()=>{
@@ -61,7 +65,7 @@ test("valid partner email keeps the SAME app shell but only confirms login after
  assert.equal(s.ui.appScreen.style.display,"block");
  assert.deepEqual(s.calls,["stop-finance-listeners",
    "mount-common-navigation","mount-count-only-menu","open-record","verify-count-api"]);
- assert.equal(s.nodes.get("partnerInlineWorkspace").hidden,false);
+ assert.equal(s.ui.appScreen.dataset.sharedSalesMounted,"true");
 });
 
 test("unverified count API never labels an authenticated email as authorized to save counts",async()=>{
