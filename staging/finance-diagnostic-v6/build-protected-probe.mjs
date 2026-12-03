@@ -56,7 +56,7 @@ export function buildProtectedDiagnostic(source=financeAlertFour()){
     !html.includes('account.role!=="owner"&&anyMoneyReadable')||
     !html.includes('STALE_AUTH_PROBE')||
     !html.includes('mask.fieldPaths')||
-    /localStorage|sessionStorage|console\\.log\\(|\\b(?:setDoc|updateDoc|deleteDoc|writeBatch)\\s*\\(/.test(html))
+    /localStorage|sessionStorage|console\.log\(|\b(?:setDoc|updateDoc|deleteDoc|writeBatch)\s*\(/.test(html))
   throw Error("PROTECTED_PROBE_READ_ONLY_CONTRACT");
  return html;
 }
