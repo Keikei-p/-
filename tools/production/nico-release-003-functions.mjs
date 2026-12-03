@@ -11,6 +11,8 @@ const prefix = `projects/${project}/locations/${region}`;
 const functionsApi = 'https://cloudfunctions.googleapis.com/v2/';
 const runApi = 'https://run.googleapis.com/v2/';
 const buildApi = 'https://cloudbuild.googleapis.com/v1/';
+const rulesApi = 'https://firebaserules.googleapis.com/v1/';
+export const liveRuleset = `projects/${project}/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e`;
 const mask = {source:'buildConfig.source', flags:'serviceConfig.environmentVariables'};
 const publication = {NICO_PARTNER_TAB_PUBLICATION_ENABLED:'enabled'};
 const individual = {NICO_PARTNER_COUNT_PUBLICATION_WRITE_ENABLED:'enabled', NICO_PARTNER_INDIVIDUAL_COUNT_INPUT_ENABLED:'enabled'};
@@ -57,6 +59,39 @@ function functionsApproval(approval, planHash, kind) {
     approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
     [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
     cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling, 'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+  // No free-credit assumption; reserve one 60-minute Tokyo default-pool build in each direction.
+  const floor = Math.ceil(60 * 0.006 * cost.usdJpy);
+  check(Number.isFinite(cost.usdJpy) && cost.usdJpy > 0 && hashPattern.test(cost.fxEvidenceSha256) &&
+    Array.isArray(cost.stages) && cost.stages.length === 15 && cost.stages.every((item,index)=>item?.stage === index+1 &&
+    [item.forward,item.rollback].every(value=>Number.isFinite(value)&&value>=floor)) &&
+    [cost.otherForward,cost.otherRollback].every(value=>Number.isFinite(value)&&value>=0) &&
+    cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback) <= cost.remainingWithRollback &&
+    hashPattern.test(cost.billingEvidenceSha256) && Date.now()-Date.parse(cost.asOf) >= 0 &&
+    Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_15_STAGE_COST_REVIEW_REQUIRED');
+  check(approval.liveRuleset === liveRuleset && approval.preRulesFinance?.reviewed === true &&
+    ['noNewPartnerMoneyPath','existingRevenueGoalGetDenied','independentUidDenied','activeSecondaryDenied']
+      .every(key=>approval.preRulesFinance?.[key] === true) && hashPattern.test(approval.preRulesFinance.evidenceSha256),
+  'CURRENT_RULES_FINANCE_EVIDENCE_REQUIRED');
+}
+
+const stageCheck = ['rankingDeniedWhileDisabled','optionalTabDeniedWhileDisabled','ownerList','ownerCorrectionDeniedWhileDisabled',
+  'sharedCountReadParity','regularSaveReadback','tabPolicyRead','ownerTabRead','ownerTabAuthorization',
+  'optionalReportsDailyHistoryGoals','jointRankingProductPersonTeam','ownerCountListParity','sharedCountReadParity',
+  'regularSaveReadback','correctionReaggregation'];
+
+export function checkBusiness(receipt, expected) {
+  const required = ['existingLogin','selfRead','partnerCountRead','financeBoundary',stageCheck[expected.stage-1]];
+  check(receipt?.candidate === candidate && receipt.planHash === expected.planHash && receipt.stage === expected.stage &&
+    receipt.revision === expected.revision && receipt.inventorySha256 === expected.inventorySha256 &&
+    receipt.mode === 'authenticated-production' && hashPattern.test(receipt.evidenceSha256) &&
+    Number.isFinite(Date.parse(expected.checkpointAt)) && Date.parse(receipt.observedAt) >= Date.parse(expected.checkpointAt) &&
+    Date.parse(receipt.observedAt) <= Date.now() && receipt.actorVerified === true &&
+    required.every(key=>key && receipt.checks?.[key] === 'PASS'), 'PREVIOUS_STAGE_AUTHENTICATED_BUSINESS_EVIDENCE_REQUIRED');
+}
+
+async function verifyCurrentRules(request) {
+  const release = await request('GET',`${rulesApi}projects/${project}/releases/cloud.firestore`);
+  check(release.rulesetName === liveRuleset,'LIVE_RULES_CHANGED_REVIEW_REQUIRED');
 }
 
 function validateStorage(source, generation) {
@@ -156,8 +191,9 @@ function preservedConfig(fn, step) {
   return data;
 }
 
+const isOperation = name => new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/operations/[A-Za-z0-9_-]+$`).test(name);
 async function operationDone(request, name) {
-  check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/operations/[A-Za-z0-9_-]+$`).test(name), 'INVALID_FUNCTION_OPERATION');
+  check(isOperation(name), 'INVALID_FUNCTION_OPERATION');
   const deadline = Date.now()+15*60*1000;
   do {
     const response = await request('GET',functionsApi+name);
@@ -170,11 +206,11 @@ async function operationDone(request, name) {
   throw Error('FUNCTION_OPERATION_PENDING');
 }
 
-async function runtimeProof(request, record, prior, step, change) {
+async function runningProof(request, record) {
   const serviceName = record.serviceConfig.service;
   check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/services/[a-z0-9-]+$`).test(serviceName), 'INVALID_RUN_SERVICE');
   const revision = record.serviceConfig.revision;
-  check(/^[a-z0-9-]+$/.test(revision) && revision !== prior.serviceConfig.revision && record.state === 'ACTIVE', 'NEW_FUNCTION_REVISION_UNVERIFIED');
+  check(/^[a-z0-9-]+$/.test(revision) && record.state === 'ACTIVE', 'FUNCTION_REVISION_UNVERIFIED');
   const service = await request('GET',runApi+serviceName);
   const traffic = (service.trafficStatuses ?? []).filter(row=>Number(row.percent)>0);
   check(!service.reconciling && service.latestReadyRevision?.endsWith(`/revisions/${revision}`) &&
@@ -184,23 +220,39 @@ async function runtimeProof(request, record, prior, step, change) {
   const running = await request('GET',`${runApi}${serviceName}/revisions/${revision}`);
   const image = running.containers?.[0]?.image;
   check(typeof image === 'string' && /@sha256:[a-f0-9]{64}$/.test(image), 'RUN_IMAGE_DIGEST_UNVERIFIED');
-  const buildName = record.buildConfig.build;
-  if (step.kind === 'source' || buildName !== prior.buildConfig.build) {
+  return {revision,image,build:record.buildConfig.build,trafficPercent:100};
+}
+
+async function runtimeProof(request, record, pending, step, change) {
+  const proof = await runningProof(request,record);
+  check(proof.revision !== pending.prior.revision,'NEW_FUNCTION_REVISION_UNVERIFIED');
+  const {image,build:buildName} = proof;
+  if (step.kind === 'source' || buildName !== pending.prior.build) {
     check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/builds/[A-Fa-f0-9-]+$`).test(buildName), 'INVALID_FUNCTION_BUILD');
     const build = await request('GET',buildApi+buildName);
     check(build.status === 'SUCCESS' && sameSource(build.sourceProvenance?.resolvedStorageSource,sourceOf(record)) &&
       (build.results?.images ?? []).some(item=>typeof item.digest === 'string' && image.endsWith(`@${item.digest}`)), 'BUILD_SOURCE_OR_IMAGE_UNVERIFIED');
     if (step.kind === 'source') check(sameSource(sourceOf(record),change.source), 'BUILD_NOT_FROM_APPROVED_FIXED_GENERATION');
   }
-  return {revision,image,build:buildName,trafficPercent:100};
+  return proof;
 }
 
-export async function executeStep({request, bundle, journal, direction, manual, approval, save, log = () => {}}) {
+function validateJournal(bundle,journal) {
   const {plan,planHash} = bundle;
   check(planHash === fingerprint(plan) && plan.project === project && plan.candidate === candidate &&
-    same(plan.stages,stagesFor(plan.sourcePackages)) && journal.planHash === planHash && !journal.pending &&
+    same(plan.stages,stagesFor(plan.sourcePackages)) && journal.planHash === planHash &&
     Array.isArray(journal.done) && journal.done.every((record,index)=>record.name===plan.stages[index]?.name.split('/').at(-1)),
-  'INVALID_OR_PENDING_FUNCTION_PLAN');
+  'INVALID_FUNCTION_PLAN');
+}
+
+function changeFor(plan,step,direction) {
+  return direction === 'apply' ? step.forward : step.kind === 'source' ? step.reverse : {flags:plan.legacyFlags[step.name]};
+}
+
+export async function executeStep({request, bundle, journal, direction, manual, approval, previousBusiness, save, log = () => {}}) {
+  validateJournal(bundle,journal);
+  check(!journal.pending,'INVALID_OR_PENDING_FUNCTION_PLAN');
+  const {plan,planHash} = bundle;
   const forward = direction === 'apply';
   check(forward || direction === 'rollback', 'UNKNOWN_FUNCTION_DIRECTION');
   const next = forward ? journal.done.length : journal.done.length-1;
@@ -209,7 +261,12 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   const name = step.name.split('/').at(-1);
   check(manual === `CONFIRM_NICO_${forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} ${next+1} ${name} ${planHash}`,
     'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
-  if (forward) functionsApproval(approval,planHash,step.kind);
+  if (forward) {
+    functionsApproval(approval,planHash,step.kind);
+    if (next > 0) checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
+      checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+    await verifyCurrentRules(request);
+  }
   const expected = journal.inventory;
   const current = await inventory(request);
   check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
@@ -220,42 +277,116 @@ export async function executeStep({request, bundle, journal, direction, manual, 
     check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
       (prior.serviceConfig.environmentVariables?.[key] ?? null) === value), 'FLAG_STAGE_BASELINE_CHANGED');
   }
-  const change = forward ? step.forward : reverse;
+  const change = changeFor(plan,step,direction);
   if (step.kind === 'source') {
     await bucketPrivacy(request);
     await verifyArchive(request,change);
     if (forward) await verifyArchive(request,reverse);
   }
   const {updateMask,body} = patchFor(step,prior,change);
+  const priorProof = await runningProof(request,prior);
+  if (forward) await verifyCurrentRules(request);
   check(same(hashInventory(await inventory(request)),expected), 'FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH');
-  journal.pending = {direction,index:next,name,revision:prior.serviceConfig.revision};
+  journal.pending = {direction,index:next,name,startedAt:new Date().toISOString(),prior:priorProof,
+    priorSource:normalizedSource(sourceOf(prior)),configSha256:fingerprint(preservedConfig(prior,step))};
   save(journal);
   log(`PATCH_ATTEMPT ${direction} ${next+1} ${name}`);
   const operation = await request('PATCH',`${functionsApi}${step.name}?updateMask=${updateMask}`,body);
   journal.pending.operation = operation.name;
   save(journal);
   await operationDone(request,operation.name);
+  return await checkpointApplied({request,bundle,journal,save});
+}
+
+async function checkpointApplied({request,bundle,journal,save}) {
+  const {plan} = bundle;
+  const pending = journal.pending;
+  const {direction,index:next,name} = pending;
+  const step = plan.stages[next];
+  const change = changeFor(plan,step,direction);
+  const expected = journal.inventory;
   const after = await inventory(request);
   const released = after.get(step.name);
   const actualHashes = hashInventory(after);
   check(Object.keys(expected).filter(other=>other!==step.name).every(other=>expected[other]===actualHashes[other]) &&
-    same(preservedConfig(prior,step),preservedConfig(released,step)), 'NON_TARGET_FUNCTION_OR_SETTINGS_CHANGED');
+    fingerprint(preservedConfig(released,step)) === pending.configSha256, 'NON_TARGET_FUNCTION_OR_SETTINGS_CHANGED');
   if (step.kind === 'flags') {
-    check(sameSource(sourceOf(prior),sourceOf(released)) && Object.entries(change.flags).every(([key,value])=>
+    check(sameSource(pending.priorSource,sourceOf(released)) && Object.entries(change.flags).every(([key,value])=>
       (released.serviceConfig.environmentVariables?.[key] ?? null) === value), 'EXPECTED_ENV_ONLY_CHANGE_UNVERIFIED');
   }
-  const proof = await runtimeProof(request,released,prior,step,change);
+  const proof = await runtimeProof(request,released,pending,step,change);
   check(same(hashInventory(await inventory(request)),actualHashes), 'FUNCTIONS_CHANGED_DURING_RUNTIME_PROOF');
-  if (forward) journal.done.push({name,proof});
-  else journal.done.pop();
+  if (direction === 'apply') journal.done.push({name,proof});
+  else {
+    journal.done.pop();
+    const preceding = journal.done.findLast(record=>record.name===name);
+    if (preceding) preceding.proof = proof;
+  }
   journal.inventory = actualHashes;
+  journal.checkpointAt = new Date().toISOString();
+  journal.lastResolution = {state:'APPLIED',direction,stage:next+1,operation:pending.operation};
   delete journal.pending;
   save(journal);
-  return {direction,name,stage:next+1,remaining:plan.stages.length-journal.done.length,inventorySha256:fingerprint(actualHashes),...proof};
+  return {state:'APPLIED',direction,name,stage:next+1,remaining:plan.stages.length-journal.done.length,
+    checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(actualHashes),...proof};
+}
+
+async function findOperation(request,pending,step) {
+  const matches = operation => {
+    const target = operation?.metadata?.target?.replace(/^.*?(?=projects\/)/,'');
+    const matchesTarget = target === step.name || target === step.name.replace(`/`+project+`/`,`/`+lock.number+`/`);
+    return isOperation(operation?.name) && matchesTarget && /^update(?:function)?$/i.test(operation.metadata?.verb) &&
+      Date.parse(operation.metadata?.createTime) >= Date.parse(pending.startedAt)-1000;
+  };
+  if (pending.operation) {
+    check(isOperation(pending.operation),'INVALID_FUNCTION_OPERATION');
+    const response = await request('GET',functionsApi+pending.operation);
+    return response.name === pending.operation && matches(response) ? response : undefined;
+  }
+  const found = new Map();
+  const seen = new Set();
+  let token = '';
+  do {
+    if (seen.has(token) || seen.size >= 25) return;
+    seen.add(token);
+    const params = new URLSearchParams({pageSize:'100'});
+    if (token) params.set('pageToken',token);
+    const page = await request('GET',`${functionsApi}${prefix}/operations?${params}`);
+    for (const op of page.operations ?? []) if (matches(op)) found.set(op.name,op);
+    token = page.nextPageToken ?? '';
+  } while (token);
+  if (found.size === 1) return found.values().next().value;
+}
+
+export async function reconcileStep({request,bundle,journal,save}) {
+  validateJournal(bundle,journal);
+  const pending = journal.pending;
+  const step = bundle.plan.stages[pending?.index];
+  check(step && ['apply','rollback'].includes(pending.direction) && pending.name === step.name.split('/').at(-1) &&
+    pending.index === journal.done.length - Number(pending.direction === 'rollback') && pending.prior &&
+    hashPattern.test(pending.configSha256) && Number.isFinite(Date.parse(pending.startedAt)), 'RECONCILE_CHECKPOINT_REQUIRED');
+  const unknown = reason => ({state:'UNKNOWN',reason,stage:pending.index+1,name:pending.name});
+  try {
+    const operation = await findOperation(request,pending,step);
+    if (!operation?.done) return unknown('NO_UNIQUE_TERMINAL_OPERATION');
+    if (operation.error) {
+      const before = await inventory(request);
+      if (!same(hashInventory(before),journal.inventory) || !same(await runningProof(request,before.get(step.name)),pending.prior) ||
+        !same(hashInventory(await inventory(request)),journal.inventory)) return unknown('FAILED_OPERATION_STATE_CHANGED');
+      delete journal.pending;
+      journal.lastResolution = {state:'PREVIOUS',operation:operation.name,stage:pending.index+1};
+      save(journal);
+      return journal.lastResolution;
+    }
+    // Keep the persisted pending record intact until all runtime proofs pass.
+    const reconciled = structuredClone(journal);
+    reconciled.pending.operation = operation.name;
+    return await checkpointApplied({request,bundle,journal:reconciled,save});
+  } catch { return unknown('CLOUD_CHECKPOINT_UNVERIFIED'); }
 }
 
 function transport(token, writable) {
-  const origins = new Set([new URL(functionsApi).origin,new URL(runApi).origin,new URL(buildApi).origin,
+  const origins = new Set([new URL(functionsApi).origin,new URL(runApi).origin,new URL(buildApi).origin,new URL(rulesApi).origin,
     'https://storage.googleapis.com','https://cloudresourcemanager.googleapis.com']);
   return async (method,address,body,bytes) => {
     const url = new URL(address);
@@ -270,15 +401,21 @@ function transport(token, writable) {
   };
 }
 
-export async function verifyFinalInventory(token, expected) {
+export async function verifyFinalInventory(token, expected, receipt, approval) {
   check(hashPattern.test(expected), 'FINAL_FUNCTION_CHECKPOINT_REQUIRED');
-  const records = await inventory(transport(token,false));
+  const request = transport(token,false);
+  const records = await inventory(request);
   check(fingerprint(hashInventory(records)) === expected, 'FINAL_FUNCTION_CHECKPOINT_CHANGED');
   for (const [target,flags] of flagSteps) {
     const fn = records.get(`${prefix}/functions/${target}`);
     check(fn.state === 'ACTIVE' && Object.entries(flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
       'REQUIRED_LIVE_FUNCTION_FLAGS_UNVERIFIED');
   }
+  functionsApproval(approval,approval?.functionsPlanSha256,'flags');
+  const final = records.get(`${prefix}/functions/correctHubPartnerCounts`);
+  checkBusiness(receipt,{planHash:approval.functionsPlanSha256,stage:15,revision:final.serviceConfig.revision,
+    checkpointAt:final.updateTime,inventorySha256:expected});
+  await verifyCurrentRules(request);
 }
 
 function json(path) { return JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,'')); }
@@ -293,13 +430,13 @@ function getApproval(id) {
 }
 
 async function main() {
-  const [mode,arg,planFile,journalFile] = process.argv.slice(2);
-  check(['plan','apply','rollback'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
+  const [mode,arg,planFile,journalFile,previousBusinessId] = process.argv.slice(2);
+  check(['plan','apply','rollback','reconcile'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
   const command = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
   const token = execFileSync(command,['auth','application-default','print-access-token','--quiet'],
     {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
   check(token.length>30 && !/\s/.test(token),'OPERATOR_ADC_REQUIRED');
-  const request = transport(token,mode!=='plan');
+  const request = transport(token,['apply','rollback'].includes(mode));
   if (mode === 'plan') {
     check(planFile && journalFile && !existsSync(planFile) && !existsSync(journalFile),'PLAN_OR_JOURNAL_ALREADY_EXISTS');
     const result = await createPlan(request,json(arg));
@@ -312,14 +449,18 @@ async function main() {
   const file = `${journalFile}.lock`;
   const fd = openSync(file,'wx',0o600);
   try {
+    writeFileSync(fd,JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));
     const save = value => {
       const tmp = `${journalFile}.${process.pid}.tmp`;
       writeJson(tmp,value);
       renameSync(tmp,journalFile);
     };
-    const result = await executeStep({request, bundle:json(planFile), journal:json(journalFile), direction:mode,
-      manual:process.env.NICO_FUNCTION_CONFIRMATION, approval:mode==='apply'?getApproval(arg):undefined,save,log:console.log});
+    const options = {request,bundle:json(planFile),journal:json(journalFile),save};
+    const result = mode==='reconcile' ? await reconcileStep(options) : await executeStep({...options,direction:mode,
+      manual:process.env.NICO_FUNCTION_CONFIRMATION,approval:mode==='apply'?getApproval(arg):undefined,
+      previousBusiness:mode==='apply'&&previousBusinessId ? getApproval(previousBusinessId) : undefined,log:console.log});
     console.log(JSON.stringify(result));
+    if (result.state === 'UNKNOWN') process.exitCode = 2;
   } finally {closeSync(fd);unlinkSync(file);}
 }
 

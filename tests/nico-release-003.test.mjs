@@ -114,8 +114,18 @@ function ownerReceipt(planSha256) {
 
 async function apply(fixture, receipt = ownerReceipt) {
   const {planHash} = await planHosting(fixture);
-  return releaseHosting({...fixture,expectedPlanHash:planHash,approval:receipt(planHash),manual:'CONFIRM_NICO_HOSTING_RELEASE'});
+  return releaseHosting({...fixture,expectedPlanHash:planHash,approval:receipt(planHash),manual:'CONFIRM_NICO_HOSTING_RELEASE',
+    verifyFunctions:fixture.verifyFunctions ?? (async()=>{})});
 }
+
+test('Hosting checks the final Functions and business checkpoint again before publishing', async () => {
+  const fixture = mock();
+  let reads = 0;
+  fixture.verifyFunctions = async()=>{if (++reads === 2) throw Error('functions changed');};
+  await assert.rejects(apply(fixture),/functions changed/);
+  assert.equal(reads,2);
+  assert.equal(fixture.writes.some(write=>write.path.endsWith('/releases')),false);
+});
 
 test('read-only plan preserves 33 paths and appends only 24, preserving config except exact first rewrite', async () => {
   const fixture = mock();

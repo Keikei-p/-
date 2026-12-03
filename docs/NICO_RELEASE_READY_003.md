@@ -30,6 +30,31 @@ pwsh -NoProfile -File .\tools\production\Invoke-NicoRelease003.ps1 `
 | `evidence` | `finance`, `fixedArchives`, `oldClients`, `backupRestore`, `independentReview`, `costReview`, `existingAccountsAndRealSaves`, `physicalDevicesAndOldPwa`, `backupRestoreAndOriginalData`, `fixedSourcesAndFunctionStages`, `authenticatedRankingAndTabs` の各匿名証跡参照。Hostingの実行前には全項目が必要 |
 | `finalFunctionsInventorySha256` | すべてのFunctions段階が合格したときの `inventorySha256`。Hosting直前に実際の24関数で再照合する |
 
+### RELEASE-READY-004の追加ゲート
+
+- `costJpy` に `usdJpy`, `fxEvidenceSha256`, `billingEvidenceSha256`, `asOf`, `otherForward`, `otherRollback`, `stages` を追加。`stages` は1〜15の `{stage,forward,rollback}`。更新・復旧は各1ビルド、東京default pool `e2-standard-2` の60分・0.006 USD/分で予備費を計算し、各方向の円額を切り上げる。無料枠を見込まず、Registry、Storage、Hosting、実行、ログ、税などを別計上。24時間以内の請求証跡を反映し、全段階・復旧予約と既実費の和がOwner承認額に収まることを確認する。この予備費はサービスの強制課金上限ではない。 [東京Cloud Build料金](https://cloud.google.com/build/pricing-update) · [Cloud Billingレポート](https://docs.cloud.google.com/billing/docs/how-to/reports/live-costs)
+- `liveRuleset` は照合済みの現行ruleset名。`preRulesFinance` は `reviewed`, `noNewPartnerMoneyPath`, `existingRevenueGoalGetDenied`, `independentUidDenied`, `activeSecondaryDenied` がすべて `true`、`evidenceSha256` は既存の実証をオペレーターと独立査読者が確認した匿名証跡のSHA-256。現行Rulesで成立しなければ公開停止。隔離試験と実業務を区別し、必要な切替順序に循環が残る場合はOwnerと独立査読者が範囲を決めるまで保留する。
+- 2段目以降は `-BusinessCommentId <ID>` に #832 のOwnerが確認した直前段階の業務証跡JSONを指定する。`candidate`, `planHash`, `stage`, `revision`, `inventorySha256`, `observedAt`, `evidenceSha256`, `mode: "authenticated-production"`, `actorVerified: true`, `checks` を使用。観測時刻は直前チェックポイント以降。`checks` は `existingLogin`, `selfRead`, `partnerCountRead`, `financeBoundary` と下表の当該項目に `"PASS"`。実ユーザーの認証済み操作・結果を確認した場合だけ記入する。認証情報、UID、金額、原票ID、原ログをコメントに含めない。合成データ、実機未確認、業務エラーは承認に含めない。
+- Hosting承認JSONの `finalBusiness` に段階15の同じ形式の証跡を入れる。Hosting版作成前とlive公開直前の両方で、24関数の最終指紋、現行Rules、段階15のrevisionと認証済み証跡を再照合する。
+
+| 段階 | `checks` の追加キー |
+| --- | --- |
+| 1 | `rankingDeniedWhileDisabled` |
+| 2 | `optionalTabDeniedWhileDisabled` |
+| 3 | `ownerList` |
+| 4 | `ownerCorrectionDeniedWhileDisabled` |
+| 5 | `sharedCountReadParity` |
+| 6 | `regularSaveReadback` |
+| 7 | `tabPolicyRead` |
+| 8 | `ownerTabRead` |
+| 9 | `ownerTabAuthorization` |
+| 10 | `optionalReportsDailyHistoryGoals` |
+| 11 | `jointRankingProductPersonTeam` |
+| 12 | `ownerCountListParity` |
+| 13 | `sharedCountReadParity` |
+| 14 | `regularSaveReadback` |
+| 15 | `correctionReaggregation` |
+
 1. `-Mode FunctionStage -ApprovalCommentId <ID>` を1回ずつ実行する。候補4 ZIPを使うソース限定更新の順は `getVerifiedJointCountRanking`、`getPartnerPublishedOptionalTab`、`listHubPartnerCounts`、`correctHubPartnerCounts`、`getPartnerWorkspace`、`submitPartnerWorkspaceCounts`。既存のフラグ・IAM・構成を保持する。結果が不明な場合はジャーナルの `pending` とCloud Functions操作を照会するまで停止する。次の関数を実行する前に、Cloud Buildの固定入力、Cloud Runのdigest・revision・100% traffic、24関数の保全と通常動作を確認する。
 2. 同じコマンドの次の段階はフラグのみ。既存タブ設定3関数（`getPartnerPublishedTabs`、`getOwnerPartnerTabPublication`、`setOwnerPartnerTabPublication`）のソースは保持し、承認された公開フラグだけを有効化する。続けて追加タブ、合同ランキング、Owner一覧、Workspace読取、Workspace保存、Owner訂正の順。会社コード、既存ログイン経路、既存の権限と商材ON/OFF非依存の件数経路を維持する。認証済みのランキング・タブ・保存／訂正の結果が不足していれば次段階を止める。
 3. 既存のHosting版をベースとした承認済み計画でのみ `-Mode Hosting -ApprovalCommentId <ID>` を実行。Workflowが `main` でレビュー済みの場合のみ有効。33の既存パスを照合し、57パスと設定を確定後に再照合。最新版が変われば公開停止。関数直URLが匿名401かつ `no-store` を返すまで公開しない。公開後は正式ルートの匿名401、診断・index・クライアントの判定を確認し、承認済み実アカウントで正式ルートと件数連携を最終確認する。HTTP 401の匿名確認は認証済みの業務確認ではない。
@@ -38,4 +63,14 @@ pwsh -NoProfile -File .\tools\production\Invoke-NicoRelease003.ps1 `
 
 Hostingを公開した後の異常は `-Mode HostingRollback -ExpectedCurrentVersion <公開操作が記録した版>`。計画ラベルと現行版が一致するときだけ `5bcb1cbd823f82c3` を再公開する。#833診断はこの版に含まれる。別の変更が入った場合は新しい現行版を確認し、競合するまま操作しない。
 
-続いて `-Mode FunctionRollback` を1回ずつ使用する。成功済み段階を逆順に戻す。フラグは対象キーのみ従前値へ戻し、ソースは6世代・SHA-256照合済みの旧ZIPを使用。旧バイトで生成された新revisionをCloud Build入力・実稼働イメージ・トラフィックとともに確認する。未確定の操作が残る場合はジャーナルを編集せず、操作ID、稼働revision、実ソース世代と設定をCloud Consoleで読み取る。失敗が確定した段階の個別手動復旧をOwnerと判断し、完了済みの重複更新、過去実績の書き戻し、Rules変更は行わない。 [Functions更新API](https://docs.cloud.google.com/functions/docs/reference/rest/v2/projects.locations.functions/patch) · [Hosting復旧](https://firebase.google.com/docs/hosting/manage-hosting-resources#roll_back)
+続いて `-Mode FunctionRollback` を1回ずつ使用する。成功済み段階を逆順に戻す。フラグは対象キーのみ従前値へ戻し、ソースは6世代・SHA-256照合済みの旧ZIPを使用。旧バイトで生成された新revisionをCloud Build入力・実稼働イメージ・トラフィックとともに確認する。 [Functions更新API](https://docs.cloud.google.com/functions/docs/reference/rest/v2/projects.locations.functions/patch) · [Hosting復旧](https://firebase.google.com/docs/hosting/manage-hosting-resources#roll_back)
+
+### 中断からの照合と再開
+
+通信断、Cloud operationの失敗、runtime proofの失敗は `-Mode FunctionReconcile -WorkDirectory <元の計画フォルダ>`。リモートはGETだけ。操作IDが失われた場合は対象・更新操作・開始時刻に合う一意のoperationを検索する。24関数、対象のrevision・ソース世代・フラグ、ビルド入力・イメージ・trafficを照合し、確定時だけローカルのチェックポイントを更新する。
+
+- `PREVIOUS`。失敗終端と完全な前状態を確認済み。再試行には通常の承認と手動入力が必要。
+- `APPLIED`。適用状態を確認済み。通常の業務確認へ進む。異常があれば確認済み段階を逆順復旧する。
+- `UNKNOWN`。競合、操作未発見・複数候補、実状態不一致、読み取り未達。`pending` を保持する。再照合か独立査読を行い、不明なまま再PATCHや復旧を実行しない。
+
+強制終了でローカルの `functions-journal.json.lock` が残った場合は、同じPCと計画で実行中のオペレーターがいないことを確認する。記録したPIDと時刻を照合し、古いローカルのロックファイルだけを外して `FunctionReconcile` から再開する。PIDや実行中プロセスが不明なら保留する。ジャーナルの内容は編集しない。 [Cloud Functions操作メタデータ](https://docs.cloud.google.com/python/docs/reference/cloudfunctions/latest/google.cloud.functions_v2.types.OperationMetadata)

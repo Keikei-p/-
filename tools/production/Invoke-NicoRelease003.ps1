@@ -1,11 +1,12 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Plan','FunctionStage','FunctionRollback','Hosting','HostingRollback')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Plan','FunctionStage','FunctionRollback','FunctionReconcile','Hosting','HostingRollback')][string]$Mode,
     [string]$WorkDirectory = (Join-Path $PWD 'nico-release-003-plan'),
     [string]$StagingObjects,
     [string]$StagingPrefix,
     [string]$ApprovalCommentId,
+    [string]$BusinessCommentId,
     [string]$ExpectedCurrentVersion
 )
 
@@ -47,14 +48,20 @@ if ($Mode -eq 'Plan') {
     return
 }
 
+if ($Mode -eq 'FunctionReconcile') {
+    Invoke-Checked 'node' @($functionsScript,'reconcile','-',$plan,$journal)
+    return
+}
+
 if ($Mode -in @('FunctionStage','FunctionRollback')) {
     $apply = $Mode -eq 'FunctionStage'
     if ($apply -and $ApprovalCommentId -cnotmatch '^\d+$') { throw 'STOP: Owner approval comment ID required' }
     $staged = Get-Content -LiteralPath $plan -Raw | ConvertFrom-Json -AsHashtable
     $records = Get-Content -LiteralPath $journal -Raw | ConvertFrom-Json -AsHashtable
-    if ($records['pending']) { throw 'STOP: pending Function operation requires reconciliation in console' }
+    if ($records['pending']) { throw 'STOP: run FunctionReconcile before any further change' }
     $next = $records.done.Count - [int](!$apply)
     if ($next -lt 0 -or $next -ge $staged.plan.stages.Count) { throw 'STOP: no matching stage' }
+    if ($apply -and $next -gt 0 -and $BusinessCommentId -cnotmatch '^\d+$') { throw 'STOP: prior stage business evidence comment ID required' }
     $target = $staged.plan.stages[$next].name.Split('/')[-1]
     $action = if ($apply) { 'STAGE' } else { 'ROLLBACK' }
     $direction = if ($apply) { 'apply' } else { 'rollback' }
@@ -62,7 +69,7 @@ if ($Mode -in @('FunctionStage','FunctionRollback')) {
     Confirm-Exact $confirmation
     $operatorApproval = if ($apply) { $ApprovalCommentId } else { '-' }
     $env:NICO_FUNCTION_CONFIRMATION = $confirmation
-    try { Invoke-Checked 'node' @($functionsScript,$direction,$operatorApproval,$plan,$journal) }
+    try { Invoke-Checked 'node' @($functionsScript,$direction,$operatorApproval,$plan,$journal,$BusinessCommentId) }
     finally { Remove-Item Env:NICO_FUNCTION_CONFIRMATION }
     return
 }

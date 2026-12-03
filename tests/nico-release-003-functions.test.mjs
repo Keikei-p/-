@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {executeStep, lock, patchFor, stagesFor} from '../tools/production/nico-release-003-functions.mjs';
+import {checkBusiness, executeStep, liveRuleset, lock, patchFor, reconcileStep, stagesFor} from '../tools/production/nico-release-003-functions.mjs';
 import {fingerprint, sha256} from '../tools/hosting/nico-release-003.mjs';
 
 const testBytes = Buffer.from('synthetic stage bytes');
@@ -30,7 +30,11 @@ function fixture(fault) {
   const saves = [];
   const patches = [];
   const approval = {candidate:lock.candidate,functionsPlanSha256:planHash,approvedForFunctionSources:true,approvedForFunctionFlags:true,
-    recurringCostAdded:false,costJpy:{incurred:20,remainingWithRollback:120,approvedCeiling:200},
+    liveRuleset,preRulesFinance:{reviewed:true,noNewPartnerMoneyPath:true,existingRevenueGoalGetDenied:true,
+      independentUidDenied:true,activeSecondaryDenied:true,evidenceSha256:'b'.repeat(64)},
+    recurringCostAdded:false,costJpy:{incurred:20,remainingWithRollback:2000,approvedCeiling:2100,usdJpy:160,
+      stages:Array.from({length:15},(_,index)=>({stage:index+1,forward:60,rollback:60})),
+      otherForward:5,otherRollback:5,asOf:new Date().toISOString(),billingEvidenceSha256:'c'.repeat(64),fxEvidenceSha256:'e'.repeat(64)},
     evidence:Object.fromEntries(['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview']
       .map(key=>[key,'isolated synthetic evidence']))};
   const request = async (method,address,body,bytes) => {
@@ -40,6 +44,7 @@ function fixture(fault) {
       patches.push({url,body});
       const previous = active.find(fn=>fn.name === firstStep.name);
       const targetSource = body.buildConfig.source.storageSource;
+      if (fault === 'failedBeforeChange') return {name:`${root}/operations/test-${patches.length}`};
       active = active.map(fn=>{
         if (fn.name !== firstStep.name) return fault === 'other' ? {...fn,state:'OFFLINE'} : fn;
         return {...fn,updateTime:'new',serviceConfig:{...fn.serviceConfig,revision:`test-ranking-0000${patches.length+1}`},
@@ -47,11 +52,18 @@ function fixture(fault) {
             build:`${root}/builds/${patches.length+1}abc`}};
       });
       assert.equal(previous.serviceConfig.environmentVariables.PRESERVE_THIS,'always');
+      if (fault === 'lost' || fault === 'ambiguous') throw Error('response lost');
       return {name:`${root}/operations/test-${patches.length}`};
     }
     assert.equal(method,'GET');
     if (url.href.includes('/locations/-/functions')) return {functions:structuredClone(active)};
-    if (url.pathname.includes('/operations/')) return {done:true};
+    const operation = {name:`${root}/operations/test-${patches.length}`,done:true,
+      metadata:{target:firstStep.name,verb:'update',createTime:new Date().toISOString()},
+      ...(fault === 'failedBeforeChange' ? {error:{code:13}} : {})};
+    if (url.pathname.includes('/operations/')) return operation;
+    if (url.pathname.endsWith('/operations')) return {operations:fault === 'ambiguous' ?
+      [operation,{...operation,name:`${root}/operations/other`}]:[operation]};
+    if (url.hostname === 'firebaserules.googleapis.com') return {rulesetName:fault==='rules'?'other':liveRuleset};
     if (url.hostname === 'storage.googleapis.com') {
       if (!url.pathname.includes('/o/')) return {projectNumber:lock.number,iamConfiguration:{
         publicAccessPrevention:fault==='privacy'?'inherited':'enforced',uniformBucketLevelAccess:{enabled:true}}};
@@ -68,13 +80,16 @@ function fixture(fault) {
     }
     if (url.pathname.includes('/revisions/')) return {containers:[{image:'repo/app@'+imageDigest}]};
     if (url.hostname === 'run.googleapis.com') return {latestReadyRevision:`${root}/services/test-ranking/revisions/${revision}`,
-      trafficStatuses:[{percent:fault==='traffic'?90:100,revision}]};
+      trafficStatuses:[{percent:fault==='traffic'&&patches.length?90:100,revision}]};
     throw Error(`unexpected ${address}`);
   };
+  const options = {request,bundle:{plan,planHash},journal,save:item=>saves.push(structuredClone(item))};
   function run(direction='apply',manual=`CONFIRM_NICO_${direction==='apply'?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} 1 ${first.name} ${planHash}`) {
-    return executeStep({request,bundle:{plan,planHash},journal,direction,manual,approval,save:item=>saves.push(structuredClone(item))});
+    return executeStep({...options,direction,manual,approval});
   }
-  return {run,journal,patches,saves};
+  return {run,journal,patches,saves,planHash,setFault:value=>{fault=value;},reconcile:()=>reconcileStep(options),
+    next:receipt=>executeStep({...options, direction:'apply',manual:`CONFIRM_NICO_FUNCTION_STAGE 2 ${lock.targets[1].name} ${planHash}`,
+      approval,previousBusiness:receipt}),approval};
 }
 
 test('six source-only stages precede separately scoped flags, including three existing callables', () => {
@@ -133,4 +148,81 @@ test('wrong manual step fails before the first cloud request', async () => {
   const f = fixture();
   await assert.rejects(f.run('apply','CONFIRM_NICO_FUNCTION_STAGE'),/MANUAL_CONFIRMATION_REQUIRED/);
   assert.equal(f.saves.length,0);
+});
+
+test('a lost PATCH response is reconciled by a unique Cloud operation and the actual new checkpoint, without another PATCH', async () => {
+  const f = fixture('lost');
+  await assert.rejects(f.run(),/response lost/);
+  const result = await f.reconcile();
+  assert.equal(result.state,'APPLIED');
+  assert.equal(f.patches.length,1);
+  assert.equal(f.saves.at(-1).done.length,1);
+  assert.equal(f.saves.at(-1).pending,undefined);
+});
+
+test('terminal error plus exact prior Cloud state clears the wait marker without retrying', async () => {
+  const f = fixture('failedBeforeChange');
+  await assert.rejects(f.run(),/FUNCTION_OPERATION_FAILED/);
+  assert.equal((await f.reconcile()).state,'PREVIOUS');
+  assert.equal(f.journal.done.length,0);
+  assert.equal(f.patches.length,1);
+});
+
+test('ambiguous operation or drift leaves the pending checkpoint untouched', async () => {
+  for (const fault of ['ambiguous','other']) {
+    const f = fixture(fault);
+    await assert.rejects(f.run());
+    const pending = structuredClone(f.journal.pending);
+    const saved = f.saves.length;
+    assert.equal((await f.reconcile()).state,'UNKNOWN');
+    assert.deepEqual(f.journal.pending,pending);
+    assert.equal(f.saves.length,saved);
+    assert.equal(f.patches.length,1);
+  }
+});
+
+test('a delayed runtime proof can recover the applied stage using only GET', async () => {
+  const f = fixture('traffic');
+  await assert.rejects(f.run(),/FUNCTION_TRAFFIC_UNVERIFIED/);
+  f.setFault(undefined);
+  assert.equal((await f.reconcile()).state,'APPLIED');
+  assert.equal(f.patches.length,1);
+});
+
+test('a lost rollback response reconciles the reverted source and leaves no applied stage', async () => {
+  const f = fixture();
+  await f.run();
+  f.setFault('lost');
+  await assert.rejects(f.run('rollback'),/response lost/);
+  assert.equal((await f.reconcile()).direction,'rollback');
+  assert.deepEqual(f.patches[1].body.buildConfig.source.storageSource,first.source);
+  assert.equal(f.patches.length,2);
+  assert.equal(f.saves.at(-1).done.length,0);
+});
+
+test('the next deployment rejects missing, synthetic or wrong-revision business results', async () => {
+  const f = fixture();
+  const step = await f.run();
+  const receipt = {candidate:lock.candidate,planHash:f.planHash,stage:1,revision:step.revision,
+    inventorySha256:step.inventorySha256,mode:'authenticated-production',observedAt:new Date().toISOString(),
+    evidenceSha256:'d'.repeat(64),actorVerified:true,
+    checks:{existingLogin:'PASS',selfRead:'PASS',partnerCountRead:'PASS',financeBoundary:'PASS',rankingDeniedWhileDisabled:'PASS'}};
+  assert.doesNotThrow(()=>checkBusiness(receipt,{planHash:f.planHash,stage:1,revision:step.revision,
+    inventorySha256:step.inventorySha256,checkpointAt:step.checkpointAt}));
+  for (const changed of [undefined,{...receipt,mode:'emulator'},{...receipt,revision:'wrong'},{...receipt,checks:{financeBoundary:'PASS'}}]) {
+    await assert.rejects(f.next(changed),/BUSINESS_EVIDENCE_REQUIRED/);
+    assert.equal(f.patches.length,1);
+  }
+  f.setFault('privacy');
+  await assert.rejects(f.next(receipt),/PRIVATE_STORAGE_UNVERIFIED/);
+  assert.equal(f.patches.length,1);
+});
+
+test('an incomplete rollback budget or an unexpected live Rules release blocks the first patch', async () => {
+  const a = fixture();
+  a.approval.costJpy.stages.pop();
+  await assert.rejects(a.run(),/FULL_15_STAGE_COST_REVIEW_REQUIRED/);
+  const b = fixture('rules');
+  await assert.rejects(b.run(),/LIVE_RULES_CHANGED_REVIEW_REQUIRED/);
+  assert.equal(a.patches.length+b.patches.length,0);
 });

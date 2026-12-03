@@ -166,11 +166,12 @@ export function checkApproval(approval, planHash) {
   'RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
 }
 
-export async function releaseHosting({request, publicGet, assets, expectedPlanHash, manual, approval, log = () => {}, pause = wait}) {
+export async function releaseHosting({request, publicGet, assets, expectedPlanHash, manual, approval, verifyFunctions, log = () => {}, pause = wait}) {
   requireCondition(manual === confirmation && hashPattern.test(expectedPlanHash), 'MANUAL_HOSTING_CONFIRMATION_REQUIRED');
   checkApproval(approval, expectedPlanHash);
   const {plan, planHash, files, uploads} = await planHosting({request, publicGet, assets});
   requireCondition(planHash === expectedPlanHash, 'APPROVED_PLAN_MISMATCH');
+  await verifyFunctions();
   await checkRanking(publicGet, directRanking);
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_CREATE');
   const label = planHash.slice(0, 63);
@@ -191,6 +192,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   requireCondition(fingerprint(finalized.files) === fingerprint(files) &&
     fingerprint(finalized.config) === fingerprint(plan.config), 'FINALIZED_VERSION_DIFFERS_FROM_PLAN');
   await checkRanking(publicGet, directRanking);
+  await verifyFunctions();
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_PUBLISH');
   log(`PUBLISH_ATTEMPT ${created.name} ROLLBACK_BASELINE ${plan.live.version}`);
   const reply = await request('POST', `${api}/${site}/releases?versionName=${encodeURIComponent(created.name)}`, {});
@@ -295,8 +297,9 @@ async function main() {
     const approval = ownerApproval(approvalFile);
     checkApproval(approval,options.expectedPlanHash);
     const {verifyFinalInventory} = await import('../production/nico-release-003-functions.mjs');
-    await verifyFinalInventory(await getToken(),approval.finalFunctionsInventorySha256);
-    console.log(JSON.stringify(await releaseHosting({...options, approval})));
+    const verifyFunctions = async () => verifyFinalInventory(await getToken(),approval.finalFunctionsInventorySha256,
+      approval.finalBusiness,approval);
+    console.log(JSON.stringify(await releaseHosting({...options, approval,verifyFunctions})));
   } else {
     console.log(JSON.stringify(await rollbackHosting(options)));
   }
