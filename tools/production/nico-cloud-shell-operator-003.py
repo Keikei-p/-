@@ -238,6 +238,11 @@ def operate(mode, args):
         confirm("CONFIRM_NICO_HOSTING_RELEASE")
         run(["gh", "workflow", "run", "nico-shared-hosting-release-003.yml", "--repo", REPO, "--ref", "main", "-f", "mode=release", "-f", "confirmation=CONFIRM_NICO_HOSTING_RELEASE", "-f", "plan_sha256=" + HOSTING_PLAN, "-f", "approval_comment_id=" + approval], cwd=CHECKOUT)
         print("HOSTING_DISPATCH_REQUESTED; NOT_YET_VERIFIED")
+    elif mode == "hosting-rollback":
+        require(len(args) == 1 and re.fullmatch(r"sites/nico-factory/versions/[a-f0-9]{16}", args[0]), "EXACT_LIVE_VERSION_REQUIRED")
+        confirm("CONFIRM_NICO_HOSTING_ROLLBACK")
+        run(["gh", "workflow", "run", "nico-shared-hosting-release-003.yml", "--repo", REPO, "--ref", "main", "-f", "mode=rollback", "-f", "confirmation=CONFIRM_NICO_HOSTING_ROLLBACK", "-f", "plan_sha256=" + HOSTING_PLAN, "-f", "expected_current_version=" + args[0]], cwd=CHECKOUT)
+        print("HOSTING_ROLLBACK_REQUESTED; NOT_YET_VERIFIED")
     else:
         raise RuntimeError("UNKNOWN_MODE")
 
