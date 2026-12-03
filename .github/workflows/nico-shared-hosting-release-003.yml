@@ -51,6 +51,17 @@ jobs:
         run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 23f0f2d52be3590afe3dc0433fa037a51501be99
       - name: Verify exact production overlay and mocked release failure paths
         run: node --test tests/nico-release-003*.test.mjs
+      - name: Parse existing PowerShell release entrypoints without execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('tools/production/Invoke-NicoRelease003.ps1','tools/production/Verify-NicoFixedArchives003.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file), [ref]$tokens, [ref]$errors)
+            if ($errors.Count -ne 0) { throw "POWERSHELL_PARSE_FAILED $file" }
+            Write-Host "POWERSHELL_PARSE_PASS $file"
+          }
 
   publish:
     if: >-
