@@ -119,6 +119,9 @@ jobs:
             "tests/partner-owner-individual-browser.cjs",
             "tests/partner-same-app-auth-status.test.mjs",
             "tests/sales-self-dashboard-frozen.test.mjs",
+            "scripts/ci/verify-partner-unified-count-details.cjs",
+            "tools/production/prepare-hub-owner-correction-v3-package.mjs",
+            ".github/workflows/nico-partner-unified-count-details-no-deploy.yml",
             ".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"
           ];
           const approvedSource="e2efba151978e506012095167fa86bab0f60b201";

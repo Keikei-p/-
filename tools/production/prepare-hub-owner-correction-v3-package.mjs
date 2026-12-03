@@ -54,7 +54,7 @@ export const INTEGRATED_CANDIDATE=Object.freeze({
   "functions-partner-workspace/index.js": "f62686ffa4f43a3a92bc541066a02d111d08e328",
   "functions-partner-workspace/service.cjs": "e0124a8bb7a4dc972b075feea4946fad1047f23d",
   "firestore.rules": "9eca5c49957d370bbf092b9783dfa0e97f1a735a",
-  "index.html": "c6e416bee43b41ace58f0149e22744ec3ecf79d7", // Owner-approved email-only entry, PR #828
+  "index.html": "e1da88b1159338830150d7d2c94331f6c660d5a9", // PR #831 shared presentation, original Owner entry retained
   "partner-workspace.html": "c4a51077dd05099e644b1bdc3dcdba05924a0d94",
   "functions-partner-workspace/workspace-identity.cjs": "e06305c7dd151a3e5bab93a394396754fd25088e",
   "functions-ranking-approvals/functions-partner-workspace/workspace-identity.cjs": "e06305c7dd151a3e5bab93a394396754fd25088e",

@@ -2,13 +2,17 @@
 /**
  * PR ONLY / NO DEPLOY: assert index.html touches ONLY read-only presentation,
  * and the original authenticated count save/finance boundary is unchanged.
- * Parent main is fetched by CI (the script itself has NO network calls).
+ * The stacked candidate uses the previously verified integrated input flow.
+ * Other PRs use parent main fetched by CI. This script has no network calls.
  */
 const fs=require("node:fs");
 const cp=require("node:child_process");
 const assert=require("node:assert/strict");
 const here=fs.readFileSync("index.html","utf8");
-const baseline=cp.execFileSync("git",["show","FETCH_HEAD:index.html"],{
+const [mode,...extra]=process.argv.slice(2);
+assert(extra.length===0&&(mode===undefined||mode==="--stacked-candidate"));
+const ref=mode==="--stacked-candidate"?"e2efba151978e506012095167fa86bab0f60b201":"FETCH_HEAD";
+const baseline=cp.execFileSync("git",["show",ref+":index.html"],{
  encoding:"utf8",maxBuffer:8*1024*1024
 });
 const start='pInline("pInlineSave").onclick=()=>partnerInlineRun(async()=>{';
@@ -29,6 +33,16 @@ const important=[
 ];
 for(const [label,a,b] of important){
  assert.equal(section(here,a,b),section(baseline,a,b),label+" source changed");
+}
+const script=here.match(/<script type="module">([\s\S]*?)<\/script>/);
+assert(script?.[1],"main script not found");
+const syntax=cp.spawnSync(process.execPath,["--input-type=module","--check"],{
+ input:script[1],encoding:"utf8",maxBuffer:2*1024*1024
+});
+assert.equal(syntax.status,0,syntax.stderr||syntax.error?.message||"invalid html module");
+if(mode==="--stacked-candidate"){
+ console.log("VERIFIED_STACKED_COUNT_SAVE_AND_SELF_FINANCE_UNCHANGED");
+ return;
 }
 assert(here.includes('import {buildPartnerUnifiedCountTeamView} from "./ranking/partner-unified-count-team-view.mjs";'));
 assert(here.includes('buildPartnerUnifiedCountTeamView(snap)'));
@@ -53,12 +67,6 @@ assert(here.includes('const editable=["owner","leader"].includes(snap.role)&&!sh
 assert(here.includes('const enabledKeys=snap.enabledCategories??snap.categories;'),
  "Never override a deployed backend publication restriction");
 
-const script=here.match(/<script type="module">([\s\S]*?)<\/script>/);
-assert(script?.[1],"main script not found");
-const syntax=cp.spawnSync(process.execPath,["--input-type=module","--check"],{
- input:script[1],encoding:"utf8",maxBuffer:2*1024*1024
-});
-assert.equal(syntax.status,0,syntax.stderr||syntax.error?.message||"invalid html module");
 const changed=cp.execFileSync("git",["diff","--name-only","FETCH_HEAD","--"],{
  encoding:"utf8"
 }).trim().split("\n").filter(Boolean);
