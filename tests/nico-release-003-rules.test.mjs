@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {applyRules,reconcileRules,finalizeRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
+import {createHash} from 'node:crypto';
+import {applyRules,reconcileRules,finalizeRules,rollbackRules,verifyIndependentReview} from '../tools/production/nico-release-003-rules.mjs';
 import {liveRuleset,rulesPlanHash,lock,candidateRulesBlob} from '../tools/production/nico-release-003-functions.mjs';
 import {readCandidate,fingerprint} from '../tools/hosting/nico-release-003.mjs';
 import {execFileSync} from 'node:child_process';
@@ -113,4 +114,33 @@ test('unknown concurrent release never triggers recovery write',async()=>{
  f.setActive('projects/sales-management-cc116/rulesets/other');
  assert.equal((await reconcileRules(f.options)).state,'UNKNOWN_CONCURRENT_RELEASE');
  assert.equal(f.writes.length,2);
+});
+
+test('solo owner requires an actual independent report bound to the exact reviewed head and plan',()=>{
+ const head='f'.repeat(40),plan='a'.repeat(64);
+ const pr={head:{sha:head},user:{login:'Keikei-p'}};
+ const report={schema:'nico-independent-release-review-v1',reviewer:'Muse',repository:'Keikei-p/-',pr:834,
+  reviewedHead:head,candidate:lock.candidate,candidateRulesBlob,functionsPlanSha256:plan,rulesPlanHash,
+  result:'PASS',independentOfImplementation:true,blockingFindings:[],reviewedAt:new Date().toISOString(),
+  checks:ok('rulesReleaseRecovery','functionStagesRecovery','compatibilityAndOldClients','financeBoundary','backupRestore','costEvidence','releaseGateIntegrity'),evidenceSha256:'e'.repeat(64)};
+ const options=(row=report)=>{
+  const reportBytes=Buffer.from(JSON.stringify(row));
+  return {reviews:[],pr,reportBytes,approval:{functionsPlanSha256:plan,rulesCutover:{soloOwnerIndependentReview:{
+   mode:'owner-accepted-independent-audit',ownerAccepted:true,reviewer:'Muse',reviewedHead:head,
+   reportSha256:createHash('sha256').update(reportBytes).digest('hex')}}}};
+ };
+ assert.equal(verifyIndependentReview(options()),'OWNER_ACCEPTED_INDEPENDENT_AUDIT');
+ for(const wrong of [{...report,reviewedHead:'0'.repeat(40)},{...report,reviewer:'ChatGPT'},{...report,blockingFindings:['missing proof']},
+  {...report,result:'FAIL'},{...report,checks:{...report.checks,financeBoundary:'UNVERIFIED'}},{...report,independentOfImplementation:false}]){
+  assert.throws(()=>verifyIndependentReview(options(wrong)),/INDEPENDENT_AUDIT_REPORT_INVALID/);
+ }
+ const missing=options();delete missing.reportBytes;
+ assert.throws(()=>verifyIndependentReview(missing),/EXACT_INDEPENDENT_REVIEW_REQUIRED/);
+ const tampered=options();tampered.reportBytes=Buffer.from('altered');
+ assert.throws(()=>verifyIndependentReview(tampered),/EXACT_INDEPENDENT_REVIEW_REQUIRED/);
+ const rejected=options();rejected.reviews=[{state:'CHANGES_REQUESTED',commit_id:head,user:{login:'reviewer'}}];
+ assert.throws(()=>verifyIndependentReview(rejected),/INDEPENDENT_REVIEW_CHANGES_REQUESTED/);
+ const ownerOnly={reviews:[{state:'APPROVED',commit_id:head,user:{login:'Keikei-p',type:'User'},author_association:'OWNER'}],pr,approval:{}};
+ assert.throws(()=>verifyIndependentReview(ownerOnly),/EXACT_INDEPENDENT_REVIEW_REQUIRED/);
+ assert.equal(verifyIndependentReview({...ownerOnly,reviews:[{state:'APPROVED',commit_id:head,user:{login:'independent-human',type:'User'},author_association:'COLLABORATOR'}]}),'GITHUB_INDEPENDENT_APPROVAL');
 });
