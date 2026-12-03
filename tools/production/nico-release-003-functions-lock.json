@@ -1,0 +1,616 @@
+{
+  "project": "sales-management-cc116",
+  "number": "904932511564",
+  "region": "asia-northeast1",
+  "site": "nico-factory",
+  "repo": "Keikei-p/-",
+  "candidate": "243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72",
+  "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+  "functionNames": [
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/acceptPartnerCompanyInvitation",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/acceptPartnerWorkspaceInvite",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/approvePartnerQuickCounts",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/correctHubPartnerCounts",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/createPartnerCompanyInvitation",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getOwnerPartnerTabPublication",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getOwnerProductVisibility",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getOwnerReviewedSkuMapping",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getPartnerPublishedOptionalTab",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getPartnerPublishedTabs",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getPartnerQuickCounts",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getPartnerWorkspace",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getRankingOwnerConsentStatus",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/getVerifiedJointCountRanking",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/listHubPartnerCounts",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/managePartnerWorkspace",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/previewPartnerCompanyInvitation",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/sendMissingReportReminders",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/setOwnerPartnerTabPublication",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/setOwnerProductVisibility",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/setOwnerReviewedSkuMapping",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/setRankingOwnerConsent",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/submitPartnerQuickCounts",
+    "projects/sales-management-cc116/locations/asia-northeast1/functions/submitPartnerWorkspaceCounts"
+  ],
+  "packages": [
+    {
+      "name": "functions-hub-owner-correction",
+      "generation": "1796223035334867",
+      "size": 39340,
+      "sha256": "dc4dcc2a42b7709082f62897db2c36a8f4bcd401b6e5d19a065682d89cbcf784",
+      "entries": {
+        "approved-published-categories.cjs": {
+          "gitPath": "functions-partner-workspace/approved-published-categories.cjs",
+          "blob": "fad94694eabb21aaa35de889ed14903289f955b3",
+          "sha256": "b208e271a4da414fd126d0b6e9a7ad93b691979c56f71cfc3c685d5babd0e2b3"
+        },
+        "owner-approved-individual-count-input.cjs": {
+          "gitPath": "functions-partner-workspace/owner-approved-individual-count-input.cjs",
+          "blob": "21a577547b7a59bfbadec46134b8069021b3553c",
+          "sha256": "e32afefffe5b769acb4e9b05f237d373cd0fdb0b31a9f488b503b6630f54e27d"
+        },
+        "service.cjs": {
+          "gitPath": "functions-partner-workspace/service.cjs",
+          "blob": "e0124a8bb7a4dc972b075feea4946fad1047f23d",
+          "sha256": "aea2fae3b76584529684f53fdc35977e5ef565b9323f5d29ace1089da16228eb"
+        },
+        "shared-count-standings.cjs": {
+          "gitPath": "functions-partner-workspace/shared-count-standings.cjs",
+          "blob": "6db486042c7cea83e1e2d557cb9a7b7a10f8c3f6",
+          "sha256": "b507ca690fdd9a6a939a8caa23bf29a496fec212fb3053ffbfa8392f8bebd6ca"
+        },
+        "submission-publication-guard.cjs": {
+          "gitPath": "functions-partner-workspace/submission-publication-guard.cjs",
+          "blob": "f00782d86651f69056121fb7fb7f60f02d33f348",
+          "sha256": "89319175c8f2c4609f9a3e1fc40f661d2f62d90b54569df956cd2987ca6c5a60"
+        },
+        "workspace-identity.cjs": {
+          "gitPath": "functions-partner-workspace/workspace-identity.cjs",
+          "blob": "e06305c7dd151a3e5bab93a394396754fd25088e",
+          "sha256": "e9bf671e9afaf5db1a252c1e79569f059c0d8cf3250ad521962df1919ff06321"
+        },
+        "index.js": {
+          "gitPath": "staging/partner-owner-correction-v3/canonical-entry.cjs",
+          "blob": "0fbb01acfd6f21f51939d1de3b2fb1e749213d3a",
+          "sha256": "cb3f81f21416593c35778b03bdfaa7516e5fb0eb72a5c508d905c6151c2c367b"
+        },
+        "package.json": {
+          "gitPath": "functions-partner-workspace/package.json",
+          "blob": "6572599ecac0b8e2b05c166f9e921dc07c0b39f1",
+          "sha256": "3a21766c95c92bff17c626077d389d8207fe3914eec6d41a4c7e06dbc86c47ee"
+        }
+      }
+    },
+    {
+      "name": "functions-partner-tabs",
+      "generation": "1796223035886874",
+      "size": 17597,
+      "sha256": "1f88b9a10cbea023028abee6418407f1d695f1242d5476da9436023a5facdacd",
+      "entries": {
+        "controller.cjs": {
+          "gitPath": "functions-partner-tabs/controller.cjs",
+          "blob": "9847ec119760d03f0cfa1404481d684b6d9787b6",
+          "sha256": "b470626dff9c59e9725ffc9660bae3c03b8afec159e649d839b8acbe578961a1"
+        },
+        "index.js": {
+          "gitPath": "functions-partner-tabs/index.js",
+          "blob": "60e48d35f1af2fe0c6bdddf643ab3fe54d83a4ba",
+          "sha256": "8b2f5a2cf560264d98fb743a5aef7a029e74aef591b6919ed54853cf0eeca9fa"
+        },
+        "owner-approved-individual-count-input.cjs": {
+          "gitPath": "functions-partner-tabs/owner-approved-individual-count-input.cjs",
+          "blob": "21a577547b7a59bfbadec46134b8069021b3553c",
+          "sha256": "e32afefffe5b769acb4e9b05f237d373cd0fdb0b31a9f488b503b6630f54e27d"
+        },
+        "package.json": {
+          "gitPath": "functions-partner-tabs/package.json",
+          "blob": "d53418046a39a8886369382f2635ed351506a5f4",
+          "sha256": "e38d7fbb79f1c5435b3fa4d90b97ed85542a57154091d9c1080d992dc0346825"
+        },
+        "partner-optional-tab-reader.mjs": {
+          "gitPath": "functions-partner-tabs/partner-optional-tab-reader.mjs",
+          "blob": "b32620080ca7f26eca5bed0cc4c529a2ebf4f56b",
+          "sha256": "35cf5bef0c42e9b4d043149c3fe3952e8daf54e7aa666cb4a430803ef70b905d"
+        },
+        "partner-tab-publication-store.mjs": {
+          "gitPath": "functions-partner-tabs/partner-tab-publication-store.mjs",
+          "blob": "03138718bde39631e5b7a7196a2cd1bd487baeba",
+          "sha256": "c8a2475027d8b36a04171f2fe67649dcb9477318fb7eb0bfa7cdd6229e4a07f9"
+        },
+        "trusted-token-reader.mjs": {
+          "gitPath": "functions-partner-tabs/trusted-token-reader.mjs",
+          "blob": "477e5b0b4e0d85c82ec9736bb10667ca271e6606",
+          "sha256": "22179cb34971d9bc3926a423278c024c2a56bf6c1b43cf4ebdfed1bb29f4ab59"
+        }
+      }
+    },
+    {
+      "name": "functions-partner-workspace",
+      "generation": "1796223036333107",
+      "size": 43279,
+      "sha256": "ff677c3cc145197d887124a463a33571d8b2cb1abfb6e3aaafebde30ebc27606",
+      "entries": {
+        "approved-published-categories.cjs": {
+          "gitPath": "functions-partner-workspace/approved-published-categories.cjs",
+          "blob": "fad94694eabb21aaa35de889ed14903289f955b3",
+          "sha256": "b208e271a4da414fd126d0b6e9a7ad93b691979c56f71cfc3c685d5babd0e2b3"
+        },
+        "company-code-auth.cjs": {
+          "gitPath": "functions-partner-workspace/company-code-auth.cjs",
+          "blob": "f7e5899cdb9e36da610846d787955b13c1e16e4b",
+          "sha256": "b2bf2e75553fc8ec490bb60f1149997d84185b11f288b2a0f6de2adffcaa81ca"
+        },
+        "index.js": {
+          "gitPath": "functions-partner-workspace/index.js",
+          "blob": "f62686ffa4f43a3a92bc541066a02d111d08e328",
+          "sha256": "973b7044a7fe6d67b650bd26d94d3283003f1fbc0e2fea442dd0d2ce5b3c4060"
+        },
+        "owner-approved-individual-count-input.cjs": {
+          "gitPath": "functions-partner-workspace/owner-approved-individual-count-input.cjs",
+          "blob": "21a577547b7a59bfbadec46134b8069021b3553c",
+          "sha256": "e32afefffe5b769acb4e9b05f237d373cd0fdb0b31a9f488b503b6630f54e27d"
+        },
+        "package.json": {
+          "gitPath": "functions-partner-workspace/package.json",
+          "blob": "6572599ecac0b8e2b05c166f9e921dc07c0b39f1",
+          "sha256": "a155e2b3a7bf2d4d63cd36837b7162a61bc897a27081588789ddfadb6ed281dc"
+        },
+        "service.cjs": {
+          "gitPath": "functions-partner-workspace/service.cjs",
+          "blob": "e0124a8bb7a4dc972b075feea4946fad1047f23d",
+          "sha256": "aea2fae3b76584529684f53fdc35977e5ef565b9323f5d29ace1089da16228eb"
+        },
+        "shared-count-standings.cjs": {
+          "gitPath": "functions-partner-workspace/shared-count-standings.cjs",
+          "blob": "6db486042c7cea83e1e2d557cb9a7b7a10f8c3f6",
+          "sha256": "b507ca690fdd9a6a939a8caa23bf29a496fec212fb3053ffbfa8392f8bebd6ca"
+        },
+        "submission-publication-guard.cjs": {
+          "gitPath": "functions-partner-workspace/submission-publication-guard.cjs",
+          "blob": "f00782d86651f69056121fb7fb7f60f02d33f348",
+          "sha256": "89319175c8f2c4609f9a3e1fc40f661d2f62d90b54569df956cd2987ca6c5a60"
+        },
+        "workspace-identity.cjs": {
+          "gitPath": "functions-partner-workspace/workspace-identity.cjs",
+          "blob": "e06305c7dd151a3e5bab93a394396754fd25088e",
+          "sha256": "e9bf671e9afaf5db1a252c1e79569f059c0d8cf3250ad521962df1919ff06321"
+        }
+      }
+    },
+    {
+      "name": "functions-ranking-approvals",
+      "generation": "1796223036872421",
+      "size": 109501,
+      "sha256": "cfb3c2d5a846dbe87266cdb8cc4f67c8fe9425582721140b14fea1937e84e141",
+      "entries": {
+        "controller.cjs": {
+          "gitPath": "functions-ranking-approvals/controller.cjs",
+          "blob": "0a7691d8a01ca6a47931300a2b650c7fbfb5b391",
+          "sha256": "e26be4fb9520992e1a62967ad291a66bb02537842686bf0fe1194b089cba8406"
+        },
+        "functions-partner-workspace/service.cjs": {
+          "gitPath": "functions-ranking-approvals/functions-partner-workspace/service.cjs",
+          "blob": "ba9680d0e5d166bf0172f3627e705954318ba1fa",
+          "sha256": "bf847eb9cdea13e583e0a6080222a002d35d6487cabae2f48a0306a55702c2bb"
+        },
+        "functions-partner-workspace/workspace-identity.cjs": {
+          "gitPath": "functions-ranking-approvals/functions-partner-workspace/workspace-identity.cjs",
+          "blob": "e06305c7dd151a3e5bab93a394396754fd25088e",
+          "sha256": "e9bf671e9afaf5db1a252c1e79569f059c0d8cf3250ad521962df1919ff06321"
+        },
+        "index.js": {
+          "gitPath": "functions-ranking-approvals/index.js",
+          "blob": "b5f7f8b36c651931086a5d04952bfa56afa66ec4",
+          "sha256": "db4367a0d3c231f8671f8a004b18aeb04e9f76ba9e611ef5dc75d4c9ca3052c4"
+        },
+        "joint-count-http-adapter.cjs": {
+          "gitPath": "functions-ranking-approvals/joint-count-http-adapter.cjs",
+          "blob": "b83e7b139b8a34136ad919c53f92931a98013833",
+          "sha256": "83438083b1bf0a74c387d098ffd144871ebb6c7b533d557db2dcef1aae90e08c"
+        },
+        "owner-sku-mapping-controller.cjs": {
+          "gitPath": "functions-ranking-approvals/owner-sku-mapping-controller.cjs",
+          "blob": "c589e45fef88c7b89d74ecba3d41cac1885a7339",
+          "sha256": "bf4cafa21bd7fc38c1fbeb4ba2f04153d80b52b5801beeb8a25c68139c084f6c"
+        },
+        "package.json": {
+          "gitPath": "functions-ranking-approvals/package.json",
+          "blob": "4903ccc2bb8159c987fdb8f228805a880348480b",
+          "sha256": "5c098279e18404be257e26263b8c1892fbc1aea197df2a89df48153f22df3031"
+        },
+        "product-visibility-controller.cjs": {
+          "gitPath": "functions-ranking-approvals/product-visibility-controller.cjs",
+          "blob": "87bf68437eace7c8202097cfc46f1a2c8754627c",
+          "sha256": "7892258c1b67bff444da9462c7f19a401f544bf49511fbe6ce82b0f529c4c862"
+        },
+        "ranking/canonical-joint-count-sku-reader.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/canonical-joint-count-sku-reader.mjs",
+          "blob": "5f23b016a1e76a94fc42e875b6c2639ada4a21ea",
+          "sha256": "8c2bdc76a79703367ba4b496cde744710ce20a8fc448e16d6aabe4ae70f52a8a"
+        },
+        "ranking/canonical-owner-count-server-factory.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/canonical-owner-count-server-factory.mjs",
+          "blob": "f3c3b5dc7f182fcf4a8bb134d6faca8756c7398a",
+          "sha256": "98692d71df3f08197f0e20ccd86bbd9bbfe1fc810635434e2e2e19d535285450"
+        },
+        "ranking/historical-count-publication-groups.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/historical-count-publication-groups.mjs",
+          "blob": "c77c3f1c61b8aa53c96e88813d106b1dd7295c1f",
+          "sha256": "76fa778be915c3c61ee7e6d4ed6ffafe7e3aa4ed58811a11f2689ec7ae977192"
+        },
+        "ranking/internal-month-count-tx-reader.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/internal-month-count-tx-reader.mjs",
+          "blob": "0edf81a849f4aad26370ca7aade2eeb6cd0d8c9e",
+          "sha256": "90f33c23b112266a2c335f507e2e923cdbe9dc13caf35d09af47d17a81405c79"
+        },
+        "ranking/owner-product-visibility-firestore.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/owner-product-visibility-firestore.mjs",
+          "blob": "355bd7fe496d8badbe45ee039c2e9eec8bd047ed",
+          "sha256": "6fc71722f6a03dd7328f6fc01102659383dae3797810a3cfe03785c02f20b323"
+        },
+        "ranking/owner-product-visibility-in-atomic-tx.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/owner-product-visibility-in-atomic-tx.mjs",
+          "blob": "4d6d65aa6181d4455b83794521dfe944466e10f9",
+          "sha256": "ab5aebbb22faf264fe6f5c13e92da1f4ecdc237a3e06433ff8a22b6dba2ede4e"
+        },
+        "ranking/owner-product-visibility-rankings.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/owner-product-visibility-rankings.mjs",
+          "blob": "39f3e775f0fda2eda337f5fa79b29ae592d0afd9",
+          "sha256": "76abf3c1e37e72c693da83daf24ed87fc10f205ce345d1eedd9920e655f4643a"
+        },
+        "ranking/owner-reviewed-sku-mapping-store.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/owner-reviewed-sku-mapping-store.mjs",
+          "blob": "036d7eb9fc955b57b91efddef909c59e9e22a9b4",
+          "sha256": "935aebd20b0dfe5063728a00e4bdd3e3775d1f4c97d0b3a011524722b98d64d7"
+        },
+        "ranking/owner-visible-count-atomic-loader.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/owner-visible-count-atomic-loader.mjs",
+          "blob": "45ecf1037900fc4c8441f16a41a1e2f69453be1c",
+          "sha256": "a820ff4d80de1e695f0ad06caaaf0871937bfd5f90a954ee9c20a2a27fb6b395"
+        },
+        "ranking/owner-visible-count-server-handler.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/owner-visible-count-server-handler.mjs",
+          "blob": "5c8e92c5d803bdeaac14aef3bef12457f1fa70be",
+          "sha256": "5bf32e17f7b62c58175d1257c9708270fa284c37a09c8fce1a4777e5cf6b2be9"
+        },
+        "ranking/partner-legacy-quick-count-reader.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/partner-legacy-quick-count-reader.mjs",
+          "blob": "ea0a28b253082a1918769e1e106f63d44cf89df5",
+          "sha256": "e5fdb8fda42e83769d355b810713f3aeee13952f03bc3405525ec0db560d82b6"
+        },
+        "ranking/partner-month-readonly-loader.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/partner-month-readonly-loader.mjs",
+          "blob": "167b3ac01c8e3ea5e0c694ba626db4b93576ad37",
+          "sha256": "68011d708cf29c64e3bba568d644f02db3c8a1769dfc05a158afe2913088ee58"
+        },
+        "ranking/partner-workspace-count-source.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/partner-workspace-count-source.mjs",
+          "blob": "38a9e05f738f14d8d228d9012cc85032615e6628",
+          "sha256": "8d113a1746670615b56aa16c370a53e90546a3f974e96a05fc16b8d981a0c271"
+        },
+        "ranking/published-partner-tab-server.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/published-partner-tab-server.mjs",
+          "blob": "a701ca80f39cca52a665fc918f9f5e92863ebe71",
+          "sha256": "adbed2d95ef5412109d063ba0b26d0d6702c9a9300f2498ff93b2a94f603721e"
+        },
+        "ranking/trusted-combined-ranking-context.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/trusted-combined-ranking-context.mjs",
+          "blob": "bab3d4c45040e741523b649f9028eb6118897d85",
+          "sha256": "4b6fe0e857c78375612e9bd1ad96127262cf242fb5201e87a51f5070afc54b5b"
+        },
+        "ranking/verified-dual-count-dashboards.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/verified-dual-count-dashboards.mjs",
+          "blob": "20ce6782f06a55a8500eddab783ed2e377cf1935",
+          "sha256": "2d9d515052332ff6fdd2e7de660501cb0e104bf828e31218b325125c5aed9c5f"
+        },
+        "ranking/verified-two-month-count-input.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/verified-two-month-count-input.mjs",
+          "blob": "d9af571697c683c326a403890aef26951072d482",
+          "sha256": "da81f522b54cb7d0942981d41389b8b58b34912059380a2600777506bb7e3b32"
+        },
+        "ranking/zero-setup-count-linker.mjs": {
+          "gitPath": "functions-ranking-approvals/ranking/zero-setup-count-linker.mjs",
+          "blob": "4f76d5ecdc0adaa47739f4e21e1e35f80f9790dc",
+          "sha256": "c1124be167b734bbaf7f20e4ae229239fa306e8948a84726f1f28990c5df4725"
+        },
+        "security/public-projection.mjs": {
+          "gitPath": "functions-ranking-approvals/security/public-projection.mjs",
+          "blob": "148a5c2f3d87c9aa7a93ea9ebc9c5f83257c6a4c",
+          "sha256": "d3312dd09f5ba7b6b48423f51665eb521bd60fb02c0734f6a0d58763cd817c09"
+        },
+        "vendor/historical-count-publication-groups.mjs": {
+          "gitPath": "functions-ranking-approvals/vendor/historical-count-publication-groups.mjs",
+          "blob": "c77c3f1c61b8aa53c96e88813d106b1dd7295c1f",
+          "sha256": "76fa778be915c3c61ee7e6d4ed6ffafe7e3aa4ed58811a11f2689ec7ae977192"
+        },
+        "vendor/owner-product-visibility-firestore.mjs": {
+          "gitPath": "functions-ranking-approvals/vendor/owner-product-visibility-firestore.mjs",
+          "blob": "355bd7fe496d8badbe45ee039c2e9eec8bd047ed",
+          "sha256": "6fc71722f6a03dd7328f6fc01102659383dae3797810a3cfe03785c02f20b323"
+        },
+        "vendor/ranking-owner-consent-service.mjs": {
+          "gitPath": "functions-ranking-approvals/vendor/ranking-owner-consent-service.mjs",
+          "blob": "e4d03f68783ede3c6ac0584c7177a9d07da66f3e",
+          "sha256": "24342d4cf70356f1232d948e0543c6dad1e08271cff3dbf1c7e5e1d597a75d15"
+        },
+        "vendor/ranking-owner-consent-status.mjs": {
+          "gitPath": "functions-ranking-approvals/vendor/ranking-owner-consent-status.mjs",
+          "blob": "e8504d8cf83a12f0130f096eba729d65c78c07ab",
+          "sha256": "8953f363ecfd86ef803bf6c00e63e7ab848b32804bb52d9c1fd184db128e730d"
+        },
+        "vendor/trusted-combined-ranking-context.mjs": {
+          "gitPath": "functions-ranking-approvals/vendor/trusted-combined-ranking-context.mjs",
+          "blob": "bab3d4c45040e741523b649f9028eb6118897d85",
+          "sha256": "4b6fe0e857c78375612e9bd1ad96127262cf242fb5201e87a51f5070afc54b5b"
+        }
+      }
+    }
+  ],
+  "targets": [
+    {
+      "name": "getVerifiedJointCountRanking",
+      "archive": "functions-ranking-approvals",
+      "revision": "getverifiedjointcountranking-00001-xak",
+      "source": {
+        "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+        "generation": "1794194901121379",
+        "object": "getVerifiedJointCountRanking/function-source.zip"
+      },
+      "rollbackSha256": "0a78b546fdc03b38ed0b6efd2541b67d2d744646cd4f33521ec8934d66375507",
+      "flags": {
+        "NICO_JOINT_COUNT_RANKING_ENABLED": "disabled",
+        "NICO_OWNER_PRODUCT_VISIBILITY_ENABLED": "disabled",
+        "NICO_OWNER_SKU_MAPPING_ENABLED": "disabled",
+        "NICO_RANKING_OWNER_SETTINGS_ENABLED": "disabled"
+      }
+    },
+    {
+      "name": "getPartnerPublishedOptionalTab",
+      "archive": "functions-partner-tabs",
+      "revision": "getpartnerpublishedoptionaltab-00001-mid",
+      "source": {
+        "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+        "generation": "1795911418958330",
+        "object": "getPartnerPublishedOptionalTab/function-source.zip"
+      },
+      "rollbackSha256": "f5f9ef9d203d768fd3ec281d364a6632c6daf1479990dcbe5e51c8018e676a20",
+      "flags": {
+        "NICO_PARTNER_TAB_PUBLICATION_ENABLED": "disabled"
+      }
+    },
+    {
+      "name": "listHubPartnerCounts",
+      "archive": "functions-hub-owner-correction",
+      "revision": "listhubpartnercounts-00002-bes",
+      "source": {
+        "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+        "generation": "1794213955830494",
+        "object": "listHubPartnerCounts/function-source.zip"
+      },
+      "rollbackSha256": "0f6e777db820e1168cab1b83283046a745ede337a42fbde09ebe5f8f506b6adc",
+      "flags": {
+        "HUB_OWNER_COUNT_CORRECTION_V3_ENABLED": "enabled"
+      }
+    },
+    {
+      "name": "correctHubPartnerCounts",
+      "archive": "functions-hub-owner-correction",
+      "revision": "correcthubpartnercounts-00001-bef",
+      "source": {
+        "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+        "generation": "1794205026545303",
+        "object": "correctHubPartnerCounts/function-source.zip"
+      },
+      "rollbackSha256": "988fc7c937eab81dfe761c341426c0267d832fa35355405f111f474f47a4d0c5",
+      "flags": {
+        "HUB_OWNER_COUNT_CORRECTION_V3_ENABLED": "disabled"
+      }
+    },
+    {
+      "name": "getPartnerWorkspace",
+      "archive": "functions-partner-workspace",
+      "revision": "getpartnerworkspace-00011-wig",
+      "source": {
+        "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+        "generation": "1795538447803208",
+        "object": "getPartnerWorkspace/function-source.zip"
+      },
+      "rollbackSha256": "77c6c0e29afc36ef33622c308a71dd7947b6ae55f6d952b5aa88c1b3b6b13db6",
+      "flags": {
+        "PARTNER_COMPANY_CODE_AUTH_ENABLED": "enabled",
+        "PARTNER_WORKSPACE_ENABLED": "enabled"
+      }
+    },
+    {
+      "name": "submitPartnerWorkspaceCounts",
+      "archive": "functions-partner-workspace",
+      "revision": "submitpartnerworkspacecounts-00005-giv",
+      "source": {
+        "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+        "generation": "1795538506511086",
+        "object": "submitPartnerWorkspaceCounts/function-source.zip"
+      },
+      "rollbackSha256": "77c6c0e29afc36ef33622c308a71dd7947b6ae55f6d952b5aa88c1b3b6b13db6",
+      "flags": {
+        "PARTNER_COMPANY_CODE_AUTH_ENABLED": "enabled",
+        "PARTNER_WORKSPACE_ENABLED": "enabled"
+      }
+    }
+  ],
+  "hosting": {
+    "archive": "NICO-hosting-review-243bf9c.zip",
+    "sha256": "37d9724bde9715e1d9d9e8ae498073f614afe0deab8d818cf2e8724dff165170",
+    "priorVersion": "sites/nico-factory/versions/7638be9460860931",
+    "priorFiles": [
+      {
+        "path": "/__/firebase/init.js",
+        "hash": "f7801f0193074b012f03f3c54700fefae5ba438f2ec3f8772d920a70b626638f",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/__/firebase/init.json",
+        "hash": "18ab76912449adcddb99861bcd58acfef62030fcda8412acc1252d4e194c7e4a",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/finance-boundary-check.html",
+        "hash": "ac9ece081c1e2b4de3e98554113339c1804d74fd0e55468f9ffa2058aec8105c",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/finance-boundary-four.html",
+        "hash": "0e95701eae7088e5f8603d1701046c9dd3d9fc94c767456927fbfe2bdd5151a6",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/finance-partner-boundary-check.html",
+        "hash": "fb921abf33f0fa1c9b2162a7e6f19deb123621a1dfdc65e5be5afe5fa6305f8f",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/icon-180.png",
+        "hash": "afc3b42e12af22e26c245b75c14df3eac8113ce8023855afa394ab40edbe2c5e",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/icon-192.png",
+        "hash": "11c963f2116c367d9806bc15f64377bfd83543e730357a33c2053a3bfe388793",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/icon-512.png",
+        "hash": "d23aaf5ebb85070c2758ee249c52c38764d5bfb6a4c22a368f41322644ca9d4b",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/index.html",
+        "hash": "b9723ec98d4d8dbaf2d9c75af6a779df1e9095de246e5e0b32fc34f14df5d32e",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/login-self-check.html",
+        "hash": "943aafc476a26a867345beca65964a5318464baf173628aaeac83a2504804281",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/manifest.webmanifest",
+        "hash": "6b1fe3dd1ab073dd0bdf4527bf2c1ca11738da416a144bef9fe8d2a2f3e7071b",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-partner-admin-assets/mobile-bootstrap.mjs",
+        "hash": "58655aa4af8f1aa3f4363330c20c6fde9f386c4edb261341beb18e4d7268c230",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-partner-admin-assets/owner-client.mjs",
+        "hash": "9f783ed2b5ca11244c0dcd22357eef26e2eb62287eeed677a3a37519838a846d",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-partner-admin-assets/owner-ui.mjs",
+        "hash": "9780e00345ce96f17e5094771b24b63ee5e978b2939c4e7ac772cc503d71caab",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-partner-admin.html",
+        "hash": "0807ffe7340965dcf887c51f4e59f26dd02395869ddf51fe8464b4e4db607281",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-partner-counts-readonly.html",
+        "hash": "b7b0f491fe54bf11dd3ea1751173ad87e4a8ee5683467c8c03d72def0e6b2e4f",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-partner-setup.html",
+        "hash": "8872ba2497ca8f155b67a32fde3677db5e910f116a0d42e5f1830573ae2fbb88",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/owner-product-publication.html",
+        "hash": "e37a6dbe9cfd5750f4904da3b7ad4fcc659c7d66340cfc1feba5583169eb52af",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/partner-counts.html",
+        "hash": "5ebb6fb0c6c6bfed7aefa213de29ac573fcc5814caab37bf9f66d7faf5d8ef72",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/partner-invite.html",
+        "hash": "dd93e534b40a0a64e96ed7c28e7bc0679e764535188ca5f58f9f337c3bb50632",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/partner-workspace.html",
+        "hash": "06d66bad30b461070885ce3bec9ce378a82236b4a832c5b1c3a810408e9a4ef8",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-partner-setup-mount.mjs",
+        "hash": "5d1573658d779ac30bab40d97a9121c8895f98f6588679896028a584daa95d2c",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-product-visibility-dashboard-mount.mjs",
+        "hash": "38ecb43c299fd28efa814157dde4cef83b47310c94df1999ec1d75a259ab1802",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-product-visibility-firebase-bridge.mjs",
+        "hash": "a5ae9796c8dae8e14039531be27e6ada95f0061541d538d1a41fed243ad6fa0e",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-product-visibility-panel.css",
+        "hash": "625635d3e2f58fd3afb1f55a12d70fb6a7e54c841744713c0ce0ca277a171e94",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-product-visibility-panel.mjs",
+        "hash": "97fd914287a22d57688ccf00f6079ee02b3b0622ab734413cd1f16110c293d0b",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-ranking-consent-firebase-bridge.mjs",
+        "hash": "c885b1d7351c6230fae3fce2929006f28b6438d66a3f1aab2bface0721d57050",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-ranking-consent-panel.css",
+        "hash": "de6b286e3feece0c4a3b07b9306acc59b76cbb1ac683f0b6a71a2eaa5e5bb438",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-ranking-consent-panel.mjs",
+        "hash": "eb5d783ad99df5c358ebced899262f09eee0491088f4976bfd205ddbc7c09851",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-reviewed-sku-mapping-firebase-bridge.mjs",
+        "hash": "b05e217cb562bc2f9a137a43cc1be234fe186789288b193bdc5a23ed15cc4747",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-reviewed-sku-mapping-panel.css",
+        "hash": "6c6bd70539c788c7bd1849e380f542bc3c193cb0f91c8132814a119b8a6d75ad",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/ranking/owner-reviewed-sku-mapping-panel.mjs",
+        "hash": "bd3f4983a4f73afcc3b42225837829f6c421a8e653f07ed90503e09cf9a9b94e",
+        "status": "ACTIVE"
+      },
+      {
+        "path": "/service-worker.js",
+        "hash": "0fb9da85f2e940c79f014ca13e89f75cf379c20f99ccfdbdbafe625066e77d15",
+        "status": "ACTIVE"
+      }
+    ],
+    "diagnosisPath": "/finance-boundary-four.html",
+    "diagnosisOld": "5962674f3515f8e4cb8aebb0230439e3e051b1cb3bb98a79741527102516f5b0",
+    "diagnosisNew": "bebf426882ccedf2a5e17d410277466e050ac7bfbdcba357e1911facc4f76249",
+    "indexBlob": "e1da88b1159338830150d7d2c94331f6c660d5a9"
+  }
+}

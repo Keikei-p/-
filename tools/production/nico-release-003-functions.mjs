@@ -1,0 +1,331 @@
+import {execFileSync} from 'node:child_process';
+import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as wait} from 'node:timers/promises';
+import {fingerprint, requireCondition as check, sha256} from '../hosting/nico-release-003.mjs';
+
+export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-functions-lock.json', import.meta.url)));
+const {project, region, bucket, candidate} = lock;
+const prefix = `projects/${project}/locations/${region}`;
+const functionsApi = 'https://cloudfunctions.googleapis.com/v2/';
+const runApi = 'https://run.googleapis.com/v2/';
+const buildApi = 'https://cloudbuild.googleapis.com/v1/';
+const mask = {source:'buildConfig.source', flags:'serviceConfig.environmentVariables'};
+const publication = {NICO_PARTNER_TAB_PUBLICATION_ENABLED:'enabled'};
+const individual = {NICO_PARTNER_COUNT_PUBLICATION_WRITE_ENABLED:'enabled', NICO_PARTNER_INDIVIDUAL_COUNT_INPUT_ENABLED:'enabled'};
+const flagOnlyFunctions = {
+  getPartnerPublishedTabs:'getpartnerpublishedtabs-00001-yos',
+  getOwnerPartnerTabPublication:'getownerpartnertabpublication-00001-tap',
+  setOwnerPartnerTabPublication:'setownerpartnertabpublication-00001-zin',
+};
+const flagSteps = [
+  ['getPartnerPublishedTabs',publication],
+  ['getOwnerPartnerTabPublication',publication],
+  ['setOwnerPartnerTabPublication',publication],
+  ['getPartnerPublishedOptionalTab',{...publication,NICO_PARTNER_OPTIONAL_TAB_DATA_VERIFIED:'enabled'}],
+  ['getVerifiedJointCountRanking',{NICO_JOINT_COUNT_RANKING_ENABLED:'enabled',NICO_JOINT_ZERO_SETUP_COUNT_LINK_ENABLED:'enabled',NICO_PARTNER_TAB_SERVER_GUARD_VERIFIED:'enabled'}],
+  ['listHubPartnerCounts',individual],
+  ['getPartnerWorkspace',individual],
+  ['submitPartnerWorkspaceCounts',individual],
+  ['correctHubPartnerCounts',{...individual,HUB_OWNER_COUNT_CORRECTION_V3_ENABLED:'enabled'}],
+];
+const hashPattern = /^[a-f0-9]{64}$/;
+const validName = value => typeof value === 'string' && value.startsWith(`${prefix}/functions/`) && lock.functionNames.includes(value);
+const sourceOf = fn => fn.buildConfig?.sourceProvenance?.resolvedStorageSource;
+const same = (a,b) => fingerprint(a) === fingerprint(b);
+const normalizedSource = value => value && ({bucket:value.bucket,object:value.object,generation:String(value.generation)});
+const sameSource = (a,b) => !!a && !!b && same(normalizedSource(a), normalizedSource(b));
+const hashInventory = records => Object.fromEntries([...records].sort(([a],[b])=>a.localeCompare(b)).map(([name,record])=>[name,fingerprint(record)]));
+
+export function stagesFor(sourcePackages) {
+  check(Object.keys(sourcePackages ?? {}).length === 4, 'FIXED_SOURCE_MAP_REQUIRED');
+  for (const item of lock.packages) validateStorage(sourcePackages[item.name],item.generation);
+  return [
+    ...lock.targets.map(target => ({name:`${prefix}/functions/${target.name}`,kind:'source',
+      forward:{source:sourcePackages[target.archive],sha256:lock.packages.find(item=>item.name===target.archive).sha256},
+      reverse:{source:target.source,sha256:target.rollbackSha256}})),
+    ...flagSteps.map(([name,flags])=>({name:`${prefix}/functions/${name}`,kind:'flags',forward:{flags}})),
+  ];
+}
+
+function functionsApproval(approval, planHash, kind) {
+  const evidence = ['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview'];
+  const cost = approval?.costJpy;
+  check(approval?.candidate === candidate && approval.functionsPlanSha256 === planHash &&
+    approval.approvedForFunctionSources === true && (kind === 'source' || approval.approvedForFunctionFlags === true) &&
+    approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
+    [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
+    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling, 'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+}
+
+function validateStorage(source, generation) {
+  check(source?.bucket === bucket && source.generation === generation && typeof source.object === 'string' &&
+    source.object.length > 0 && !/[\x00-\x1f\x7f]/.test(source.object), 'INVALID_FIXED_STORAGE_SOURCE');
+}
+
+async function verifyArchive(request, artifact) {
+  validateStorage(artifact.source, artifact.source?.generation);
+  check(/^\d+$/.test(artifact.source.generation) && hashPattern.test(artifact.sha256), 'INVALID_ARCHIVE_PIN');
+  const {object,generation} = artifact.source;
+  const address = `https://storage.googleapis.com/storage/v1/b/${bucket}/o/${encodeURIComponent(object)}?generation=${generation}`;
+  const meta = await request('GET',address);
+  check(meta.bucket === bucket && meta.name === object && String(meta.generation) === generation &&
+    Number(meta.size) > 0 && Number(meta.size) < 20*1024*1024, 'FIXED_STORAGE_METADATA_MISMATCH');
+  const bytes = await request('GET',address+'&alt=media',undefined,true);
+  check(bytes.length === Number(meta.size) && sha256(bytes) === artifact.sha256, 'FIXED_STORAGE_ZIP_SHA256_MISMATCH');
+}
+
+async function inventory(request) {
+  const reply = await request('GET',`${functionsApi}projects/${project}/locations/-/functions?pageSize=100`);
+  check(Array.isArray(reply.functions) && !reply.nextPageToken && !reply.unreachable?.length, 'INCOMPLETE_FUNCTION_INVENTORY');
+  const records = new Map(reply.functions.map(fn=>[fn.name,fn]));
+  check(records.size === lock.functionNames.length && reply.functions.length === records.size &&
+    lock.functionNames.every(name=>records.has(name)), 'FUNCTION_INVENTORY_CHANGED');
+  return records;
+}
+
+async function bucketPrivacy(request) {
+  const response = await request('GET',`https://storage.googleapis.com/storage/v1/b/${bucket}`);
+  check(String(response.projectNumber) === lock.number && response.iamConfiguration?.publicAccessPrevention === 'enforced' &&
+    response.iamConfiguration?.uniformBucketLevelAccess?.enabled === true, 'PRIVATE_STORAGE_UNVERIFIED');
+}
+
+export async function createPlan(request, preflight) {
+  check(['nico-release-ready-002-preflight-v1','nico-release-ready-003-fixed-archive-v1'].includes(preflight?.format) && preflight.project === project &&
+    preflight.candidate === candidate && preflight.lockSha256 === 'd5aac49f35f465be5ac6770368faa9bc6ea8aac239b23ebc6fb1668cb20fce50' &&
+    Object.keys(preflight.sourcePackages ?? {}).length === 4, 'EXACT_ARCHIVE_ENTRY_PREFLIGHT_REQUIRED');
+  const details = await request('GET',`https://cloudresourcemanager.googleapis.com/v3/projects/${lock.number}`);
+  check(details.projectId === project && details.state === 'ACTIVE', 'PRODUCTION_PROJECT_UNVERIFIED');
+  await bucketPrivacy(request);
+  const start = await inventory(request);
+  for (const target of lock.targets) {
+    const fn = start.get(`${prefix}/functions/${target.name}`);
+    const flags = Object.fromEntries(Object.entries(fn.serviceConfig?.environmentVariables ?? {}).filter(([key])=>key.endsWith('_ENABLED')));
+    check(fn.state === 'ACTIVE' && fn.serviceConfig?.revision === target.revision && sameSource(sourceOf(fn),target.source) &&
+      same(flags,target.flags), `TARGET_BASELINE_CHANGED ${target.name}`);
+  }
+  for (const [name,revision] of Object.entries(flagOnlyFunctions)) {
+    const fn = start.get(`${prefix}/functions/${name}`);
+    check(fn.state === 'ACTIVE' && fn.serviceConfig?.revision === revision &&
+      fn.serviceConfig.environmentVariables?.NICO_PARTNER_TAB_PUBLICATION_ENABLED === 'disabled' &&
+      fn.serviceConfig.environmentVariables?.NICO_PARTNER_OPTIONAL_TAB_DATA_VERIFIED === 'disabled', 'FLAG_ONLY_FUNCTION_BASELINE_CHANGED');
+  }
+  for (const spec of lock.packages) {
+    const source = preflight.sourcePackages[spec.name];
+    validateStorage(source,spec.generation);
+    await verifyArchive(request,{source,sha256:spec.sha256});
+  }
+  const hashes = hashInventory(start);
+  check(same(hashInventory(await inventory(request)),hashes), 'FUNCTIONS_CHANGED_DURING_PLAN');
+  const stages = stagesFor(preflight.sourcePackages);
+  const legacyFlags = Object.fromEntries(stages.filter(step=>step.kind==='flags').map(step=>[step.name,
+    Object.fromEntries(Object.keys(step.forward.flags).map(key=>[key,start.get(step.name).serviceConfig.environmentVariables?.[key] ?? null])),
+  ]));
+  const plan = {project,candidate,before:hashes,sourcePackages:preflight.sourcePackages,legacyFlags,stages};
+  return {plan,planHash:fingerprint(plan)};
+}
+
+export function patchFor(step, fn, change) {
+  check(validName(step.name) && fn.name === step.name && fn.state === 'ACTIVE' && fn.environment === 'GEN_2', 'INVALID_FUNCTION_TARGET');
+  if (step.kind === 'source') {
+    return {updateMask:mask.source,body:{name:step.name,buildConfig:{source:{storageSource:change.source}}}};
+  }
+  const allowed = new Set(Object.keys(step.forward.flags));
+  check(step.kind === 'flags' && Object.keys(change.flags).length === allowed.size &&
+    Object.keys(change.flags).every(key=>allowed.has(key)), 'FLAG_SCOPE_CHANGED');
+  const flags = {...fn.serviceConfig.environmentVariables};
+  for (const [key,value] of Object.entries(change.flags)) {
+    if (value === null) delete flags[key];
+    else flags[key] = value;
+  }
+  return {updateMask:mask.flags,body:{name:step.name,serviceConfig:{environmentVariables:flags}}};
+}
+
+function preservedConfig(fn, step) {
+  const data = structuredClone(fn);
+  delete data.updateTime;
+  delete data.serviceConfig.revision;
+  delete data.buildConfig.build;
+  if (step.kind === 'source') {
+    delete data.buildConfig.source;
+    delete data.buildConfig.sourceProvenance;
+  } else {
+    for (const key of Object.keys(step.forward.flags)) delete data.serviceConfig.environmentVariables[key];
+  }
+  return data;
+}
+
+async function operationDone(request, name) {
+  check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/operations/[A-Za-z0-9_-]+$`).test(name), 'INVALID_FUNCTION_OPERATION');
+  const deadline = Date.now()+15*60*1000;
+  do {
+    const response = await request('GET',functionsApi+name);
+    if (response.done) {
+      check(!response.error, 'FUNCTION_OPERATION_FAILED');
+      return;
+    }
+    await wait(5000);
+  } while (Date.now()<deadline);
+  throw Error('FUNCTION_OPERATION_PENDING');
+}
+
+async function runtimeProof(request, record, prior, step, change) {
+  const serviceName = record.serviceConfig.service;
+  check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/services/[a-z0-9-]+$`).test(serviceName), 'INVALID_RUN_SERVICE');
+  const revision = record.serviceConfig.revision;
+  check(/^[a-z0-9-]+$/.test(revision) && revision !== prior.serviceConfig.revision && record.state === 'ACTIVE', 'NEW_FUNCTION_REVISION_UNVERIFIED');
+  const service = await request('GET',runApi+serviceName);
+  const traffic = (service.trafficStatuses ?? []).filter(row=>Number(row.percent)>0);
+  check(!service.reconciling && service.latestReadyRevision?.endsWith(`/revisions/${revision}`) &&
+    traffic.length === 1 && Number(traffic[0].percent) === 100 &&
+    (traffic[0].revision === revision || traffic[0].revision?.endsWith(`/revisions/${revision}`) ||
+      (!traffic[0].revision && traffic[0].type === 'TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST')), 'FUNCTION_TRAFFIC_UNVERIFIED');
+  const running = await request('GET',`${runApi}${serviceName}/revisions/${revision}`);
+  const image = running.containers?.[0]?.image;
+  check(typeof image === 'string' && /@sha256:[a-f0-9]{64}$/.test(image), 'RUN_IMAGE_DIGEST_UNVERIFIED');
+  const buildName = record.buildConfig.build;
+  if (step.kind === 'source' || buildName !== prior.buildConfig.build) {
+    check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/builds/[A-Fa-f0-9-]+$`).test(buildName), 'INVALID_FUNCTION_BUILD');
+    const build = await request('GET',buildApi+buildName);
+    check(build.status === 'SUCCESS' && sameSource(build.sourceProvenance?.resolvedStorageSource,sourceOf(record)) &&
+      (build.results?.images ?? []).some(item=>typeof item.digest === 'string' && image.endsWith(`@${item.digest}`)), 'BUILD_SOURCE_OR_IMAGE_UNVERIFIED');
+    if (step.kind === 'source') check(sameSource(sourceOf(record),change.source), 'BUILD_NOT_FROM_APPROVED_FIXED_GENERATION');
+  }
+  return {revision,image,build:buildName,trafficPercent:100};
+}
+
+export async function executeStep({request, bundle, journal, direction, manual, approval, save, log = () => {}}) {
+  const {plan,planHash} = bundle;
+  check(planHash === fingerprint(plan) && plan.project === project && plan.candidate === candidate &&
+    same(plan.stages,stagesFor(plan.sourcePackages)) && journal.planHash === planHash && !journal.pending &&
+    Array.isArray(journal.done) && journal.done.every((record,index)=>record.name===plan.stages[index]?.name.split('/').at(-1)),
+  'INVALID_OR_PENDING_FUNCTION_PLAN');
+  const forward = direction === 'apply';
+  check(forward || direction === 'rollback', 'UNKNOWN_FUNCTION_DIRECTION');
+  const next = forward ? journal.done.length : journal.done.length-1;
+  const step = plan.stages[next];
+  check(step && validName(step.name), 'NO_FUNCTION_STAGE_AVAILABLE');
+  const name = step.name.split('/').at(-1);
+  check(manual === `CONFIRM_NICO_${forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} ${next+1} ${name} ${planHash}`,
+    'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
+  if (forward) functionsApproval(approval,planHash,step.kind);
+  const expected = journal.inventory;
+  const current = await inventory(request);
+  check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
+  const prior = current.get(step.name);
+  const reverse = step.kind === 'source' ? step.reverse : {flags:plan.legacyFlags[step.name]};
+  if (step.kind === 'flags') {
+    const expectedFlags = forward ? reverse.flags : step.forward.flags;
+    check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
+      (prior.serviceConfig.environmentVariables?.[key] ?? null) === value), 'FLAG_STAGE_BASELINE_CHANGED');
+  }
+  const change = forward ? step.forward : reverse;
+  if (step.kind === 'source') {
+    await bucketPrivacy(request);
+    await verifyArchive(request,change);
+    if (forward) await verifyArchive(request,reverse);
+  }
+  const {updateMask,body} = patchFor(step,prior,change);
+  check(same(hashInventory(await inventory(request)),expected), 'FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH');
+  journal.pending = {direction,index:next,name,revision:prior.serviceConfig.revision};
+  save(journal);
+  log(`PATCH_ATTEMPT ${direction} ${next+1} ${name}`);
+  const operation = await request('PATCH',`${functionsApi}${step.name}?updateMask=${updateMask}`,body);
+  journal.pending.operation = operation.name;
+  save(journal);
+  await operationDone(request,operation.name);
+  const after = await inventory(request);
+  const released = after.get(step.name);
+  const actualHashes = hashInventory(after);
+  check(Object.keys(expected).filter(other=>other!==step.name).every(other=>expected[other]===actualHashes[other]) &&
+    same(preservedConfig(prior,step),preservedConfig(released,step)), 'NON_TARGET_FUNCTION_OR_SETTINGS_CHANGED');
+  if (step.kind === 'flags') {
+    check(sameSource(sourceOf(prior),sourceOf(released)) && Object.entries(change.flags).every(([key,value])=>
+      (released.serviceConfig.environmentVariables?.[key] ?? null) === value), 'EXPECTED_ENV_ONLY_CHANGE_UNVERIFIED');
+  }
+  const proof = await runtimeProof(request,released,prior,step,change);
+  check(same(hashInventory(await inventory(request)),actualHashes), 'FUNCTIONS_CHANGED_DURING_RUNTIME_PROOF');
+  if (forward) journal.done.push({name,proof});
+  else journal.done.pop();
+  journal.inventory = actualHashes;
+  delete journal.pending;
+  save(journal);
+  return {direction,name,stage:next+1,remaining:plan.stages.length-journal.done.length,inventorySha256:fingerprint(actualHashes),...proof};
+}
+
+function transport(token, writable) {
+  const origins = new Set([new URL(functionsApi).origin,new URL(runApi).origin,new URL(buildApi).origin,
+    'https://storage.googleapis.com','https://cloudresourcemanager.googleapis.com']);
+  return async (method,address,body,bytes) => {
+    const url = new URL(address);
+    check(origins.has(url.origin) && (method === 'GET' || (writable && method === 'PATCH' && url.origin === new URL(functionsApi).origin &&
+      validName(url.pathname.slice(4)) && Object.values(mask).includes(url.searchParams.get('updateMask')))), 'UNAPPROVED_FUNCTION_REQUEST');
+    const headers = {Authorization:`Bearer ${token}`,'x-goog-user-project':project};
+    if (body !== undefined) headers['Content-Type']='application/json';
+    const response = await fetch(url,{method,headers,redirect:'error',signal:AbortSignal.timeout(60000),
+      body:body === undefined ? undefined : JSON.stringify(body)});
+    check(response.ok,`FUNCTION_API_${method}_${response.status}`);
+    return bytes ? Buffer.from(await response.arrayBuffer()) : response.json();
+  };
+}
+
+export async function verifyFinalInventory(token, expected) {
+  check(hashPattern.test(expected), 'FINAL_FUNCTION_CHECKPOINT_REQUIRED');
+  const records = await inventory(transport(token,false));
+  check(fingerprint(hashInventory(records)) === expected, 'FINAL_FUNCTION_CHECKPOINT_CHANGED');
+  for (const [target,flags] of flagSteps) {
+    const fn = records.get(`${prefix}/functions/${target}`);
+    check(fn.state === 'ACTIVE' && Object.entries(flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
+      'REQUIRED_LIVE_FUNCTION_FLAGS_UNVERIFIED');
+  }
+}
+
+function json(path) { return JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,'')); }
+function writeJson(path, value) { writeFileSync(path,JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'}); }
+function getApproval(id) {
+  check(/^\d+$/.test(id),'OWNER_ISSUE_APPROVAL_REQUIRED');
+  const data = execFileSync('gh',['api',`repos/Keikei-p/-/issues/comments/${id}`],{encoding:'utf8',stdio:['ignore','pipe','ignore']});
+  const comment = JSON.parse(data);
+  check(comment.user?.login === 'Keikei-p' && /^https:\/\/api\.github\.com\/repos\/Keikei-p\/-\/issues\/832$/i.test(comment.issue_url ?? ''),
+    'OWNER_ISSUE_APPROVAL_REQUIRED');
+  return JSON.parse(comment.body.trim());
+}
+
+async function main() {
+  const [mode,arg,planFile,journalFile] = process.argv.slice(2);
+  check(['plan','apply','rollback'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
+  const command = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
+  const token = execFileSync(command,['auth','application-default','print-access-token','--quiet'],
+    {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
+  check(token.length>30 && !/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+  const request = transport(token,mode!=='plan');
+  if (mode === 'plan') {
+    check(planFile && journalFile && !existsSync(planFile) && !existsSync(journalFile),'PLAN_OR_JOURNAL_ALREADY_EXISTS');
+    const result = await createPlan(request,json(arg));
+    writeJson(planFile,result);
+    writeJson(journalFile,{planHash:result.planHash,done:[],inventory:result.plan.before});
+    console.log(`FUNCTION_PLAN_SHA256=${result.planHash} WRITES=0`);
+    return;
+  }
+  check(planFile && journalFile,'PLAN_AND_JOURNAL_REQUIRED');
+  const file = `${journalFile}.lock`;
+  const fd = openSync(file,'wx',0o600);
+  try {
+    const save = value => {
+      const tmp = `${journalFile}.${process.pid}.tmp`;
+      writeJson(tmp,value);
+      renameSync(tmp,journalFile);
+    };
+    const result = await executeStep({request, bundle:json(planFile), journal:json(journalFile), direction:mode,
+      manual:process.env.NICO_FUNCTION_CONFIRMATION, approval:mode==='apply'?getApproval(arg):undefined,save,log:console.log});
+    console.log(JSON.stringify(result));
+  } finally {closeSync(fd);unlinkSync(file);}
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(error=>{
+    console.error(`STOP ${/^[A-Z0-9_ /.-]+$/.test(error.message)?error.message:'FUNCTION_OPERATION_UNVERIFIED'}; inspect journal and cloud state before retry`);
+    process.exitCode=1;
+  });
+}
