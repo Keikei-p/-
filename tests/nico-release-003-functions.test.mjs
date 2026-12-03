@@ -35,7 +35,7 @@ function fixture(fault) {
   ]));
   const plan = {schema:'rules-first-combined-v1',project:lock.project,candidate:lock.candidate,before,sourcePackages,legacyFlags,stages};
   const planHash = fingerprint(plan);
-  const journal = {planHash,inventory:before,checkpointAt:new Date(Date.now()-1000).toISOString(),
+  const journal = {planHash,inventory:before,rules:{state:'RULES_VERIFIED',rulesPlanHash,functionsPlanSha256:planHash,appliedRuleset,proofSha256:'b'.repeat(64)},checkpointAt:new Date(Date.now()-1000).toISOString(),
     done:stages.slice(0,firstIndex).map(step=>({name:step.name.split('/').at(-1),proof:{revision:'existing-00001'}}))};
   const business = (stage,revision,inventory)=>({candidate:lock.candidate,planHash,stage,revision,
     inventorySha256:fingerprint(inventory),mode:'authenticated-production',observedAt:new Date().toISOString(),
