@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Plan','RulesWindow','FunctionStage','FunctionRollback','FunctionReconcile','Hosting','HostingRollback')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Plan','RulesWindow','RulesApply','RulesVerify','RulesReconcile','RulesRollback','FunctionStage','FunctionRollback','FunctionReconcile','Hosting','HostingRollback')][string]$Mode,
     [string]$WorkDirectory = (Join-Path $PWD 'nico-release-003-plan'),
     [string]$StagingObjects,
     [string]$StagingPrefix,
@@ -15,6 +15,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $hostingScript = Join-Path $PSScriptRoot '../hosting/nico-release-003.mjs'
 $functionsScript = Join-Path $PSScriptRoot 'nico-release-003-functions.mjs'
+$rulesScript = Join-Path $PSScriptRoot 'nico-release-003-rules.mjs'
 $workflow = 'nico-shared-hosting-release-003.yml'
 $repository = 'Keikei-p/-'
 $archive = Join-Path $WorkDirectory 'archive-evidence.json'
@@ -54,6 +55,22 @@ if ($Mode -eq 'Plan') {
 if ($Mode -eq 'RulesWindow') {
     if ($ApprovalCommentId -cnotmatch '^\d+$') { throw 'STOP: Owner approval comment ID required' }
     Invoke-Checked 'node' @($functionsScript,'rules-window',$ApprovalCommentId,$plan,$journal)
+    return
+}
+
+if ($Mode -in @('RulesApply','RulesVerify','RulesReconcile','RulesRollback')) {
+    $operation = $Mode.Substring(5).ToLowerInvariant()
+    if ($operation -ne 'reconcile' -and $ApprovalCommentId -cnotmatch '^\d+$') { throw 'STOP: Owner approval comment ID required' }
+    $id = if ($operation -eq 'reconcile') { '-' } else { $ApprovalCommentId }
+    if ($operation -in @('apply','rollback')) {
+        $confirmation = "CONFIRM_NICO_RULES_$($operation.ToUpperInvariant()) 78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee"
+        Confirm-Exact $confirmation
+        $env:NICO_RULES_CONFIRMATION = $confirmation
+        try { Invoke-Checked 'node' @($rulesScript,$operation,$id,$plan,$journal) }
+        finally { Remove-Item Env:NICO_RULES_CONFIRMATION -ErrorAction SilentlyContinue }
+    } else {
+        Invoke-Checked 'node' @($rulesScript,$operation,$id,$plan,$journal)
+    }
     return
 }
 
