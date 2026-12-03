@@ -6,6 +6,8 @@ on:
       - 'staging/finance-diagnostic-v6/**'
       - 'tests/finance-four-membership-handoff-v6.test.mjs'
       - 'tests/revenue-goal-unset-boundary.test.mjs'
+      - 'tests/finance-rules-cutover-plan-20261203.test.mjs'
+      - 'tools/production/finance-rules-cutover-plan-20261203.mjs'
       - 'tests/surgical-finance-four-v6-20261203.test.mjs'
       - 'tools/hosting/surgical-finance-four-v6-20261203.mjs'
       - '.github/workflows/nico-finance-four-handoff-v6-readonly.yml'
@@ -30,6 +32,8 @@ jobs:
         run: node --test tests/finance-four-membership-handoff-v6.test.mjs
       - name: Test exact single-asset release plan in mock API only
         run: node --test tests/surgical-finance-four-v6-20261203.test.mjs
+      - name: Verify exact Rules cutover and rollback inspection without credentials
+        run: node --test tests/finance-rules-cutover-plan-20261203.test.mjs
   public-baseline:
     runs-on: ubuntu-latest
     timeout-minutes: 7
