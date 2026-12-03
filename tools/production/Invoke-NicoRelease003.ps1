@@ -1,10 +1,11 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Plan','FunctionStage','FunctionRollback','FunctionReconcile','Hosting','HostingRollback')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('Plan','RulesWindow','FunctionStage','FunctionRollback','FunctionReconcile','Hosting','HostingRollback')][string]$Mode,
     [string]$WorkDirectory = (Join-Path $PWD 'nico-release-003-plan'),
     [string]$StagingObjects,
     [string]$StagingPrefix,
+    [string]$ArchiveEvidence,
     [string]$ApprovalCommentId,
     [string]$BusinessCommentId,
     [string]$ExpectedCurrentVersion
@@ -33,18 +34,26 @@ function Confirm-Exact([string]$Expected) {
 
 if ($Mode -eq 'Plan') {
     if ($StagingObjects -and $StagingPrefix) { throw 'STOP: pass one staging locator' }
+    if ($ArchiveEvidence -and ($StagingObjects -or $StagingPrefix)) { throw 'STOP: use existing archive evidence or a staging locator' }
     if (Test-Path -LiteralPath $WorkDirectory) { throw 'STOP: choose a new plan directory' }
     New-Item -ItemType Directory -Path $WorkDirectory | Out-Null
     $parameters = @{OutputPlan=$archive}
     if ($StagingObjects) { $parameters.StagingObjects=$StagingObjects }
     elseif ($StagingPrefix) { $parameters.StagingPrefix=$StagingPrefix }
     else { $parameters.LocateByGeneration=$true }
-    & (Join-Path $PSScriptRoot 'Verify-NicoFixedArchives003.ps1') @parameters
+    if ($ArchiveEvidence) { Copy-Item -LiteralPath $ArchiveEvidence -Destination $archive }
+    else { & (Join-Path $PSScriptRoot 'Verify-NicoFixedArchives003.ps1') @parameters }
     Invoke-Checked 'node' @($functionsScript,'plan',$archive,$plan,$journal)
     $result = Invoke-Checked 'node' @($hostingScript,'plan')
     $result | Set-Content -LiteralPath $hosting -Encoding utf8NoBOM
     $entry = Get-Content -LiteralPath $hosting -Raw | ConvertFrom-Json -AsHashtable
     Write-Host "HOSTING_PLAN_SHA256=$($entry.planHash) WRITES=0"
+    return
+}
+
+if ($Mode -eq 'RulesWindow') {
+    if ($ApprovalCommentId -cnotmatch '^\d+$') { throw 'STOP: Owner approval comment ID required' }
+    Invoke-Checked 'node' @($functionsScript,'rules-window',$ApprovalCommentId,$plan,$journal)
     return
 }
 

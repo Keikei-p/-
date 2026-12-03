@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: '22'
       - name: Read the frozen candidate from GitHub
-        run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72
+        run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 23f0f2d52be3590afe3dc0433fa037a51501be99
       - name: Verify exact production overlay and mocked release failure paths
         run: node --test tests/nico-release-003*.test.mjs
 

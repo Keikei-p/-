@@ -1,9 +1,10 @@
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
-import {fingerprint, requireCondition as check, sha256} from '../hosting/nico-release-003.mjs';
+import {fingerprint, origin, requireCondition as check, sha256} from '../hosting/nico-release-003.mjs';
 
 export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-functions-lock.json', import.meta.url)));
 const {project, region, bucket, candidate} = lock;
@@ -13,7 +14,11 @@ const runApi = 'https://run.googleapis.com/v2/';
 const buildApi = 'https://cloudbuild.googleapis.com/v1/';
 const rulesApi = 'https://firebaserules.googleapis.com/v1/';
 export const liveRuleset = `projects/${project}/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e`;
-const mask = {source:'buildConfig.source', flags:'serviceConfig.environmentVariables'};
+export const legacyRulesBlob = '6d3f165791188394d473417414e34208cd56bae6';
+export const candidateRulesBlob = '9eca5c49957d370bbf092b9783dfa0e97f1a735a';
+export const rulesPlanHash = '78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee';
+const mask = {flags:'serviceConfig.environmentVariables',
+  combined:'buildConfig.source,serviceConfig.environmentVariables'};
 const publication = {NICO_PARTNER_TAB_PUBLICATION_ENABLED:'enabled'};
 const individual = {NICO_PARTNER_COUNT_PUBLICATION_WRITE_ENABLED:'enabled', NICO_PARTNER_INDIVIDUAL_COUNT_INPUT_ENABLED:'enabled'};
 const flagOnlyFunctions = {
@@ -43,39 +48,44 @@ const hashInventory = records => Object.fromEntries([...records].sort(([a],[b])=
 export function stagesFor(sourcePackages) {
   check(Object.keys(sourcePackages ?? {}).length === 4, 'FIXED_SOURCE_MAP_REQUIRED');
   for (const item of lock.packages) validateStorage(sourcePackages[item.name],item.generation);
-  return [
-    ...lock.targets.map(target => ({name:`${prefix}/functions/${target.name}`,kind:'source',
-      forward:{source:sourcePackages[target.archive],sha256:lock.packages.find(item=>item.name===target.archive).sha256},
-      reverse:{source:target.source,sha256:target.rollbackSha256}})),
-    ...flagSteps.map(([name,flags])=>({name:`${prefix}/functions/${name}`,kind:'flags',forward:{flags}})),
-  ];
+  return flagSteps.map(([name,flags])=>{
+    const target = lock.targets.find(item=>item.name===name);
+    const resource = `${prefix}/functions/${name}`;
+    if (!target) return {name:resource,kind:'flags',forward:{flags}};
+    return {name:resource,kind:'combined',
+      forward:{source:sourcePackages[target.archive],sha256:lock.packages.find(item=>item.name===target.archive).sha256,flags},
+      reverse:{source:target.source,sha256:target.rollbackSha256}};
+  });
 }
 
-function functionsApproval(approval, planHash, kind) {
+function functionsApproval(approval, planHash, count) {
   const evidence = ['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview'];
   const cost = approval?.costJpy;
   check(approval?.candidate === candidate && approval.functionsPlanSha256 === planHash &&
-    approval.approvedForFunctionSources === true && (kind === 'source' || approval.approvedForFunctionFlags === true) &&
+    approval.approvedForFunctionSources === true && approval.approvedForFunctionFlags === true && approval.approvedForCombinedUpdates === true &&
     approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
     [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
-    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling, 'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
-  // No free-credit assumption; reserve one 60-minute Tokyo default-pool build in each direction.
-  const floor = Math.ceil(60 * 0.006 * cost.usdJpy);
+    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling && cost.approvedCeiling <= 500, 'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+  // Use zero complimentary minutes unless a fresh account-level allocation covers the plan.
+  const floor = minutes => Math.ceil((60-minutes) * 0.006 * cost.usdJpy * (1+cost.taxRate));
+  const free = item=>[item.forwardFreeMinutes ?? 0,item.rollbackFreeMinutes ?? 0];
   check(Number.isFinite(cost.usdJpy) && cost.usdJpy > 0 && hashPattern.test(cost.fxEvidenceSha256) &&
-    Array.isArray(cost.stages) && cost.stages.length === 15 && cost.stages.every((item,index)=>item?.stage === index+1 &&
-    [item.forward,item.rollback].every(value=>Number.isFinite(value)&&value>=floor)) &&
+    Number.isFinite(cost.taxRate) && cost.taxRate >= 0 && hashPattern.test(cost.taxEvidenceSha256) &&
+    Array.isArray(cost.stages) && cost.stages.length === count && cost.stages.every((item,index)=>item?.stage === index+1 &&
+    free(item).every(value=>Number.isInteger(value)&&value>=0&&value<=60) &&
+    [item.forward,item.rollback].every((value,direction)=>Number.isFinite(value)&&value>=floor(free(item)[direction]))) &&
     [cost.otherForward,cost.otherRollback].every(value=>Number.isFinite(value)&&value>=0) &&
     cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback) <= cost.remainingWithRollback &&
     hashPattern.test(cost.billingEvidenceSha256) && Date.now()-Date.parse(cost.asOf) >= 0 &&
-    Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_15_STAGE_COST_REVIEW_REQUIRED');
-  check(approval.liveRuleset === liveRuleset && approval.preRulesFinance?.reviewed === true &&
-    ['noNewPartnerMoneyPath','existingRevenueGoalGetDenied','independentUidDenied','activeSecondaryDenied']
-      .every(key=>approval.preRulesFinance?.[key] === true) && hashPattern.test(approval.preRulesFinance.evidenceSha256),
-  'CURRENT_RULES_FINANCE_EVIDENCE_REQUIRED');
+    Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
+  const usedFree = cost.stages.flatMap(free).reduce((total,value)=>total+value,0);
+  check(usedFree === 0 || cost.freeTier?.pool === 'e2-standard-2-default' &&
+    Number.isInteger(cost.freeTier.confirmedAvailable) && cost.freeTier.confirmedAvailable >= usedFree &&
+    cost.freeTier.confirmedAvailable <= 2500 && cost.freeTier.exclusiveBudgetWindow === true &&
+    hashPattern.test(cost.freeTier.evidenceSha256), 'ACCOUNT_FREE_MINUTES_NOT_VERIFIED');
 }
 
-const stageCheck = ['rankingDeniedWhileDisabled','optionalTabDeniedWhileDisabled','ownerList','ownerCorrectionDeniedWhileDisabled',
-  'sharedCountReadParity','regularSaveReadback','tabPolicyRead','ownerTabRead','ownerTabAuthorization',
+const stageCheck = ['tabPolicyRead','ownerTabRead','ownerTabAuthorization',
   'optionalReportsDailyHistoryGoals','jointRankingProductPersonTeam','ownerCountListParity','sharedCountReadParity',
   'regularSaveReadback','correctionReaggregation'];
 
@@ -89,9 +99,59 @@ export function checkBusiness(receipt, expected) {
     required.every(key=>key && receipt.checks?.[key] === 'PASS'), 'PREVIOUS_STAGE_AUTHENTICATED_BUSINESS_EVIDENCE_REQUIRED');
 }
 
-async function verifyCurrentRules(request) {
-  const release = await request('GET',`${rulesApi}projects/${project}/releases/cloud.firestore`);
-  check(release.rulesetName === liveRuleset,'LIVE_RULES_CHANGED_REVIEW_REQUIRED');
+function compatibilityVerified(proof) {
+  const value = proof?.compatibility;
+  return proof?.rulesPlanHash === rulesPlanHash && proof.baselineRuleset === liveRuleset &&
+    proof.candidateRulesBlob === candidateRulesBlob && value?.officialOrigin === origin &&
+    value.mode === 'authenticated-production' && value.noNewPublicAccess === true &&
+    ['officialRegularSave','officialRegularCorrection','officialPartnerCountRoute','existingLogin','oldPwa','physicalDevices','backupRestore','independentReview']
+      .every(key=>value[key] === 'PASS') && hashPattern.test(value.evidenceSha256);
+}
+
+const rulesRelease = `${rulesApi}projects/${project}/releases/cloud.firestore`;
+
+async function activeRules(request,name,expectedBlob) {
+  const before = await request('GET',rulesRelease);
+  check(before.rulesetName === name && Number.isFinite(Date.parse(before.updateTime)), 'LIVE_EXPECTED_RULES_NOT_VERIFIED');
+  const ruleset = await request('GET',rulesApi+name);
+  const file = ruleset.source?.files?.[0];
+  check(ruleset.name === name && ruleset.source?.files?.length === 1 && file?.name === 'firestore.rules' &&
+    typeof file.content === 'string','LIVE_RULES_SOURCE_UNVERIFIED');
+  const blob = createHash('sha1').update(`blob ${Buffer.byteLength(file.content)}\0`).update(file.content).digest('hex');
+  check(blob === expectedBlob,'LIVE_RULES_BLOB_MISMATCH');
+  const after = await request('GET',rulesRelease);
+  check(after.rulesetName === name && after.updateTime === before.updateTime,'RULES_CHANGED_DURING_CHECK');
+  return before;
+}
+
+export async function checkRulesWindow({request,bundle,journal,approval}) {
+  validateJournal(bundle,journal);
+  functionsApproval(approval,bundle.planHash,bundle.plan.stages.length);
+  const proof = approval.rulesCutover;
+  check(!journal.pending && journal.done.length === 0 && proof?.phase === 'compatibility-verified' &&
+    proof.approvedForRules === true && proof.exclusiveWindow === true && compatibilityVerified(proof),
+  'RULES_WINDOW_INDEPENDENT_COMPATIBILITY_EVIDENCE_REQUIRED');
+  check(same(hashInventory(await inventory(request)),bundle.plan.before), 'FUNCTION_BASELINE_CHANGED_BEFORE_RULES');
+  await activeRules(request,liveRuleset,legacyRulesBlob);
+  check(same(hashInventory(await inventory(request)),bundle.plan.before), 'FUNCTION_BASELINE_CHANGED_DURING_CHECK');
+  return {state:'READY_FOR_REVIEWED_MANUAL_RULES_SWITCH',rulesPlanHash,functionsPlanSha256:bundle.planHash,writes:0};
+}
+
+export async function verifyActivationRules(request, proof) {
+  const applied = proof?.appliedRuleset;
+  const scope = proof?.authenticatedPostCutover;
+  const resolved = (key,unavailable)=>scope?.[key] === 'PASS' ||
+    scope?.[key] === unavailable && proof?.independentAbsenceDecision?.[key]?.accepted === true &&
+    hashPattern.test(proof.independentAbsenceDecision[key].evidenceSha256);
+  check(proof?.phase === 'rules-verified' && proof.approvedForRules === true && proof.exclusiveWindow === true && compatibilityVerified(proof) && applied !== liveRuleset &&
+    /^projects\/sales-management-cc116\/rulesets\/[a-f0-9-]{36}$/.test(applied) &&
+    scope?.mode === 'authenticated-production' &&
+    ['ownerAccess','partnerDenial','independentUid','originalsPreserved'].every(key=>scope?.[key] === 'PASS') &&
+    resolved('existingRevenueGoalGet','NO_EXISTING_DOCUMENT') && resolved('activeSecondary','NO_ELIGIBLE_ACCOUNT') &&
+    hashPattern.test(scope.evidenceSha256) && Number.isFinite(Date.parse(scope.observedAt)) && Date.parse(scope.observedAt) <= Date.now(),
+  'VERIFIED_RULES_CUTOVER_AND_AUTHENTICATED_EVIDENCE_REQUIRED');
+  const before = await activeRules(request,applied,candidateRulesBlob);
+  check(Date.parse(scope.observedAt) >= Date.parse(before.updateTime),'RULES_ACCOUNT_EVIDENCE_PREDATES_CUTOVER');
 }
 
 function validateStorage(source, generation) {
@@ -146,35 +206,34 @@ export async function createPlan(request, preflight) {
       fn.serviceConfig.environmentVariables?.NICO_PARTNER_TAB_PUBLICATION_ENABLED === 'disabled' &&
       fn.serviceConfig.environmentVariables?.NICO_PARTNER_OPTIONAL_TAB_DATA_VERIFIED === 'disabled', 'FLAG_ONLY_FUNCTION_BASELINE_CHANGED');
   }
-  for (const spec of lock.packages) {
-    const source = preflight.sourcePackages[spec.name];
-    validateStorage(source,spec.generation);
-    await verifyArchive(request,{source,sha256:spec.sha256});
-  }
   const hashes = hashInventory(start);
   check(same(hashInventory(await inventory(request)),hashes), 'FUNCTIONS_CHANGED_DURING_PLAN');
   const stages = stagesFor(preflight.sourcePackages);
-  const legacyFlags = Object.fromEntries(stages.filter(step=>step.kind==='flags').map(step=>[step.name,
+  const legacyFlags = Object.fromEntries(stages.map(step=>[step.name,
     Object.fromEntries(Object.keys(step.forward.flags).map(key=>[key,start.get(step.name).serviceConfig.environmentVariables?.[key] ?? null])),
   ]));
-  const plan = {project,candidate,before:hashes,sourcePackages:preflight.sourcePackages,legacyFlags,stages};
+  for (const step of stages) {
+    check(!same(step.forward.flags,legacyFlags[step.name]),'ALREADY_SATISFIED_FLAGS_REPLAN_REQUIRED');
+    if (step.forward.source) check(!sameSource(step.forward.source,sourceOf(start.get(step.name))), 'ALREADY_SATISFIED_SOURCE_REPLAN_REQUIRED');
+  }
+  const plan = {schema:'rules-first-combined-v1',project,candidate,before:hashes,sourcePackages:preflight.sourcePackages,legacyFlags,stages};
   return {plan,planHash:fingerprint(plan)};
 }
 
 export function patchFor(step, fn, change) {
   check(validName(step.name) && fn.name === step.name && fn.state === 'ACTIVE' && fn.environment === 'GEN_2', 'INVALID_FUNCTION_TARGET');
-  if (step.kind === 'source') {
-    return {updateMask:mask.source,body:{name:step.name,buildConfig:{source:{storageSource:change.source}}}};
-  }
   const allowed = new Set(Object.keys(step.forward.flags));
-  check(step.kind === 'flags' && Object.keys(change.flags).length === allowed.size &&
+  check(['flags','combined'].includes(step.kind) && !!change.source === (step.kind === 'combined') &&
+    Object.keys(change.flags).length === allowed.size &&
     Object.keys(change.flags).every(key=>allowed.has(key)), 'FLAG_SCOPE_CHANGED');
   const flags = {...fn.serviceConfig.environmentVariables};
   for (const [key,value] of Object.entries(change.flags)) {
     if (value === null) delete flags[key];
     else flags[key] = value;
   }
-  return {updateMask:mask.flags,body:{name:step.name,serviceConfig:{environmentVariables:flags}}};
+  const body = {name:step.name,serviceConfig:{environmentVariables:flags}};
+  if (change.source) body.buildConfig = {source:{storageSource:change.source}};
+  return {updateMask:mask[step.kind],body};
 }
 
 function preservedConfig(fn, step) {
@@ -182,12 +241,11 @@ function preservedConfig(fn, step) {
   delete data.updateTime;
   delete data.serviceConfig.revision;
   delete data.buildConfig.build;
-  if (step.kind === 'source') {
+  if (step.forward.source) {
     delete data.buildConfig.source;
     delete data.buildConfig.sourceProvenance;
-  } else {
-    for (const key of Object.keys(step.forward.flags)) delete data.serviceConfig.environmentVariables[key];
   }
+  for (const key of Object.keys(step.forward.flags)) delete data.serviceConfig.environmentVariables[key];
   return data;
 }
 
@@ -227,26 +285,26 @@ async function runtimeProof(request, record, pending, step, change) {
   const proof = await runningProof(request,record);
   check(proof.revision !== pending.prior.revision,'NEW_FUNCTION_REVISION_UNVERIFIED');
   const {image,build:buildName} = proof;
-  if (step.kind === 'source' || buildName !== pending.prior.build) {
+  if (step.forward.source || buildName !== pending.prior.build) {
     check(new RegExp(`^projects/(?:${project}|${lock.number})/locations/${region}/builds/[A-Fa-f0-9-]+$`).test(buildName), 'INVALID_FUNCTION_BUILD');
     const build = await request('GET',buildApi+buildName);
     check(build.status === 'SUCCESS' && sameSource(build.sourceProvenance?.resolvedStorageSource,sourceOf(record)) &&
       (build.results?.images ?? []).some(item=>typeof item.digest === 'string' && image.endsWith(`@${item.digest}`)), 'BUILD_SOURCE_OR_IMAGE_UNVERIFIED');
-    if (step.kind === 'source') check(sameSource(sourceOf(record),change.source), 'BUILD_NOT_FROM_APPROVED_FIXED_GENERATION');
+    if (step.forward.source) check(sameSource(sourceOf(record),change.source), 'BUILD_NOT_FROM_APPROVED_FIXED_GENERATION');
   }
   return proof;
 }
 
 function validateJournal(bundle,journal) {
   const {plan,planHash} = bundle;
-  check(planHash === fingerprint(plan) && plan.project === project && plan.candidate === candidate &&
+  check(planHash === fingerprint(plan) && plan.schema === 'rules-first-combined-v1' && plan.project === project && plan.candidate === candidate &&
     same(plan.stages,stagesFor(plan.sourcePackages)) && journal.planHash === planHash &&
     Array.isArray(journal.done) && journal.done.every((record,index)=>record.name===plan.stages[index]?.name.split('/').at(-1)),
   'INVALID_FUNCTION_PLAN');
 }
 
 function changeFor(plan,step,direction) {
-  return direction === 'apply' ? step.forward : step.kind === 'source' ? step.reverse : {flags:plan.legacyFlags[step.name]};
+  return direction === 'apply' ? step.forward : {...step.reverse,flags:plan.legacyFlags[step.name]};
 }
 
 export async function executeStep({request, bundle, journal, direction, manual, approval, previousBusiness, save, log = () => {}}) {
@@ -262,30 +320,28 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   check(manual === `CONFIRM_NICO_${forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} ${next+1} ${name} ${planHash}`,
     'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
   if (forward) {
-    functionsApproval(approval,planHash,step.kind);
+    functionsApproval(approval,planHash,plan.stages.length);
     if (next > 0) checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
       checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
-    await verifyCurrentRules(request);
+    await verifyActivationRules(request,approval.rulesCutover);
   }
   const expected = journal.inventory;
   const current = await inventory(request);
   check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
   const prior = current.get(step.name);
-  const reverse = step.kind === 'source' ? step.reverse : {flags:plan.legacyFlags[step.name]};
-  if (step.kind === 'flags') {
-    const expectedFlags = forward ? reverse.flags : step.forward.flags;
-    check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
-      (prior.serviceConfig.environmentVariables?.[key] ?? null) === value), 'FLAG_STAGE_BASELINE_CHANGED');
-  }
+  const reverse = changeFor(plan,step,'rollback');
+  const expectedFlags = forward ? reverse.flags : step.forward.flags;
+  check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
+    (prior.serviceConfig.environmentVariables?.[key] ?? null) === value), 'FLAG_STAGE_BASELINE_CHANGED');
   const change = changeFor(plan,step,direction);
-  if (step.kind === 'source') {
+  if (step.forward.source) {
     await bucketPrivacy(request);
     await verifyArchive(request,change);
     if (forward) await verifyArchive(request,reverse);
   }
   const {updateMask,body} = patchFor(step,prior,change);
   const priorProof = await runningProof(request,prior);
-  if (forward) await verifyCurrentRules(request);
+  if (forward) await verifyActivationRules(request,approval.rulesCutover);
   check(same(hashInventory(await inventory(request)),expected), 'FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH');
   journal.pending = {direction,index:next,name,startedAt:new Date().toISOString(),prior:priorProof,
     priorSource:normalizedSource(sourceOf(prior)),configSha256:fingerprint(preservedConfig(prior,step))};
@@ -310,10 +366,8 @@ async function checkpointApplied({request,bundle,journal,save}) {
   const actualHashes = hashInventory(after);
   check(Object.keys(expected).filter(other=>other!==step.name).every(other=>expected[other]===actualHashes[other]) &&
     fingerprint(preservedConfig(released,step)) === pending.configSha256, 'NON_TARGET_FUNCTION_OR_SETTINGS_CHANGED');
-  if (step.kind === 'flags') {
-    check(sameSource(pending.priorSource,sourceOf(released)) && Object.entries(change.flags).every(([key,value])=>
-      (released.serviceConfig.environmentVariables?.[key] ?? null) === value), 'EXPECTED_ENV_ONLY_CHANGE_UNVERIFIED');
-  }
+  check(sameSource(change.source ?? pending.priorSource,sourceOf(released)) && Object.entries(change.flags).every(([key,value])=>
+    (released.serviceConfig.environmentVariables?.[key] ?? null) === value), 'EXPECTED_SOURCE_AND_FLAGS_UNVERIFIED');
   const proof = await runtimeProof(request,released,pending,step,change);
   check(same(hashInventory(await inventory(request)),actualHashes), 'FUNCTIONS_CHANGED_DURING_RUNTIME_PROOF');
   if (direction === 'apply') journal.done.push({name,proof});
@@ -411,11 +465,11 @@ export async function verifyFinalInventory(token, expected, receipt, approval) {
     check(fn.state === 'ACTIVE' && Object.entries(flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
       'REQUIRED_LIVE_FUNCTION_FLAGS_UNVERIFIED');
   }
-  functionsApproval(approval,approval?.functionsPlanSha256,'flags');
+  functionsApproval(approval,approval?.functionsPlanSha256,flagSteps.length);
   const final = records.get(`${prefix}/functions/correctHubPartnerCounts`);
-  checkBusiness(receipt,{planHash:approval.functionsPlanSha256,stage:15,revision:final.serviceConfig.revision,
+  checkBusiness(receipt,{planHash:approval.functionsPlanSha256,stage:flagSteps.length,revision:final.serviceConfig.revision,
     checkpointAt:final.updateTime,inventorySha256:expected});
-  await verifyCurrentRules(request);
+  await verifyActivationRules(request,approval.rulesCutover);
 }
 
 function json(path) { return JSON.parse(readFileSync(path,'utf8').replace(/^\uFEFF/,'')); }
@@ -431,7 +485,7 @@ function getApproval(id) {
 
 async function main() {
   const [mode,arg,planFile,journalFile,previousBusinessId] = process.argv.slice(2);
-  check(['plan','apply','rollback','reconcile'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
+  check(['plan','apply','rollback','reconcile','rules-window'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
   const command = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
   const token = execFileSync(command,['auth','application-default','print-access-token','--quiet'],
     {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
@@ -446,6 +500,10 @@ async function main() {
     return;
   }
   check(planFile && journalFile,'PLAN_AND_JOURNAL_REQUIRED');
+  if (mode==='rules-window') {
+    console.log(JSON.stringify(await checkRulesWindow({request,bundle:json(planFile),journal:json(journalFile),approval:getApproval(arg)})));
+    return;
+  }
   const file = `${journalFile}.lock`;
   const fd = openSync(file,'wx',0o600);
   try {
