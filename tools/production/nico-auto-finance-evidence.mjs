@@ -62,7 +62,8 @@ export function rawMembershipExpectation({version,user,member,company,companyId,
 
 // No write methods, arbitrary collection reads or credential collections.
 // Only masked identity reads; all results remain inside the process.
-export function makeMetadataReader(db){
+export function makeMetadataReader(db,tx){
+ check(tx&&typeof tx.getAll==="function"&&typeof tx.get==="function","READ_ONLY_SNAPSHOT_REQUIRED");
  let reserved=0;
  const charge=n=>{check(Number.isSafeInteger(n)&&reserved+n<=MAX_READS,"READ_CAP");reserved+=n;};
  const fieldKey=p=>{
@@ -74,13 +75,13 @@ export function makeMetadataReader(db){
  };
  const get=async p=>{
   const key=fieldKey(p);charge(1);
-  const [s]=await db.getAll(db.doc(p),{fieldMask:[...FIELDS[key]]});
+  const [s]=await tx.getAll(db.doc(p),{fieldMask:[...FIELDS[key]]});
   return s.exists?s.data():null;
  };
  const list=async name=>{
   check(own(LIMITS,name),"LIST_NOT_ALLOWED");
   const cap=LIMITS[name];charge(cap+1);
-  const snap=await db.collection(name).select(...FIELDS[name]).limit(cap+1).get();
+  const snap=await tx.get(db.collection(name).select(...FIELDS[name]).limit(cap+1));
   check(snap.size<=cap,"SCAN_CAP");
   return new Map(snap.docs.map(s=>{
    check(validId(s.id),"IDENTIFIER");
@@ -112,6 +113,7 @@ export async function collectEvidence({reader,authService,version}){
  const flags={ownerScopePresent:false,directPartnerScopePresent:false,secondaryPartnerScopePresent:false,
   ownerFinanceExpectationBlocked:false,partnerRawReadPathPossible:false,unclassifiedIdentityPresent:false,
   inactiveContextNeedsReview:false};
+ const verifiedHubs=new Set(),partnerHubs=new Set();
  const eligible=async(uid,u,workspace,expected)=>{
   if(u.authKind==="partner_code_shared"){flags.unclassifiedIdentityPresent=true;return false;}
   let a;
@@ -123,7 +125,8 @@ export async function collectEvidence({reader,authService,version}){
    if(expected==="partner"){
     const hub=companies.get(s.hubId);
     if(!hub||hub.companyKind==="partner"||hub.active===false){flags.unclassifiedIdentityPresent=true;return false;}
-   }
+    partnerHubs.add(s.hubId);
+   }else verifiedHubs.add(s.cid);
    return true;
   }catch(e){
    if(e instanceof ScopeDenied){flags.unclassifiedIdentityPresent=true;return false;}
@@ -165,12 +168,13 @@ export async function collectEvidence({reader,authService,version}){
   }
  }
  const hasPartner=flags.directPartnerScopePresent||flags.secondaryPartnerScopePresent;
- const metadataComplete=flags.ownerScopePresent&&hasPartner&&
+ const allPartnerHubsHaveVerifiedOwner=hasPartner&&[...partnerHubs].every(h=>verifiedHubs.has(h));
+ const metadataComplete=flags.ownerScopePresent&&allPartnerHubsHaveVerifiedOwner&&
   !flags.ownerFinanceExpectationBlocked&&!flags.partnerRawReadPathPossible&&
   !flags.unclassifiedIdentityPresent&&!flags.inactiveContextNeedsReview;
  return Object.freeze({
   mode:"AUTOMATED_READ_ONLY_METADATA_EVIDENCE",
-  rulesVersion:version,...flags,
+  rulesVersion:version,...flags,allPartnerHubsHaveVerifiedOwner,
   metadataEvidence:metadataComplete?"PASS":"HOLD",
   // These are deliberately NEVER asserted by this tool.
   realAccountGetListDenialProven:false,realCountReadProven:false,
@@ -212,9 +216,9 @@ async function main(){
  const app=initializeApp({projectId:PROJECT,credential});
  const before=await liveRules(credential);
  check(before.version!=="unknown","UNREVIEWED_RULES");
- const reader=makeMetadataReader(getFirestore(app));
- const auth=getAuth(app);
- const report=await collectEvidence({reader,authService:{getUser:uid=>auth.getUser(uid)},version:before.version});
+ const db=getFirestore(app),auth=getAuth(app);
+ const report=await db.runTransaction(tx=>collectEvidence({reader:makeMetadataReader(db,tx),
+  authService:{getUser:uid=>auth.getUser(uid)},version:before.version}),{readOnly:true});
  const after=await liveRules(credential);
  check(before.name===after.name&&before.updated===after.updated&&before.version===after.version,"RULES_CHANGED_DURING_AUDIT");
  console.log("NICO_AUTO_EVIDENCE "+JSON.stringify({...report,observedAt:new Date().toISOString()}));
