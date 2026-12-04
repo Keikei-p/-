@@ -153,10 +153,13 @@ export async function collectEvidence({reader,authService,version}){
  for(const [uid,u] of users){
   if(!validId(u.companyId)){if(u.active!==false)flags.unclassifiedIdentityPresent=true;continue;}
   const c=companies.get(u.companyId),ctx=contexts.get(uid)??null;
-  const partnerMarked=c?.companyKind==="partner"||u.accessKind==="partner"||u.memberType==="cooperator";
-  const ownerMarked=u.companyRole==="owner"||c?.ownerUid===uid||c?.masterUid===uid;
-  if(u.active===false||(!partnerMarked&&!ownerMarked))continue;
+  if(u.active===false)continue;
   const m=await reader.get("companies/"+u.companyId+"/members/"+uid);
+  if(!c||!m){flags.unclassifiedIdentityPresent=true;continue;}
+  const partnerMarked=c.companyKind==="partner"||u.accessKind==="partner"||u.memberType==="cooperator"||
+   m.accessKind==="partner"||m.memberType==="cooperator";
+  const ownerMarked=u.companyRole==="owner"||m.companyRole==="owner"||c.ownerUid===uid||c.masterUid===uid;
+  if(!partnerMarked&&!ownerMarked)continue;
   const expectation=rawMembershipExpectation({version,user:u,member:m,company:c,companyId:u.companyId,context:ctx});
   if(partnerMarked){
    if(expectation==="READ_PATH_POSSIBLE")flags.partnerRawReadPathPossible=true;
