@@ -24,6 +24,7 @@ const scenarios=[
  ["Owner handoff is reset after a failed inventory refresh",{refreshFail:true}],
  ["inactive partner: never probe an unbound company",{inactive:true}],
  ["HTTP 200 error envelope is not an allowed or denied probe",{bad200:"revenueGoals"}],
+ ["Tokyo date change clears the preflight and prevents use of stale handoff",{dateChange:true}],
  ["logout clears every result badge",{}]
 ];
 async function exercise(html,config,assert){
@@ -32,7 +33,9 @@ async function exercise(html,config,assert){
  const owner={uid:"fixture_owner",emailVerified:true,getIdToken:async()=>"owner-fixture"};
  const worker={uid:"fixture_worker",emailVerified:true,getIdToken:async()=>"partner-fixture"};
  const auth={currentUser:owner},elements=new Map(),probes=[],calls=[];
- let callback,failInventory=config.inventoryFail;
+ let callback,expireHandoff,failInventory=config.inventoryFail;
+ let now=Date.parse("2026-12-03T14:59:00Z");
+ class ProbeDate extends Date { constructor(){super(now);} }
  const el=id=>{
   if(!elements.has(id))elements.set(id,{value:"",disabled:false,hidden:false,textContent:"",className:""});
   return elements.get(id);
@@ -86,7 +89,8 @@ async function exercise(html,config,assert){
   return {data:{role:"owner",date:input.date,categories:["NURO"]}};
  };
  const body=html.match(/<script type="module">([\s\S]*?)<\/script>/)[1].replace(/^import \{[^\n]+\} from "[^"]+";\s*$/gm,"");
- const env={document:{getElementById:el},location:{origin:"https://nico-factory.web.app"},
+ const env={document:{getElementById:el,addEventListener:()=>{}},location:{origin:"https://nico-factory.web.app"},
+  Date:ProbeDate,setInterval:fn=>{expireHandoff=fn;},
   initializeApp:()=>({}),initializeAuth:()=>auth,browserSessionPersistence:{},
   getFunctions:()=>({}),httpsCallable,onAuthStateChanged:(_a,cb)=>{callback=cb;cb(auth.currentUser)},
   signInWithEmailAndPassword:async()=>{},signOut:async()=>activate(null),fetch,URL};
@@ -100,9 +104,19 @@ async function exercise(html,config,assert){
  activate(null);
  assert.equal(el("overall").textContent,"未確認");
  activate(worker);
+ if(config.dateChange){
+  await el("run").onclick();
+  assert.equal(el("preflight").className,"pass");
+  probes.length=0;
+  now+=120000;
+  expireHandoff();
+  assert.equal(el("preflight").className,"unknown");
+  assert.match(el("handoff").textContent,/日付変更/);
+ }
  await el("run").onclick();
  const partnerProbes=probes.filter(x=>x.token==="Bearer partner-fixture");
- const noMembership=config.noOwner||config.inventoryFail||config.unrelated||config.countFail||config.inactive||config.refreshFail;
+ const noMembership=config.noOwner||config.inventoryFail||config.unrelated||config.countFail||config.inactive||config.refreshFail||config.dateChange;
+ assert.equal(el("preflight").className,(noMembership||config.switchDuring||config.allow||config.missing||config.bad403||config.bad200)?"unknown":"pass");
  if(noMembership){
   assert.equal(partnerProbes.length,0);
   assert.equal(el("overall").className,"unknown");
@@ -128,6 +142,7 @@ async function exercise(html,config,assert){
   for(const name of collections)assert.equal(el(name).className,"pass");
  }
  activate(null);
+ assert.equal(el("preflight").className,"unknown");
  for(const name of [...collections,"identity","counts","overall"])assert.equal(el(name).textContent,"未確認");
 }
 
