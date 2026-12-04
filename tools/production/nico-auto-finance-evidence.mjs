@@ -188,7 +188,7 @@ export async function collectEvidence({reader,authService,version}){
  });
 }
 
-async function liveRules(credential){
+export async function liveRules(credential){
  const {access_token:token}=await credential.getAccessToken();
  check(typeof token==="string"&&token.length>30&&!/\s/.test(token),"ADC_REQUIRED");
  const get=async p=>{
@@ -204,9 +204,8 @@ async function liveRules(credential){
  check(Array.isArray(files)&&files.length===1&&typeof files[0].content==="string","RULES_SOURCE");
  return {name:release.rulesetName,updated:release.updateTime,version:ruleVersion(files[0].content)};
 }
-async function main(){
- check(process.argv.length===3&&process.argv[2]==="--read-only"&&
-  process.env.NICO_AUTO_FINANCE_MODE==="READ_ONLY"&&process.env.FIREBASE_PROJECT_ID===PROJECT,"EXPLICIT_READ_GATE");
+export function openReadOnlyEnvironment(){
+ check(process.env.NICO_AUTO_FINANCE_MODE==="READ_ONLY"&&process.env.FIREBASE_PROJECT_ID===PROJECT,"EXPLICIT_READ_GATE");
  check(!process.env.FIRESTORE_EMULATOR_HOST&&!process.env.FIREBASE_AUTH_EMULATOR_HOST,"EMULATOR_ENVIRONMENT");
  const root=new URL("../../",import.meta.url);
  check(JSON.parse(readFileSync(new URL(".firebaserc",root),"utf8")).projects.default===PROJECT,"PROJECT");
@@ -217,14 +216,21 @@ async function main(){
  const {getAuth}=require("firebase-admin/auth");
  const credential=applicationDefault();
  const app=initializeApp({projectId:PROJECT,credential});
+ return {credential,db:getFirestore(app),auth:getAuth(app)};
+}
+export async function auditMetadata({credential,db,auth}){
  const before=await liveRules(credential);
  check(before.version!=="unknown","UNREVIEWED_RULES");
- const db=getFirestore(app),auth=getAuth(app);
  const report=await db.runTransaction(tx=>collectEvidence({reader:makeMetadataReader(db,tx),
   authService:{getUser:uid=>auth.getUser(uid)},version:before.version}),{readOnly:true});
  const after=await liveRules(credential);
  check(before.name===after.name&&before.updated===after.updated&&before.version===after.version,"RULES_CHANGED_DURING_AUDIT");
- console.log("NICO_AUTO_EVIDENCE "+JSON.stringify({...report,observedAt:new Date().toISOString()}));
+ return Object.freeze({...report,observedAt:new Date().toISOString()});
+}
+async function main(){
+ check(process.argv.length===3&&process.argv[2]==="--read-only","EXPLICIT_READ_GATE");
+ const report=await auditMetadata(openReadOnlyEnvironment());
+ console.log("NICO_AUTO_EVIDENCE "+JSON.stringify(report));
  console.log("RELEASE_READY=NO; AUTHENTICATED_PROOF_GATE_UNCHANGED");
  if(report.metadataEvidence!=="PASS")process.exitCode=2;
 }
