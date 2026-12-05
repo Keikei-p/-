@@ -188,11 +188,21 @@ def main():
         proof_id, approval_id = options.arguments
         diagnostic_check(operator, proof_id, options.attempt)
         approval = owner_comment(operator, approval_id)
+        cost = approval.get("costJpy", {})
+        legacy_cost = (
+            "mode" not in cost and cost.get("remainingWithRollback") == 350
+            and cost.get("approvedCeiling") == 500
+        )
+        paid_cost = (
+            options.attempt == "rr005-retry-20261205"
+            and cost.get("mode") == "paid-no-free-minutes"
+            and cost.get("remainingWithRollback") == 1502
+            and cost.get("approvedCeiling") == 1700
+        )
         operator.require(
             approval.get("releaseReadiness") == {
                 "attempt": options.attempt, "diagnosticCommentId": proof_id,
-            } and approval.get("costJpy", {}).get("remainingWithRollback") == 350
-            and approval["costJpy"].get("approvedCeiling") == 500
+            } and (legacy_cost or paid_cost)
             and approval.get("rulesCutover", {}).get("originals", {}).get("maxDocuments") == 1000,
             "RETRY_APPROVAL_DOES_NOT_MATCH_ATTEMPT",
         )
