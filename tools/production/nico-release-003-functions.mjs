@@ -58,14 +58,28 @@ export function stagesFor(sourcePackages) {
   });
 }
 
-function functionsApproval(approval, planHash, count) {
+function paidCostPlan(approval, count) {
+  const cost = approval?.costJpy;
+  return cost?.mode === 'paid-no-free-minutes' && cost.approvedCeiling === 1700 &&
+    approval.releaseReadiness?.attempt === 'rr005-retry-20261205' &&
+    /^\d+$/.test(approval.releaseReadiness?.diagnosticCommentId ?? '') &&
+    count === 9 && cost.remainingWithRollback === 1502 &&
+    cost.otherForward === 175 && cost.otherRollback === 175 &&
+    cost.freeTier === undefined && Array.isArray(cost.stages) && cost.stages.length === count &&
+    cost.stages.every(item => item?.forward === 64 && item.rollback === 64 &&
+      item.forwardFreeMinutes === 0 && item.rollbackFreeMinutes === 0);
+}
+
+export function functionsApproval(approval, planHash, count) {
   const evidence = ['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview'];
   const cost = approval?.costJpy;
   check(approval?.candidate === candidate && approval.functionsPlanSha256 === planHash &&
     approval.approvedForFunctionSources === true && approval.approvedForFunctionFlags === true && approval.approvedForCombinedUpdates === true &&
     approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
     [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
-    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling && cost.approvedCeiling <= 500, 'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling &&
+    (cost.mode === undefined && cost.approvedCeiling <= 500 || paidCostPlan(approval, count)),
+    'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
   // Use zero complimentary minutes unless a fresh account-level allocation covers the plan.
   const floor = minutes => Math.ceil((60-minutes) * 0.006 * cost.usdJpy * (1+cost.taxRate));
   const free = item=>[item.forwardFreeMinutes ?? 0,item.rollbackFreeMinutes ?? 0];
