@@ -296,6 +296,11 @@ async function main() {
   } else if (mode === 'release') {
     const approval = ownerApproval(approvalFile);
     checkApproval(approval,options.expectedPlanHash);
+    if (approval.costJpy.mode === 'paid-no-free-minutes') {
+      requireCondition(typeof approval.rulesCutover?.reviewedMainSha === 'string' &&
+        /^[a-f0-9]{40}$/.test(approval.rulesCutover.reviewedMainSha) &&
+        process.env.GITHUB_SHA === approval.rulesCutover.reviewedMainSha, 'PAID_HOSTING_MAIN_SHA_MISMATCH');
+    }
     const {verifyFinalInventory} = await import('../production/nico-release-003-functions.mjs');
     const verifyFunctions = async () => verifyFinalInventory(await getToken(),approval.finalFunctionsInventorySha256,
       approval.finalBusiness,approval);
