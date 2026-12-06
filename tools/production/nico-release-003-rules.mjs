@@ -233,6 +233,53 @@ export function verifyIndependentReview({reviews,pr,approval,reportBytes}){
   'INDEPENDENT_AUDIT_REPORT_INVALID');
  return 'OWNER_ACCEPTED_INDEPENDENT_AUDIT';
 }
+function verifyPaidSuccessor({approval, planFile, head, gh, git, originalPr}) {
+ const oldMain='aabd81b90a09284b032a30009338a75f0456316b';
+ const receipt=approval.rulesCutover.paidSuccessorReview;
+ check(originalPr.merge_commit_sha===oldMain&&git('rev-parse','HEAD^1')===oldMain&&
+  Number.isSafeInteger(receipt?.pr)&&receipt.pr>0&&receipt.ownerAccepted===true&&
+  /^[a-f0-9]{40}$/.test(receipt.reviewedHead??'')&&hex(receipt.reportSha256),
+  'OWNER_ACCEPTED_PAID_SUCCESSOR_REQUIRED');
+
+ const successor=gh('repos/Keikei-p/-/pulls/'+receipt.pr);
+ check(successor.merged===true&&successor.merge_commit_sha===head&&successor.base?.ref==='main'&&
+  successor.base.repo?.full_name==='Keikei-p/-'&&successor.head?.sha===receipt.reviewedHead&&
+  successor.head.repo?.full_name==='Keikei-p/-','REVIEWED_PAID_SUCCESSOR_NOT_MERGED');
+ const reviewedTree=gh('repos/Keikei-p/-/git/commits/'+receipt.reviewedHead).tree?.sha;
+ const changed=git('diff','--name-only',oldMain,head).split('\n').sort();
+ check(git('rev-parse','HEAD^{tree}')===reviewedTree&&
+  changed.length===3&&changed[0]==='tools/hosting/nico-release-003.mjs'&&
+  changed[1]==='tools/production/nico-release-003-functions.mjs'&&
+  changed[2]==='tools/production/nico-release-003-rules.mjs'&&
+  git('rev-parse','HEAD:'+changed[1])==='87932001926a0bfc5e1cf209c8b54067cf21ea7d',
+  'REVIEWED_PAID_SUCCESSOR_TREE_MISMATCH');
+
+ const readEvidence=(name,digest)=>{
+  const path=resolve(planFile,'../'+name);
+  check(hex(digest)&&existsSync(path),'PAID_SUCCESSOR_EVIDENCE_REQUIRED');
+  const bytes=readFileSync(path);
+  check(bytes.length>0&&bytes.length<=1024*1024&&createHash('sha256').update(bytes).digest('hex')===digest,
+   'PAID_SUCCESSOR_EVIDENCE_HASH_MISMATCH');
+  return bytes;
+ };
+ const bytes=readEvidence('paid-successor-review.json',receipt.reportSha256);
+ let report;
+ try{report=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));}catch{throw Error('PAID_SUCCESSOR_REVIEW_INVALID');}
+ check(report?.schema==='nico-paid-release-successor-review-v1'&&report.reviewer==='Muse'&&
+  report.independentOfImplementation===true&&report.result==='PASS'&&
+  Array.isArray(report.blockingFindings)&&report.blockingFindings.length===0&&
+  report.repository==='Keikei-p/-'&&report.pr===receipt.pr&&report.reviewedHead===receipt.reviewedHead&&
+  report.previousMainSha===oldMain&&report.attempt==='rr005-retry-20261205'&&report.candidate===lock.candidate&&
+  report.functionsPlanSha256===approval.functionsPlanSha256&&report.rulesPlanHash===rulesPlanHash&&
+  report.hostingPlanSha256==='ba36eb04e1ce6accbb3e885a0ef0f088062a7b3ae18cc7deb0e77995869fd29e'&&
+  report.costPrHeads?.['839']==='adac3b11ff899f051a364fc823ac989882fe96b7'&&
+  report.costPrHeads?.['840']==='e656375ce3f494507355dfa83eb7d39e929151e9'&&
+  report.checks?.forward==='PASS'&&report.checks?.rollback==='PASS'&&
+  Number.isFinite(Date.parse(report.reviewedAt))&&Date.parse(report.reviewedAt)<=Date.now(),
+  'PAID_SUCCESSOR_REVIEW_INVALID');
+ readEvidence('paid-cost-review.md',report.costReviewSha256);
+}
+
 function approvedCheckout(approval,planFile){
  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
  const head=git('rev-parse','HEAD');
@@ -244,13 +291,13 @@ function approvedCheckout(approval,planFile){
  check(remote.object?.sha===head,'REVIEWED_MAIN_MOVED');
  const gh=(endpoint)=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
  const pr=gh('repos/Keikei-p/-/pulls/834');
- check(pr.merged===true&&pr.merge_commit_sha===head&&pr.head?.sha===approval.rulesCutover.reviewedPrHead,
+ check(pr.merged===true&&pr.head?.sha===approval.rulesCutover.reviewedPrHead,
   'REVIEWED_RELEASE_PR_NOT_MERGED');
  const reviews=gh('repos/Keikei-p/-/pulls/834/reviews?per_page=100');
  const reportPath=resolve(planFile,'../independent-review.json');
  const reportBytes=approval.rulesCutover.soloOwnerIndependentReview&&existsSync(reportPath)?readFileSync(reportPath):undefined;
  verifyIndependentReview({reviews,pr,approval,reportBytes});
-
+ if(pr.merge_commit_sha!==head)verifyPaidSuccessor({approval,planFile,head,gh,git,originalPr:pr});
 }
 function transport(token,writable){
  return async(method,url,body)=>{
