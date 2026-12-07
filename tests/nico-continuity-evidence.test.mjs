@@ -362,3 +362,54 @@ test('signed partner owner correction reconciles entry, daily aggregate and appe
     a=>a[2].after.updateTime=t1
   ])assert.throws(()=>run(edit),/CONTINUITY_/);
 });
+
+test('signed partner category submissions reconcile first save and subsequent edit', () => {
+  const categories = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const counts = n => ({mapValue:{fields:Object.fromEntries(categories.map(k=>[k,num(k==='NURO'?n:0)]))}});
+  const empty = {mapValue:{}};
+  const entry = 'companies/partner/partnerWorkEntries/2026-01-01__staff';
+  const summary = 'companies/hub/partnerWorkCountDays/2026-01-01/reports/partner';
+  const history = 'companies/partner/partnerWorkAudits/2026-01-01__staff__v';
+  const date = string('2026-01-01');
+  const doc = (fields,createTime,updateTime)=>({fields,createTime,updateTime});
+  function submission(version, count, previousCount, committedAt, original, before) {
+    const stamp = {timestampValue:committedAt};
+    const row = {companyId:string('partner'),hubCompanyId:string('hub'),staffId:string('staff'),date,
+      counts:counts(count),totalCount:num(count),privateCounts:empty,privateTotalCount:num(0),
+      version:num(version),staffNameSnapshot:string('Staff'),teamIdSnapshot:{nullValue:null},
+      workLocation:string(''),updatedByUid:string('staff'),updatedAt:stamp};
+    const aggregate = {source:string('staff-entries-v1'),hubCompanyId:string('hub'),partnerCompanyId:string('partner'),
+      partnerName:string('Partner'),date,counts:counts(count),totalCount:num(count),updatedAt:stamp};
+    const initialStamp = {timestampValue:original};
+    return {kind:'partner-category-submit',sequence:version,id:'partner-submit-'+version,committedAt,changes:[
+      {path:entry,before:before?.changes[0].after??null,after:doc({...row,createdAt:initialStamp},original,committedAt)},
+      {path:summary,before:before?.changes[1].after??null,after:doc({...aggregate,createdAt:initialStamp},original,committedAt)},
+      {path:history+version,before:null,after:doc({...row,previousCounts:counts(previousCount),
+        previousPrivateCounts:empty,createdAt:stamp},committedAt,committedAt)}
+    ]};
+  }
+  const first = submission(1,2,0,t1,t1);
+  const second = submission(2,3,2,t2,t1,first);
+  const baseline = snapshot(t0,[item(product,baselineProduct)]);
+  const reconcile = (amend=()=>{},dropFromEvidence=false) => {
+    const commits = structuredClone([first,second]);
+    amend(commits[1].changes);
+    const final = new Map([[product,baselineProduct]]);
+    for(const commit of commits)for(const change of commit.changes)final.set(change.path,change.after);
+    return reconcileBusinessWriteWindow(issue(baseline,snapshot(t3,[...final].map(([path,value])=>({path,value}))),
+      dropFromEvidence?commits.slice(0,1):commits));
+  };
+  assert.equal(reconcile().authorizedCommits,2);
+  assert.throws(()=>reconcile(()=>{},true),/UNEXPLAINED_DOCUMENT_CHANGES/);
+  for(const amend of [
+    changes=>changes.pop(),
+    changes=>{changes[0].before=null;},
+    changes=>{changes[0].after.fields.version=num(3);},
+    changes=>{changes[0].after.fields.teamIdSnapshot=string('another');},
+    changes=>{changes[0].after.fields.unitPrice=num(1);},
+    changes=>{changes[0].after.fields.workLocation=string('単価');},
+    changes=>{changes[1].after.fields.counts=counts(5);changes[1].after.fields.totalCount=num(5);},
+    changes=>{changes[2].after.fields.previousCounts=counts(0);},
+    changes=>{changes[2].path=history+'3';}
+  ])assert.throws(()=>reconcile(amend),/CONTINUITY_/);
+});
