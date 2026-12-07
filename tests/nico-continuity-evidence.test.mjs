@@ -413,3 +413,63 @@ test('signed partner category submissions reconcile first save and subsequent ed
     changes=>{changes[2].path=history+'3';}
   ])assert.throws(()=>reconcile(amend),/CONTINUITY_/);
 });
+
+test('signed individual submissions keep legacy and private history and reconcile daily counts', () => {
+  const categories=['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const map=x=>({mapValue:Object.keys(x).length?{fields:Object.fromEntries(Object.entries(x).map(([k,n])=>[k,num(n)]))}:{}});
+  const counts=n=>map(Object.fromEntries(categories.map(k=>[k,k==='NURO'?n:0])));
+  const empty=map({}), privateCounts=map({privateSku:2});
+  const date=string('2026-01-01');
+  const identity={companyId:string('partner'),hubCompanyId:string('hub'),staffId:string('staff'),date};
+  const entry='companies/partner/partnerWorkEntries/2026-01-01__staff';
+  const summary='companies/hub/partnerWorkCountDays/2026-01-01/reports/partner';
+  const history='companies/partner/partnerWorkAudits/2026-01-01__staff__v';
+  const doc=(fields,createTime,updateTime)=>({fields,createTime,updateTime});
+  const row={...identity,counts:counts(3),totalCount:num(3),privateCounts,privateTotalCount:num(2),
+    version:num(1),staffNameSnapshot:string('Staff'),teamIdSnapshot:{nullValue:null},
+    workLocation:string(''),updatedByUid:string('staff'),updatedAt:{timestampValue:t0},createdAt:{timestampValue:t0},
+    ownerProductCounts:map({oldOff:4,sku:1}),ownerProductTotalCount:num(5)};
+  const daily={source:string('staff-entries-v1'),hubCompanyId:identity.hubCompanyId,partnerCompanyId:identity.companyId,
+    date,partnerName:string('Partner'),counts:counts(6),totalCount:num(6),
+    ownerProductCounts:map({oldOff:7,sku:10}),ownerProductTotalCount:num(17),
+    updatedAt:{timestampValue:t0},createdAt:{timestampValue:t0}};
+  const initial=[item(product,baselineProduct),item(entry,doc(row,t0,t0)),item(summary,doc(daily,t0,t0))];
+  const start=snapshot(t0,initial);
+  const stamp={timestampValue:t2};
+  const next={...row,version:num(2),updatedAt:stamp,ownerProductCounts:map({oldOff:4,sku:3}),ownerProductTotalCount:num(7)};
+  const dailyNext={...daily,updatedAt:stamp,ownerProductCounts:map({oldOff:7,sku:12}),ownerProductTotalCount:num(19)};
+  const audit={...next,previousCounts:row.counts,previousPrivateCounts:privateCounts,
+    previousOwnerProductCounts:row.ownerProductCounts,createdAt:stamp};
+  const changes=[{path:entry,before:initial[1].value,after:doc(next,t0,t2)},
+    {path:summary,before:initial[2].value,after:doc(dailyNext,t0,t2)},
+    {path:history+'2',before:null,after:doc(audit,t2,t2)}];
+  const run=edit=>{
+    const c=structuredClone(changes);edit(c);
+    const final=new Map(initial.map(x=>[x.path,x.value]));
+    for(const change of c)final.set(change.path,change.after);
+    return reconcileBusinessWriteWindow(issue(start,snapshot(t3,[...final].map(([path,value])=>({path,value}))),
+      [{kind:'partner-individual-submit',sequence:1,id:'individual-edit',committedAt:t2,changes:c}]));
+  };
+  assert.equal(run(()=>{}).authorizedCommits,1);
+  for(const edit of [
+    a=>{a[0].after.fields.ownerProductCounts=map({sku:3});a[0].after.fields.ownerProductTotalCount=num(3);},
+    a=>{a[0].after.fields.counts=counts(4);a[0].after.fields.totalCount=num(4);},
+    a=>{a[0].after.fields.privateCounts=map({privateSku:3});a[0].after.fields.privateTotalCount=num(3);},
+    a=>{a[1].after.fields.ownerProductCounts=map({oldOff:7,sku:13});a[1].after.fields.ownerProductTotalCount=num(20);},
+    a=>{a[2].after.fields.previousOwnerProductCounts=empty;},
+    a=>{a[0].after.fields.ownerProductCounts=row.ownerProductCounts;a[0].after.fields.ownerProductTotalCount=row.ownerProductTotalCount;
+      a[1].after.fields.ownerProductCounts=daily.ownerProductCounts;a[1].after.fields.ownerProductTotalCount=daily.ownerProductTotalCount;},
+    a=>{a[2].after.fields.unitPrice=num(1);}
+  ])assert.throws(()=>run(edit),/CONTINUITY_/);
+  const firstRow={...identity,counts:counts(0),totalCount:num(0),privateCounts:empty,privateTotalCount:num(0),
+    version:num(1),staffNameSnapshot:string('Staff'),teamIdSnapshot:{nullValue:null},workLocation:string(''),
+    updatedByUid:string('staff'),updatedAt:stamp,ownerProductCounts:map({sku:2}),ownerProductTotalCount:num(2)};
+  const firstDaily={...daily,counts:counts(0),totalCount:num(0),ownerProductCounts:map({sku:2}),
+    ownerProductTotalCount:num(2),updatedAt:stamp,createdAt:stamp};
+  const firstAudit={...firstRow,previousCounts:counts(0),previousPrivateCounts:empty,previousOwnerProductCounts:empty,createdAt:stamp};
+  const firstChanges=[{path:entry,before:null,after:doc({...firstRow,createdAt:stamp},t2,t2)},
+    {path:summary,before:null,after:doc(firstDaily,t2,t2)},{path:history+'1',before:null,after:doc(firstAudit,t2,t2)}];
+  assert.equal(reconcileBusinessWriteWindow(issue(snapshot(t0,[item(product,baselineProduct)]),
+    snapshot(t3,[item(product,baselineProduct),...firstChanges.map(c=>item(c.path,c.after))]),
+    [{kind:'partner-individual-submit',sequence:1,id:'individual-first',committedAt:t2,changes:firstChanges}])).authorizedCommits,1);
+});
