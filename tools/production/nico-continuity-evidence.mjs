@@ -106,12 +106,13 @@ function matchesCorrectionSide(history, side, document) {
     });
 }
 
-function applyPartnerOwnerCorrection(documents, commit, at) {
+function applyPartnerWrite(documents, commit, at) {
   // Structural reconciliation of the reviewed service's three-document
   // transaction. Authentication and product-policy authorization must be
   // established independently by the trusted issuer, not by these fields.
   const ok = (condition, reason) => requireEvidence(condition, 'PARTNER_' + reason);
   const same = (a,b) => canonical(a) === canonical(b);
+  const money=/(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
   const fields = v => v?.fields;
   const integer = (v, max = Number.MAX_SAFE_INTEGER) => {
     const raw = v?.integerValue;
@@ -166,6 +167,73 @@ function applyPartnerOwnerCorrection(documents, commit, at) {
   };
   ok(Array.isArray(commit.changes)&&commit.changes.length===3,'ATOMIC_GROUP_REQUIRED');
   const [entry,summary,audit]=commit.changes;
+  if (commit.kind === 'partner-category-submit') {
+    const old = fields(entry.before), next = fields(entry.after);
+    const daily = fields(summary.before), nextDaily = fields(summary.after);
+    const history = fields(audit.after);
+    ok(next && nextDaily && history && (!old || daily), 'INVALID_FIELDS');
+    for (const change of [entry,summary]) {
+      const saved = documents.get(change.path);
+      ok(same(saved??null,change.before) && change.after, 'VERSION_MISMATCH');
+      writtenAt(change.after,at,!saved);
+      if(saved)ok(timeKey(saved.createTime)===timeKey(change.after.createTime),'CREATION_CHANGED');
+    }
+    const company = stringField(entry.after,'companyId'), hub = stringField(entry.after,'hubCompanyId');
+    const staff = stringField(entry.after,'staffId'), day = stringField(entry.after,'date');
+    const id = /^[A-Za-z0-9_-]{1,128}$/;
+    ok([company,hub,staff].every(value=>id.test(value)) && company!==hub && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+      entry.path===`companies/${company}/partnerWorkEntries/${day}__${staff}` &&
+      summary.path===`companies/${hub}/partnerWorkCountDays/${day}/reports/${company}`,'PATH_MISMATCH');
+    const zero=Object.fromEntries(keys.map(key=>[key,0]));
+    const previous=old?ledger(old,'counts','totalCount',keys,9,9999):zero;
+    const previousDaily=daily?ledger(daily,'counts','totalCount',keys,9,9999):zero;
+    const incoming=ledger(next,'counts','totalCount',keys,9,9999);
+    const aggregate=delta(previousDaily,previous,incoming);
+    ok(same(ledger(nextDaily,'counts','totalCount',keys,9,Number.MAX_SAFE_INTEGER),aggregate),'AGGREGATE_DELTA_MISMATCH');
+    const privateCounts=ledger(next,'privateCounts','privateTotalCount',null,100,9999,id);
+    const priorPrivate=counts(old?.privateCounts??{mapValue:{}},null,100,9999,id);
+    ok(Object.keys(priorPrivate).every(key=>Object.hasOwn(privateCounts,key)),'PRIVATE_HISTORY_CHANGED');
+    ok(![old,next].some(row=>row && (Object.hasOwn(row,'ownerProductCounts')||
+      Object.hasOwn(row,'ownerProductTotalCount'))),'INDIVIDUAL_SUBMISSION_NOT_SUPPORTED');
+    const version=old?integer(old.version,998)+1:1;
+    ok(integer(next.version,999)===version && audit.before===null && !documents.has(audit.path) &&
+      audit.path===`companies/${company}/partnerWorkAudits/${day}__${staff}__v${version}`,'AUDIT_ID_OR_VERSION');
+    writtenAt(audit.after,at,true);
+    const stamp=next.updatedAt;
+    ok(stamp?.timestampValue && timeKey(stamp.timestampValue)===at,'INVALID_STAMP');
+    const actor=stringField(entry.after,'updatedByUid');
+    const oldSplit=split(old?.sbBreakdown,previous['SB光・AIR']);
+    const newSplit={...oldSplit,'旧未分類':incoming['SB光・AIR']-oldSplit['SB光']-oldSplit['SB AIR']};
+    ok(newSplit['旧未分類']>=0,'SPLIT_HISTORY_CHANGED');
+    const tracked=!nullable(old?.sbBreakdown)||!nullable(daily?.sbBreakdown);
+    const updatedSplit=tracked?delta(split(daily?.sbBreakdown,previousDaily['SB光・AIR']),oldSplit,newSplit):undefined;
+    if(updatedSplit)ok(sum(updatedSplit)===aggregate['SB光・AIR'],'SPLIT_TOTAL_MISMATCH');
+    const identity={companyId:next.companyId,hubCompanyId:next.hubCompanyId,staffId:next.staffId,date:next.date};
+    const parsedDay=new Date(day+'T00:00:00Z');
+    ok(Number.isFinite(parsedDay.getTime())&&parsedDay.toISOString().slice(0,10)===day,'INVALID_DATE');
+    if(old)ok(Object.keys(identity).every(key=>same(old[key],identity[key])),'ENTRY_IDENTITY');
+    const dailyIdentity={source:{stringValue:'staff-entries-v1'},hubCompanyId:next.hubCompanyId,
+      partnerCompanyId:next.companyId,date:next.date};
+    if(daily)ok(Object.keys(dailyIdentity).every(key=>same(daily[key],dailyIdentity[key])),'SUMMARY_IDENTITY');
+    const location=next.workLocation?.stringValue, name=next.staffNameSnapshot, team=next.teamIdSnapshot;
+    const label=(value,max)=>typeof value==='string'&&value.length<=max&&!/[\x00-\x1f\x7f]/.test(value)&&!money.test(value.normalize('NFKC'));
+    ok(label(location,100)&&label(nextDaily.partnerName?.stringValue,80)&&nextDaily.partnerName.stringValue.trim() &&
+      (name?.nullValue===null||label(name?.stringValue,60)&&/^[\p{L}\p{N} 　・ー（）()_.-]{1,60}$/u.test(name.stringValue))&&
+      (team?.nullValue===null||id.test(team?.stringValue??'')),'INVALID_LABEL');
+    if(old)ok(same(name,old.staffNameSnapshot??{nullValue:null})&&same(team,old.teamIdSnapshot??{nullValue:null}),'ATTRIBUTION_CHANGED');
+    const row={...identity,counts:next.counts,totalCount:next.totalCount,privateCounts:map(privateCounts),
+      privateTotalCount:wire(sum(privateCounts)),version:wire(version),staffNameSnapshot:name,teamIdSnapshot:team,
+      workLocation:next.workLocation,updatedByUid:{stringValue:actor},updatedAt:stamp,
+      ...(!nullable(old?.sbBreakdown)?{sbBreakdown:map(newSplit)}:{})};
+    const summaryRow={...dailyIdentity,partnerName:nextDaily.partnerName,counts:map(aggregate),totalCount:wire(sum(aggregate)),
+      updatedAt:stamp,...(updatedSplit?{sbBreakdown:map(updatedSplit)}:{})};
+    const auditRow={...row,previousCounts:map(previous),previousPrivateCounts:map(priorPrivate),
+      ...(tracked?{previousSbBreakdown:map(oldSplit),sbBreakdown:map(newSplit)}:{}),createdAt:stamp};
+    ok(same(next,{...(old??{createdAt:stamp}),...row}) &&
+      same(nextDaily,{...(daily??{createdAt:stamp}),...summaryRow}) && same(history,auditRow),'UNEXPECTED_FIELD_CHANGE');
+    for(const change of commit.changes)documents.set(change.path,change.after);
+    return;
+  }
   for(const c of [entry,summary]){
     const prior=documents.get(c.path);
     ok(prior&&c.before&&c.after&&same(prior,c.before),'VERSION_MISMATCH');
@@ -221,7 +289,6 @@ function applyPartnerOwnerCorrection(documents, commit, at) {
   }else ok(!same(prior,following),'NO_CORRECTION');
   ok(same(next,{...old,...patch})&&same(afterDaily,{...daily,...summaryPatch}),'UNEXPECTED_FIELD_CHANGE');
   const reason=h.correctionReason?.stringValue;
-  const money=/(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
   ok(typeof reason==='string'&&reason.trim()===reason&&reason.length>=6&&reason.length<=120&&!/[\x00-\x1f\x7f]/.test(reason)&&!money.test(reason.normalize('NFKC')),'INVALID_REASON');
   const expectedHistory={companyId:old.companyId,hubCompanyId:old.hubCompanyId,staffId:old.staffId,date:old.date,
     staffNameSnapshot:old.staffNameSnapshot??{nullValue:null},teamIdSnapshot:old.teamIdSnapshot??{nullValue:null},
@@ -234,7 +301,9 @@ function applyPartnerOwnerCorrection(documents, commit, at) {
 }
 
 function applyCommit(documents, commit, at) {
-  if (commit.kind === 'partner-owner-correction') return applyPartnerOwnerCorrection(documents, commit, at);
+  if (commit.kind === 'partner-owner-correction' || commit.kind === 'partner-category-submit') {
+    return applyPartnerWrite(documents, commit, at);
+  }
   const {kind, changes} = commit;
   const save = kind === 'record-create';
   requireEvidence((save || kind === 'record-correction') && Array.isArray(changes) &&
