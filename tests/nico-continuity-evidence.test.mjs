@@ -285,3 +285,34 @@ test('signed correction cannot change identity through an underscore collision',
   assert.throws(() => reconcileBusinessWriteWindow(issue(start, end, [event])),
     /HISTORICAL_IDENTITY_CHANGED/);
 });
+
+test('production read-only allowlist accepts only valid point-in-time read selectors', async () => {
+  const base = 'https://firestore.googleapis.com/v1/' + root;
+  const uri = base + '/records?readTime=' + t0;
+  assert.equal(validateSafeCall('GET', uri), true);
+  assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {pageSize: 100, readTime: t0}), true);
+  assert.equal(validateSafeCall('POST', base + '/records/missing:listCollectionIds', {readTime: t0}), true);
+  assert.equal(validateSafeCall('GET', base + '/records?pageSize=100'), true);
+  assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {pageSize: 100}), true);
+  for (const bad of ['2026-02-30T00:00:00Z', '2026-01-01T00:00:00.123456001Z', '2026-01-01T24:00:00Z', '']) {
+    assert.equal(validateSafeCall('GET', base + '/records?readTime=' + bad), false);
+    assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {readTime: bad}), false);
+  }
+  assert.equal(validateSafeCall('GET', uri + '&readTime=' + t0), false);
+  assert.equal(validateSafeCall('GET', uri + '&transaction=x'), false);
+  assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {readTime: t0, transaction: 'x'}), false);
+  assert.equal(validateSafeCall('POST', base + ':commit', {readTime: t0}), false);
+  assert.equal(validateSafeCall('PATCH', base + '/records/example', {readTime: t0}), false);
+  assert.equal(validateSafeCall('DELETE', uri), false);
+  assert.equal(validateSafeCall('GET', uri.replace('firestore.googleapis.com', 'example.com')), false);
+  assert.equal(validateSafeCall('GET', uri.replace(PROJECT, 'other-project')), false);
+  assert.equal(validateSafeCall('GET', base + 'Other/records?readTime=' + t0), false);
+  const inventory = await collectAtReadTime(async (method, url, body) => {
+    assert.equal(validateSafeCall(method, url, body), true);
+    if (url === base + ':listCollectionIds') return {collectionIds: ['records']};
+    if (method === 'GET') return {documents: [{name: root + '/' + a, ...beforeRecord}]};
+    return {collectionIds: []};
+  }, {readTime: t0});
+  assert.equal(inventory.readTime, t0);
+  assert.deepEqual(inventory.documents, [item(a, beforeRecord)]);
+});
