@@ -61,6 +61,36 @@ function recordKey(document) {
   return 'records/' + company + '_' + uid + '_' + day;
 }
 
+function validateRecordIdentity(documents, record, save) {
+  // Existing records may use a legacy ID: the official UI retains their
+  // original document ID. Compare logical identity as separate fields,
+  // not the concatenated key (company/UID may contain underscores).
+  requireEvidence(typeof record?.path === 'string' && /^records\/[^/]+$/.test(record.path)
+    && record.after, 'UNEXPECTED_RECORD_KEY');
+  const key = recordKey(record.after);
+  const sameIdentity = other => ['companyId','uid','date'].every(name =>
+    other?.fields?.[name]?.stringValue === record.after.fields[name].stringValue);
+  const existing = documents.get(record.path);
+  if (save) {
+    requireEvidence(record.path === key, 'UNEXPECTED_RECORD_KEY');
+  } else {
+    requireEvidence(existing && sameIdentity(existing), 'HISTORICAL_IDENTITY_CHANGED');
+    // Only the fields written by persistDailyRecord may change. Unknown
+    // legacy fields and creation metadata are preserved, not normalized.
+    const mutable = new Set([...correctionFields,'reportedAt','updatedByUid','updatedAt']);
+    for (const name of new Set([...Object.keys(existing.fields),...Object.keys(record.after.fields)])) {
+      if (mutable.has(name)) continue;
+      requireEvidence(Object.hasOwn(existing.fields,name) === Object.hasOwn(record.after.fields,name) &&
+        canonical(existing.fields[name]) === canonical(record.after.fields[name]), 'UNEXPECTED_RECORD_FIELD_CHANGE');
+    }
+  }
+  for (const [path, other] of documents) {
+    if (path !== record.path && /^records\/[^/]+$/.test(path)) {
+      requireEvidence(!sameIdentity(other), 'DUPLICATE_LOGICAL_RECORD');
+    }
+  }
+}
+
 function writtenAt(document, commitTime, created) {
   requireEvidence(timeKey(document?.updateTime) === commitTime, 'INVALID_DOCUMENT_VERSION');
   if (created) requireEvidence(timeKey(document?.createTime) === commitTime, 'INVALID_DOCUMENT_CREATION');
@@ -82,7 +112,7 @@ function applyCommit(documents, commit, at) {
   requireEvidence((save || kind === 'record-correction') && Array.isArray(changes) &&
     changes.length === (save ? 1 : 2), 'UNSUPPORTED_BUSINESS_OPERATION');
   const [record, history] = changes;
-  requireEvidence(record?.after && record.path === recordKey(record.after), 'UNEXPECTED_RECORD_KEY');
+  validateRecordIdentity(documents, record, save);
   const existing = documents.get(record.path);
   writtenAt(record.after, at, save);
   if (save) {
@@ -90,8 +120,7 @@ function applyCommit(documents, commit, at) {
   } else {
     requireEvidence(existing && record.before && canonical(existing) === canonical(record.before),
       'RECORD_VERSION_MISMATCH');
-    requireEvidence(recordKey(existing) === record.path &&
-      timeKey(existing.createTime) === timeKey(record.after.createTime) &&
+    requireEvidence(timeKey(existing.createTime) === timeKey(record.after.createTime) &&
       canonical(existing.fields.createdByUid ?? null) === canonical(record.after.fields.createdByUid ?? null),
       'HISTORICAL_IDENTITY_CHANGED');
     requireEvidence(typeof history?.path === 'string' && /^recordCorrections\/[^/]+$/.test(history.path) &&
