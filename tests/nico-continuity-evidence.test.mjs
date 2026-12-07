@@ -228,3 +228,60 @@ test('Firestore emulator commits concurrent saves and corrections without duplic
       .map((entry, index) => ({...entry, sequence: index + 1}));
     assert.equal(reconcileBusinessWriteWindow(issue(begin, end, stream)).authorizedCommits, 2);
   });
+
+
+// Regression against the fixed official UI's persistDailyRecord: an existing
+// record may retain a legacy document ID, even though new saves use a fixed key.
+test('signed correction preserves a legacy record ID and unknown fields', () => {
+  const legacy = 'records/legacy-document';
+  const initial = structuredClone(beforeRecord);
+  initial.fields.legacyNote = string('keep');
+  const updated = structuredClone(corrected);
+  updated.fields.legacyNote = string('keep');
+  const audit = structuredClone(history);
+  audit.fields.recordId = string(legacy.split('/')[1]);
+  const start = snapshot(t0, [item(legacy, initial), item(product, baselineProduct)]);
+  const end = snapshot(t3, [item(legacy, updated), item(product, baselineProduct), item(h, audit)]);
+  const event = {...commits[1], sequence: 1, changes: [
+    {path: legacy, before: initial, after: updated}, {path: h, before: null, after: audit}
+  ]};
+  assert.equal(reconcileBusinessWriteWindow(issue(start, end, [event])).authorizedCommits, 1);
+  for (const change of ['remove', 'modify', 'add']) {
+    const altered = structuredClone(updated);
+    if (change === 'remove') delete altered.fields.legacyNote;
+    if (change === 'modify') altered.fields.legacyNote = string('changed');
+    if (change === 'add') altered.fields.priceOverride = num(999);
+    const bad = {...event, changes: [{path: legacy, before: initial, after: altered}, event.changes[1]]};
+    const badEnd = snapshot(t3, [item(legacy, altered), item(product, baselineProduct), item(h, audit)]);
+    assert.throws(() => reconcileBusinessWriteWindow(issue(start, badEnd, [bad])),
+      /UNEXPECTED_RECORD_FIELD_CHANGE/);
+  }
+});
+
+test('signed create cannot duplicate an existing logical record with a legacy ID', () => {
+  const oldB = 'records/legacy-b';
+  const previous = record('b', 1, t0);
+  const start = snapshot(t0, [item(oldB, previous), item(product, baselineProduct)]);
+  const end = snapshot(t3, [...start.documents, item(b, newRecord)]);
+  assert.throws(() => reconcileBusinessWriteWindow(issue(start, end, [commits[0]])),
+    /DUPLICATE_LOGICAL_RECORD/);
+});
+
+test('signed correction cannot change identity through an underscore collision', () => {
+  const collision = 'records/shop_a_b_2026-01-01';
+  const initial = record('b', 1, beforeRecord.createTime);
+  initial.fields.companyId = string('shop_a');
+  const updated = record('a_b', 2, initial.createTime, t2);
+  updated.fields.createdByUid = initial.fields.createdByUid;
+  const audit = structuredClone(history);
+  audit.fields.recordId = string(collision.split('/')[1]);
+  audit.fields.recordUid = string('a_b');
+  audit.fields.changedByUid = string('a_b');
+  const start = snapshot(t0, [item(collision, initial), item(product, baselineProduct)]);
+  const end = snapshot(t3, [item(collision, updated), item(h, audit), item(product, baselineProduct)]);
+  const event = {...commits[1], sequence: 1, changes: [
+    {path: collision, before: initial, after: updated}, {path: h, before: null, after: audit}
+  ]};
+  assert.throws(() => reconcileBusinessWriteWindow(issue(start, end, [event])),
+    /HISTORICAL_IDENTITY_CHANGED/);
+});
