@@ -316,3 +316,49 @@ test('production read-only allowlist accepts only valid point-in-time read selec
   assert.equal(inventory.readTime, t0);
   assert.deepEqual(inventory.documents, [item(a, beforeRecord)]);
 });
+
+test('signed partner owner correction reconciles entry, daily aggregate and append-only audit', () => {
+  const categories = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const counts = n => ({mapValue:{fields:Object.fromEntries(categories.map(k=>[k,num(k==='NURO'?n:0)]))}});
+  const empty = {mapValue:{}};
+  const stamp = {timestampValue:t2};
+  const identity = {companyId:string('partner'),hubCompanyId:string('hub'),staffId:string('staff'),date:string('2026-01-01')};
+  const row = {...identity,counts:counts(1),totalCount:num(1),version:num(1),privateCounts:empty,
+    privateTotalCount:num(0),staffNameSnapshot:string('Staff'),teamIdSnapshot:{nullValue:null},
+    workLocation:string(''),updatedByUid:string('staff'),updatedAt:{timestampValue:t0}};
+  const next = {...row,counts:counts(2),totalCount:num(2),version:num(2),updatedByUid:string('owner'),updatedAt:stamp};
+  const daily = {source:string('staff-entries-v1'),hubCompanyId:string('hub'),partnerCompanyId:string('partner'),
+    date:identity.date,partnerName:string('Partner'),counts:counts(5),totalCount:num(5),updatedAt:{timestampValue:t0}};
+  const updatedDaily = {...daily,counts:counts(6),totalCount:num(6),updatedAt:stamp};
+  const audit = {...next,previousCounts:row.counts,previousPrivateCounts:empty,correctionReason:string('count adjustment'),
+    correctedByOwnerUid:string('owner'),correctionKind:string('hub_owner_existing_count_v3'),createdAt:stamp};
+  const doc = (fields,createTime=t0,updateTime=t2)=>({fields,createTime,updateTime});
+  const entry = 'companies/partner/partnerWorkEntries/2026-01-01__staff';
+  const summary = 'companies/hub/partnerWorkCountDays/2026-01-01/reports/partner';
+  const history = 'companies/partner/partnerWorkAudits/2026-01-01__staff__v2';
+  const baseline = [{path:entry,value:doc(row,t0,t0)},{path:summary,value:doc(daily,t0,t0)},item(product,baselineProduct)];
+  const start = snapshot(t0,baseline);
+  const baseChanges = [{path:entry,before:baseline[0].value,after:doc(next)},
+    {path:summary,before:baseline[1].value,after:doc(updatedDaily)},
+    {path:history,before:null,after:doc(audit,t2,t2)}];
+  const run = edit => {
+    const changes = structuredClone(baseChanges); edit(changes);
+    const final = new Map(baseline.map(x=>[x.path,x.value]));
+    for(const change of changes)final.set(change.path,change.after);
+    return reconcileBusinessWriteWindow(issue(start,snapshot(t3,[...final].map(([path,value])=>({path,value}))),
+      [{sequence:1,id:'partner-correction',committedAt:t2,kind:'partner-owner-correction',changes}]));
+  };
+  assert.equal(run(()=>{}).authorizedCommits,1);
+  for(const edit of [
+    a=>a.pop(),
+    a=>a[0].after.fields.version=num(3),
+    a=>a[0].after.fields.price=num(1),
+    a=>a[0].after.fields.privateCounts={mapValue:{fields:{custom:num(1)}}},
+    a=>{a[1].after.fields.counts=counts(7);a[1].after.fields.totalCount=num(7)},
+    a=>a[2].after.fields.previousCounts=counts(0),
+    a=>a[2].after.fields.correctedByOwnerUid=string('other'),
+    a=>a[1].path='companies/other/partnerWorkCountDays/2026-01-01/reports/partner',
+    a=>a[0].after.fields.teamIdSnapshot=string('other'),
+    a=>a[2].after.updateTime=t1
+  ])assert.throws(()=>run(edit),/CONTINUITY_/);
+});
