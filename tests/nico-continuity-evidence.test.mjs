@@ -228,3 +228,137 @@ test('Firestore emulator commits concurrent saves and corrections without duplic
       .map((entry, index) => ({...entry, sequence: index + 1}));
     assert.equal(reconcileBusinessWriteWindow(issue(begin, end, stream)).authorizedCommits, 2);
   });
+
+
+// Regression against the fixed official UI's persistDailyRecord: an existing
+// record may retain a legacy document ID, even though new saves use a fixed key.
+test('signed correction preserves a legacy record ID and unknown fields', () => {
+  const legacy = 'records/legacy-document';
+  const initial = structuredClone(beforeRecord);
+  initial.fields.legacyNote = string('keep');
+  const updated = structuredClone(corrected);
+  updated.fields.legacyNote = string('keep');
+  const audit = structuredClone(history);
+  audit.fields.recordId = string(legacy.split('/')[1]);
+  const start = snapshot(t0, [item(legacy, initial), item(product, baselineProduct)]);
+  const end = snapshot(t3, [item(legacy, updated), item(product, baselineProduct), item(h, audit)]);
+  const event = {...commits[1], sequence: 1, changes: [
+    {path: legacy, before: initial, after: updated}, {path: h, before: null, after: audit}
+  ]};
+  assert.equal(reconcileBusinessWriteWindow(issue(start, end, [event])).authorizedCommits, 1);
+  for (const change of ['remove', 'modify', 'add']) {
+    const altered = structuredClone(updated);
+    if (change === 'remove') delete altered.fields.legacyNote;
+    if (change === 'modify') altered.fields.legacyNote = string('changed');
+    if (change === 'add') altered.fields.priceOverride = num(999);
+    const bad = {...event, changes: [{path: legacy, before: initial, after: altered}, event.changes[1]]};
+    const badEnd = snapshot(t3, [item(legacy, altered), item(product, baselineProduct), item(h, audit)]);
+    assert.throws(() => reconcileBusinessWriteWindow(issue(start, badEnd, [bad])),
+      /UNEXPECTED_RECORD_FIELD_CHANGE/);
+  }
+});
+
+test('signed create cannot duplicate an existing logical record with a legacy ID', () => {
+  const oldB = 'records/legacy-b';
+  const previous = record('b', 1, t0);
+  const start = snapshot(t0, [item(oldB, previous), item(product, baselineProduct)]);
+  const end = snapshot(t3, [...start.documents, item(b, newRecord)]);
+  assert.throws(() => reconcileBusinessWriteWindow(issue(start, end, [commits[0]])),
+    /DUPLICATE_LOGICAL_RECORD/);
+});
+
+test('signed correction cannot change identity through an underscore collision', () => {
+  const collision = 'records/shop_a_b_2026-01-01';
+  const initial = record('b', 1, beforeRecord.createTime);
+  initial.fields.companyId = string('shop_a');
+  const updated = record('a_b', 2, initial.createTime, t2);
+  updated.fields.createdByUid = initial.fields.createdByUid;
+  const audit = structuredClone(history);
+  audit.fields.recordId = string(collision.split('/')[1]);
+  audit.fields.recordUid = string('a_b');
+  audit.fields.changedByUid = string('a_b');
+  const start = snapshot(t0, [item(collision, initial), item(product, baselineProduct)]);
+  const end = snapshot(t3, [item(collision, updated), item(h, audit), item(product, baselineProduct)]);
+  const event = {...commits[1], sequence: 1, changes: [
+    {path: collision, before: initial, after: updated}, {path: h, before: null, after: audit}
+  ]};
+  assert.throws(() => reconcileBusinessWriteWindow(issue(start, end, [event])),
+    /HISTORICAL_IDENTITY_CHANGED/);
+});
+
+test('production read-only allowlist accepts only valid point-in-time read selectors', async () => {
+  const base = 'https://firestore.googleapis.com/v1/' + root;
+  const uri = base + '/records?readTime=' + t0;
+  assert.equal(validateSafeCall('GET', uri), true);
+  assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {pageSize: 100, readTime: t0}), true);
+  assert.equal(validateSafeCall('POST', base + '/records/missing:listCollectionIds', {readTime: t0}), true);
+  assert.equal(validateSafeCall('GET', base + '/records?pageSize=100'), true);
+  assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {pageSize: 100}), true);
+  for (const bad of ['2026-02-30T00:00:00Z', '2026-01-01T00:00:00.123456001Z', '2026-01-01T24:00:00Z', '']) {
+    assert.equal(validateSafeCall('GET', base + '/records?readTime=' + bad), false);
+    assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {readTime: bad}), false);
+  }
+  assert.equal(validateSafeCall('GET', uri + '&readTime=' + t0), false);
+  assert.equal(validateSafeCall('GET', uri + '&transaction=x'), false);
+  assert.equal(validateSafeCall('POST', base + ':listCollectionIds', {readTime: t0, transaction: 'x'}), false);
+  assert.equal(validateSafeCall('POST', base + ':commit', {readTime: t0}), false);
+  assert.equal(validateSafeCall('PATCH', base + '/records/example', {readTime: t0}), false);
+  assert.equal(validateSafeCall('DELETE', uri), false);
+  assert.equal(validateSafeCall('GET', uri.replace('firestore.googleapis.com', 'example.com')), false);
+  assert.equal(validateSafeCall('GET', uri.replace(PROJECT, 'other-project')), false);
+  assert.equal(validateSafeCall('GET', base + 'Other/records?readTime=' + t0), false);
+  const inventory = await collectAtReadTime(async (method, url, body) => {
+    assert.equal(validateSafeCall(method, url, body), true);
+    if (url === base + ':listCollectionIds') return {collectionIds: ['records']};
+    if (method === 'GET') return {documents: [{name: root + '/' + a, ...beforeRecord}]};
+    return {collectionIds: []};
+  }, {readTime: t0});
+  assert.equal(inventory.readTime, t0);
+  assert.deepEqual(inventory.documents, [item(a, beforeRecord)]);
+});
+
+test('signed partner owner correction reconciles entry, daily aggregate and append-only audit', () => {
+  const categories = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const counts = n => ({mapValue:{fields:Object.fromEntries(categories.map(k=>[k,num(k==='NURO'?n:0)]))}});
+  const empty = {mapValue:{}};
+  const stamp = {timestampValue:t2};
+  const identity = {companyId:string('partner'),hubCompanyId:string('hub'),staffId:string('staff'),date:string('2026-01-01')};
+  const row = {...identity,counts:counts(1),totalCount:num(1),version:num(1),privateCounts:empty,
+    privateTotalCount:num(0),staffNameSnapshot:string('Staff'),teamIdSnapshot:{nullValue:null},
+    workLocation:string(''),updatedByUid:string('staff'),updatedAt:{timestampValue:t0}};
+  const next = {...row,counts:counts(2),totalCount:num(2),version:num(2),updatedByUid:string('owner'),updatedAt:stamp};
+  const daily = {source:string('staff-entries-v1'),hubCompanyId:string('hub'),partnerCompanyId:string('partner'),
+    date:identity.date,partnerName:string('Partner'),counts:counts(5),totalCount:num(5),updatedAt:{timestampValue:t0}};
+  const updatedDaily = {...daily,counts:counts(6),totalCount:num(6),updatedAt:stamp};
+  const audit = {...next,previousCounts:row.counts,previousPrivateCounts:empty,correctionReason:string('count adjustment'),
+    correctedByOwnerUid:string('owner'),correctionKind:string('hub_owner_existing_count_v3'),createdAt:stamp};
+  const doc = (fields,createTime=t0,updateTime=t2)=>({fields,createTime,updateTime});
+  const entry = 'companies/partner/partnerWorkEntries/2026-01-01__staff';
+  const summary = 'companies/hub/partnerWorkCountDays/2026-01-01/reports/partner';
+  const history = 'companies/partner/partnerWorkAudits/2026-01-01__staff__v2';
+  const baseline = [{path:entry,value:doc(row,t0,t0)},{path:summary,value:doc(daily,t0,t0)},item(product,baselineProduct)];
+  const start = snapshot(t0,baseline);
+  const baseChanges = [{path:entry,before:baseline[0].value,after:doc(next)},
+    {path:summary,before:baseline[1].value,after:doc(updatedDaily)},
+    {path:history,before:null,after:doc(audit,t2,t2)}];
+  const run = edit => {
+    const changes = structuredClone(baseChanges); edit(changes);
+    const final = new Map(baseline.map(x=>[x.path,x.value]));
+    for(const change of changes)final.set(change.path,change.after);
+    return reconcileBusinessWriteWindow(issue(start,snapshot(t3,[...final].map(([path,value])=>({path,value}))),
+      [{sequence:1,id:'partner-correction',committedAt:t2,kind:'partner-owner-correction',changes}]));
+  };
+  assert.equal(run(()=>{}).authorizedCommits,1);
+  for(const edit of [
+    a=>a.pop(),
+    a=>a[0].after.fields.version=num(3),
+    a=>a[0].after.fields.price=num(1),
+    a=>a[0].after.fields.privateCounts={mapValue:{fields:{custom:num(1)}}},
+    a=>{a[1].after.fields.counts=counts(7);a[1].after.fields.totalCount=num(7)},
+    a=>a[2].after.fields.previousCounts=counts(0),
+    a=>a[2].after.fields.correctedByOwnerUid=string('other'),
+    a=>a[1].path='companies/other/partnerWorkCountDays/2026-01-01/reports/partner',
+    a=>a[0].after.fields.teamIdSnapshot=string('other'),
+    a=>a[2].after.updateTime=t1
+  ])assert.throws(()=>run(edit),/CONTINUITY_/);
+});

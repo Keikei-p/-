@@ -30,19 +30,29 @@ function safeApiPath(resource){
   if(!resource.startsWith(ROOT))throw Error("Unexpected Firestore resource");
   return resource.split("/").map(encodeURIComponent).join("/");
 }
+function validReadTime(value){
+  if(typeof value!=="string")return false;
+  const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value);
+  if(!m || (m[2]??"").padEnd(9,"0").slice(6)!=="000")return false;
+  const epoch=Date.parse(m[1]+"Z");
+  return Number.isFinite(epoch)&&new Date(epoch).toISOString().startsWith(m[1]+".");
+}
 export function validateSafeCall(method,uri,body){
   const u=new URL(uri);
   if(u.origin!=="https://firestore.googleapis.com" ||
-    !u.pathname.startsWith("/v1/projects/"+PROJECT+"/databases/(default)/documents") ||
+    !(u.pathname==="/v1/"+ROOT || u.pathname.startsWith("/v1/"+ROOT+"/") || u.pathname==="/v1/"+ROOT+":listCollectionIds") ||
     u.username || u.password || u.hash)return false;
   if(method==="GET"){
     if(u.pathname.includes(":") || body!==undefined)return false;
-    if([...u.searchParams.keys()].some(k=>!["pageSize","pageToken","showMissing"].includes(k)))return false;
+    if([...u.searchParams.keys()].some(k=>!["pageSize","pageToken","showMissing","readTime"].includes(k)))return false;
+    const times=u.searchParams.getAll("readTime");
+    if(times.length>1 || (times.length===1&&!validReadTime(times[0])))return false;
     return true;
   }
   if(method==="POST" && u.pathname.endsWith(":listCollectionIds") &&
     u.search==="" && body && typeof body==="object" && !Array.isArray(body) &&
-    Object.keys(body).every(k=>["pageSize","pageToken"].includes(k)))return true;
+    Object.keys(body).every(k=>["pageSize","pageToken","readTime"].includes(k)) &&
+    (!Object.hasOwn(body,"readTime") || validReadTime(body.readTime)))return true;
   return false;
 }
 function assertSafe(method,uri,body){

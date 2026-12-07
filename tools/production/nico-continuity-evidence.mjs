@@ -61,6 +61,36 @@ function recordKey(document) {
   return 'records/' + company + '_' + uid + '_' + day;
 }
 
+function validateRecordIdentity(documents, record, save) {
+  // Existing records may use a legacy ID: the official UI retains their
+  // original document ID. Compare logical identity as separate fields,
+  // not the concatenated key (company/UID may contain underscores).
+  requireEvidence(typeof record?.path === 'string' && /^records\/[^/]+$/.test(record.path)
+    && record.after, 'UNEXPECTED_RECORD_KEY');
+  const key = recordKey(record.after);
+  const sameIdentity = other => ['companyId','uid','date'].every(name =>
+    other?.fields?.[name]?.stringValue === record.after.fields[name].stringValue);
+  const existing = documents.get(record.path);
+  if (save) {
+    requireEvidence(record.path === key, 'UNEXPECTED_RECORD_KEY');
+  } else {
+    requireEvidence(existing && sameIdentity(existing), 'HISTORICAL_IDENTITY_CHANGED');
+    // Only the fields written by persistDailyRecord may change. Unknown
+    // legacy fields and creation metadata are preserved, not normalized.
+    const mutable = new Set([...correctionFields,'reportedAt','updatedByUid','updatedAt']);
+    for (const name of new Set([...Object.keys(existing.fields),...Object.keys(record.after.fields)])) {
+      if (mutable.has(name)) continue;
+      requireEvidence(Object.hasOwn(existing.fields,name) === Object.hasOwn(record.after.fields,name) &&
+        canonical(existing.fields[name]) === canonical(record.after.fields[name]), 'UNEXPECTED_RECORD_FIELD_CHANGE');
+    }
+  }
+  for (const [path, other] of documents) {
+    if (path !== record.path && /^records\/[^/]+$/.test(path)) {
+      requireEvidence(!sameIdentity(other), 'DUPLICATE_LOGICAL_RECORD');
+    }
+  }
+}
+
 function writtenAt(document, commitTime, created) {
   requireEvidence(timeKey(document?.updateTime) === commitTime, 'INVALID_DOCUMENT_VERSION');
   if (created) requireEvidence(timeKey(document?.createTime) === commitTime, 'INVALID_DOCUMENT_CREATION');
@@ -76,13 +106,141 @@ function matchesCorrectionSide(history, side, document) {
     });
 }
 
+function applyPartnerOwnerCorrection(documents, commit, at) {
+  // Structural reconciliation of the reviewed service's three-document
+  // transaction. Authentication and product-policy authorization must be
+  // established independently by the trusted issuer, not by these fields.
+  const ok = (condition, reason) => requireEvidence(condition, 'PARTNER_' + reason);
+  const same = (a,b) => canonical(a) === canonical(b);
+  const fields = v => v?.fields;
+  const integer = (v, max = Number.MAX_SAFE_INTEGER) => {
+    const raw = v?.integerValue;
+    const n = Number(raw);
+    ok(typeof raw === 'string' && /^(0|[1-9]\d*)$/.test(raw) &&
+      Number.isSafeInteger(n) && n >= 0 && n <= max, 'INVALID_COUNT');
+    return n;
+  };
+  const wire = n => ({integerValue:String(n)});
+  const map = x => ({mapValue:Object.keys(x).length ? {fields:Object.fromEntries(Object.entries(x).map(([k,v])=>[k,wire(v)]))} : {}});
+  const keys = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const splitKeys = ['SB光','SB AIR','旧未分類'];
+  const sum = x => {
+    const n = Object.values(x).reduce((a,b)=>a+b,0);
+    ok(Number.isSafeInteger(n) && n>=0,'INVALID_TOTAL');
+    return n;
+  };
+  const counts = (v, names, limit, max, idPattern) => {
+    const x = v?.mapValue;
+    ok(x && typeof x === 'object' && !Array.isArray(x) &&
+      Object.keys(x).every(k=>k==='fields'), 'INVALID_LEDGER');
+    const entries = Object.entries(x.fields ?? {});
+    ok(entries.length<=limit && (!names || same(entries.map(([k])=>k).sort(),[...names].sort())) &&
+      entries.every(([k])=>!['__proto__','constructor','prototype'].includes(k) &&
+        (!idPattern || idPattern.test(k))),'INVALID_LEDGER_KEYS');
+    return Object.fromEntries(entries.map(([k,n])=>[k,integer(n,max)]));
+  };
+  const ledger = (x,name,total,names,limit,max,idPattern) => {
+    const value = counts(x[name],names,limit,max,idPattern);
+    ok(sum(value)===integer(x[total]),'TOTAL_MISMATCH');
+    return value;
+  };
+  const nullable = v => v===undefined || Object.hasOwn(v,'nullValue');
+  const split = (v,n) => {
+    const result = nullable(v) ? {'SB光':0,'SB AIR':0,'旧未分類':n} : counts(v,splitKeys,3,Number.MAX_SAFE_INTEGER);
+    ok(sum(result)===n,'SPLIT_TOTAL_MISMATCH');return result;
+  };
+  const delta = (daily,prior,next,limit=Number.MAX_SAFE_INTEGER) => {
+    const result={...daily};
+    for(const k of new Set([...Object.keys(prior),...Object.keys(next)])){
+      const n=(daily[k]??0)-(prior[k]??0)+(next[k]??0);
+      ok((daily[k]??0)>=(prior[k]??0)&&Number.isSafeInteger(n)&&n>=0&&n<=limit,'AGGREGATE_DELTA_MISMATCH');
+      result[k]=n;
+    }
+    return result;
+  };
+  const individual = (x,aggregate) => {
+    if(!Object.hasOwn(x,'ownerProductCounts')&&!Object.hasOwn(x,'ownerProductTotalCount'))return {};
+    const v=ledger(x,'ownerProductCounts','ownerProductTotalCount',null,aggregate?1000:200,aggregate?Number.MAX_SAFE_INTEGER:9999,/^[A-Za-z0-9_:-]{1,200}$/);
+    ok(Object.keys(v).every(k=>!k.startsWith('legacyPartnerSku:')&&!k.startsWith('partnerPrivate:')),'INVALID_INDIVIDUAL_KEY');
+    return v;
+  };
+  ok(Array.isArray(commit.changes)&&commit.changes.length===3,'ATOMIC_GROUP_REQUIRED');
+  const [entry,summary,audit]=commit.changes;
+  for(const c of [entry,summary]){
+    const prior=documents.get(c.path);
+    ok(prior&&c.before&&c.after&&same(prior,c.before),'VERSION_MISMATCH');
+    writtenAt(c.after,at,false);
+    ok(timeKey(prior.createTime)===timeKey(c.after.createTime),'CREATION_CHANGED');
+  }
+  const old=fields(entry.before), next=fields(entry.after), daily=fields(summary.before), afterDaily=fields(summary.after), h=fields(audit.after);
+  ok(old&&next&&daily&&afterDaily&&h,'INVALID_FIELDS');
+  const partner=stringField(entry.before,'companyId'),hub=stringField(entry.before,'hubCompanyId'),staff=stringField(entry.before,'staffId'),day=stringField(entry.before,'date');
+  ok([partner,hub,staff].every(k=>/^[A-Za-z0-9_-]{1,128}$/.test(k))&&hub!==partner&&/^\d{4}-\d{2}-\d{2}$/.test(day)&&
+    entry.path===`companies/${partner}/partnerWorkEntries/${day}__${staff}`&&
+    summary.path===`companies/${hub}/partnerWorkCountDays/${day}/reports/${partner}`,'PATH_MISMATCH');
+  ok(daily.source?.stringValue==='staff-entries-v1'&&daily.companyId===undefined&&
+    daily.hubCompanyId?.stringValue===hub&&daily.partnerCompanyId?.stringValue===partner&&daily.date?.stringValue===day,'SUMMARY_IDENTITY');
+  const version=integer(old.version,998)+1;
+  ok(version>=2&&integer(next.version,999)===version&&audit.path===`companies/${partner}/partnerWorkAudits/${day}__${staff}__v${version}`&&
+    audit.before===null&&!documents.has(audit.path),'AUDIT_ID_OR_VERSION');
+  writtenAt(audit.after,at,true);
+  const prior=ledger(old,'counts','totalCount',keys,9,9999), following=ledger(next,'counts','totalCount',keys,9,9999);
+  const combined=ledger(daily,'counts','totalCount',keys,9,2000000);
+  const combinedNext=delta(combined,prior,following,2000000);
+  ok(same(ledger(afterDaily,'counts','totalCount',keys,9,2000000),combinedNext),'AGGREGATE_DELTA_MISMATCH');
+  const privateCounts=counts(old.privateCounts??{mapValue:{}},null,100,9999,/^[A-Za-z0-9_-]{1,128}$/);
+  ok(sum(privateCounts)===integer(old.privateTotalCount??wire(0)),'PRIVATE_TOTAL_MISMATCH');
+  const oldSplit=split(old.sbBreakdown,prior['SB光・AIR']);
+  const newSplit={...oldSplit,'旧未分類':following['SB光・AIR']-oldSplit['SB光']-oldSplit['SB AIR']};
+  ok(newSplit['旧未分類']>=0,'SPLIT_HISTORY_CHANGED');
+  const tracked=!nullable(old.sbBreakdown)||!nullable(daily.sbBreakdown);
+  const stamp=next.updatedAt;
+  ok(stamp?.timestampValue&&timeKey(stamp.timestampValue)===at,'INVALID_STAMP');
+  const actor=stringField(entry.after,'updatedByUid');
+  const hasIndividual=Object.hasOwn(old,'ownerProductCounts')||Object.hasOwn(old,'ownerProductTotalCount')||
+    Object.hasOwn(next,'ownerProductCounts')||Object.hasOwn(next,'ownerProductTotalCount');
+  const oldIndividual=individual(old,false),newIndividual=individual(next,false);
+  const patch={counts:next.counts,totalCount:next.totalCount,version:wire(version),updatedByUid:{stringValue:actor},updatedAt:stamp};
+  const summaryPatch={counts:afterDaily.counts,totalCount:afterDaily.totalCount,updatedAt:stamp};
+  const historyPatch={};
+  if(!nullable(old.sbBreakdown))patch.sbBreakdown=map(newSplit);
+  if(tracked){
+    const expected=delta(split(daily.sbBreakdown,combined['SB光・AIR']),oldSplit,newSplit);
+    ok(sum(expected)===combinedNext['SB光・AIR'],'SPLIT_TOTAL_MISMATCH');
+    summaryPatch.sbBreakdown=map(expected);
+    historyPatch.previousSbBreakdown=map(oldSplit);historyPatch.sbBreakdown=map(newSplit);
+  }
+  if(hasIndividual){
+    ok(same(prior,following)&&!same(oldIndividual,newIndividual),'INDIVIDUAL_LEGACY_CHANGE');
+    const expected=delta(individual(daily,true),oldIndividual,newIndividual);
+    ok(Object.keys(expected).length<=1000&&same(individual(afterDaily,true),expected),'INDIVIDUAL_AGGREGATE_MISMATCH');
+    patch.ownerProductCounts=next.ownerProductCounts;patch.ownerProductTotalCount=next.ownerProductTotalCount;
+    summaryPatch.ownerProductCounts=afterDaily.ownerProductCounts;summaryPatch.ownerProductTotalCount=afterDaily.ownerProductTotalCount;
+    historyPatch.ownerProductCounts=map(newIndividual);historyPatch.ownerProductTotalCount=wire(sum(newIndividual));
+    historyPatch.previousOwnerProductCounts=map(oldIndividual);
+  }else ok(!same(prior,following),'NO_CORRECTION');
+  ok(same(next,{...old,...patch})&&same(afterDaily,{...daily,...summaryPatch}),'UNEXPECTED_FIELD_CHANGE');
+  const reason=h.correctionReason?.stringValue;
+  const money=/(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
+  ok(typeof reason==='string'&&reason.trim()===reason&&reason.length>=6&&reason.length<=120&&!/[\x00-\x1f\x7f]/.test(reason)&&!money.test(reason.normalize('NFKC')),'INVALID_REASON');
+  const expectedHistory={companyId:old.companyId,hubCompanyId:old.hubCompanyId,staffId:old.staffId,date:old.date,
+    staffNameSnapshot:old.staffNameSnapshot??{nullValue:null},teamIdSnapshot:old.teamIdSnapshot??{nullValue:null},
+    workLocation:old.workLocation??{stringValue:''},counts:next.counts,totalCount:next.totalCount,version:wire(version),
+    privateCounts:map(privateCounts),privateTotalCount:wire(sum(privateCounts)),updatedByUid:patch.updatedByUid,updatedAt:stamp,
+    previousCounts:old.counts,previousPrivateCounts:map(privateCounts),...historyPatch,correctionReason:h.correctionReason,
+    correctedByOwnerUid:patch.updatedByUid,correctionKind:{stringValue:'hub_owner_existing_count_v3'},createdAt:stamp};
+  ok(same(h,expectedHistory),'AUDIT_CONTENT_MISMATCH');
+  for(const c of commit.changes)documents.set(c.path,c.after);
+}
+
 function applyCommit(documents, commit, at) {
+  if (commit.kind === 'partner-owner-correction') return applyPartnerOwnerCorrection(documents, commit, at);
   const {kind, changes} = commit;
   const save = kind === 'record-create';
   requireEvidence((save || kind === 'record-correction') && Array.isArray(changes) &&
     changes.length === (save ? 1 : 2), 'UNSUPPORTED_BUSINESS_OPERATION');
   const [record, history] = changes;
-  requireEvidence(record?.after && record.path === recordKey(record.after), 'UNEXPECTED_RECORD_KEY');
+  validateRecordIdentity(documents, record, save);
   const existing = documents.get(record.path);
   writtenAt(record.after, at, save);
   if (save) {
@@ -90,8 +248,7 @@ function applyCommit(documents, commit, at) {
   } else {
     requireEvidence(existing && record.before && canonical(existing) === canonical(record.before),
       'RECORD_VERSION_MISMATCH');
-    requireEvidence(recordKey(existing) === record.path &&
-      timeKey(existing.createTime) === timeKey(record.after.createTime) &&
+    requireEvidence(timeKey(existing.createTime) === timeKey(record.after.createTime) &&
       canonical(existing.fields.createdByUid ?? null) === canonical(record.after.fields.createdByUid ?? null),
       'HISTORICAL_IDENTITY_CHANGED');
     requireEvidence(typeof history?.path === 'string' && /^recordCorrections\/[^/]+$/.test(history.path) &&
