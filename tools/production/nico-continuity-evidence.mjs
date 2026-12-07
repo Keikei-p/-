@@ -167,7 +167,8 @@ function applyPartnerWrite(documents, commit, at) {
   };
   ok(Array.isArray(commit.changes)&&commit.changes.length===3,'ATOMIC_GROUP_REQUIRED');
   const [entry,summary,audit]=commit.changes;
-  if (commit.kind === 'partner-category-submit') {
+  if (commit.kind === 'partner-category-submit' || commit.kind === 'partner-individual-submit') {
+    const isIndividual=commit.kind==='partner-individual-submit';
     const old = fields(entry.before), next = fields(entry.after);
     const daily = fields(summary.before), nextDaily = fields(summary.after);
     const history = fields(audit.after);
@@ -193,8 +194,27 @@ function applyPartnerWrite(documents, commit, at) {
     const privateCounts=ledger(next,'privateCounts','privateTotalCount',null,100,9999,id);
     const priorPrivate=counts(old?.privateCounts??{mapValue:{}},null,100,9999,id);
     ok(Object.keys(priorPrivate).every(key=>Object.hasOwn(privateCounts,key)),'PRIVATE_HISTORY_CHANGED');
-    ok(![old,next].some(row=>row && (Object.hasOwn(row,'ownerProductCounts')||
-      Object.hasOwn(row,'ownerProductTotalCount'))),'INDIVIDUAL_SUBMISSION_NOT_SUPPORTED');
+    const hasIndividual=row=>!!row&&(Object.hasOwn(row,'ownerProductCounts')||Object.hasOwn(row,'ownerProductTotalCount'));
+    const individualRow={}, individualSummary={}, individualAudit={};
+    if(isIndividual){
+      // The original nine-category and private ledgers are not edited by
+      // individual input. The signed issuer must separately verify publication
+      // policy and the authenticated actor, including preserved OFF counts.
+      ok(same(previous,incoming)&&same(priorPrivate,privateCounts),'INDIVIDUAL_LEGACY_CHANGE');
+      ok(hasIndividual(next),'INDIVIDUAL_LEDGER_REQUIRED');
+      const oldIndividual=individual(old??{},false),newIndividual=individual(next,false);
+      ok(Object.keys(oldIndividual).every(key=>Object.hasOwn(newIndividual,key)),'INDIVIDUAL_HISTORY_REMOVED');
+      const expected=delta(individual(daily??{},true),oldIndividual,newIndividual);
+      ok(Object.keys(expected).length<=1000&&hasIndividual(nextDaily)&&same(individual(nextDaily,true),expected),'INDIVIDUAL_AGGREGATE_MISMATCH');
+      const changed=Object.entries(newIndividual).some(([key,n])=>(oldIndividual[key]??0)!==n);
+      ok(!old||!hasIndividual(old)||changed||
+        !same(next.workLocation,old.workLocation??{stringValue:''}),'INDIVIDUAL_NO_WRITE_EXPECTED');
+      Object.assign(individualRow,{ownerProductCounts:map(newIndividual),ownerProductTotalCount:wire(sum(newIndividual))});
+      Object.assign(individualSummary,{ownerProductCounts:map(expected),ownerProductTotalCount:wire(sum(expected))});
+      individualAudit.previousOwnerProductCounts=map(oldIndividual);
+    }else{
+      ok(![old,next].some(hasIndividual),'INDIVIDUAL_SUBMISSION_NOT_SUPPORTED');
+    }
     const version=old?integer(old.version,998)+1:1;
     ok(integer(next.version,999)===version && audit.before===null && !documents.has(audit.path) &&
       audit.path===`companies/${company}/partnerWorkAudits/${day}__${staff}__v${version}`,'AUDIT_ID_OR_VERSION');
@@ -224,11 +244,11 @@ function applyPartnerWrite(documents, commit, at) {
     const row={...identity,counts:next.counts,totalCount:next.totalCount,privateCounts:map(privateCounts),
       privateTotalCount:wire(sum(privateCounts)),version:wire(version),staffNameSnapshot:name,teamIdSnapshot:team,
       workLocation:next.workLocation,updatedByUid:{stringValue:actor},updatedAt:stamp,
-      ...(!nullable(old?.sbBreakdown)?{sbBreakdown:map(newSplit)}:{})};
+      ...(!nullable(old?.sbBreakdown)?{sbBreakdown:map(newSplit)}:{}),...individualRow};
     const summaryRow={...dailyIdentity,partnerName:nextDaily.partnerName,counts:map(aggregate),totalCount:wire(sum(aggregate)),
-      updatedAt:stamp,...(updatedSplit?{sbBreakdown:map(updatedSplit)}:{})};
+      updatedAt:stamp,...(updatedSplit?{sbBreakdown:map(updatedSplit)}:{}),...individualSummary};
     const auditRow={...row,previousCounts:map(previous),previousPrivateCounts:map(priorPrivate),
-      ...(tracked?{previousSbBreakdown:map(oldSplit),sbBreakdown:map(newSplit)}:{}),createdAt:stamp};
+      ...(tracked?{previousSbBreakdown:map(oldSplit),sbBreakdown:map(newSplit)}:{}),...individualAudit,createdAt:stamp};
     ok(same(next,{...(old??{createdAt:stamp}),...row}) &&
       same(nextDaily,{...(daily??{createdAt:stamp}),...summaryRow}) && same(history,auditRow),'UNEXPECTED_FIELD_CHANGE');
     for(const change of commit.changes)documents.set(change.path,change.after);
@@ -279,7 +299,8 @@ function applyPartnerWrite(documents, commit, at) {
     historyPatch.previousSbBreakdown=map(oldSplit);historyPatch.sbBreakdown=map(newSplit);
   }
   if(hasIndividual){
-    ok(same(prior,following)&&!same(oldIndividual,newIndividual),'INDIVIDUAL_LEGACY_CHANGE');
+    ok(same(prior,following)&&Object.keys(oldIndividual).every(key=>Object.hasOwn(newIndividual,key))&&
+      Object.entries(newIndividual).some(([key,n])=>(oldIndividual[key]??0)!==n),'INDIVIDUAL_LEGACY_CHANGE');
     const expected=delta(individual(daily,true),oldIndividual,newIndividual);
     ok(Object.keys(expected).length<=1000&&same(individual(afterDaily,true),expected),'INDIVIDUAL_AGGREGATE_MISMATCH');
     patch.ownerProductCounts=next.ownerProductCounts;patch.ownerProductTotalCount=next.ownerProductTotalCount;
@@ -301,7 +322,7 @@ function applyPartnerWrite(documents, commit, at) {
 }
 
 function applyCommit(documents, commit, at) {
-  if (commit.kind === 'partner-owner-correction' || commit.kind === 'partner-category-submit') {
+  if (['partner-owner-correction','partner-category-submit','partner-individual-submit'].includes(commit.kind)) {
     return applyPartnerWrite(documents, commit, at);
   }
   const {kind, changes} = commit;
