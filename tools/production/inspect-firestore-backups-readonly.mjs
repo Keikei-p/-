@@ -5,6 +5,70 @@ import path from "node:path";
 const PROJECT="sales-management-cc116";
 const DATABASE="projects/"+PROJECT+"/databases/(default)";
 const ENDPOINT="https://firestore.googleapis.com/v1/projects/"+PROJECT+"/locations/-/backups";
+const IAM_AUDIT_POLICY="https://cloudresourcemanager.googleapis.com/v1/projects/"+PROJECT+":getIamPolicy?fields=auditConfigs";
+const TTL_FIELDS="https://firestore.googleapis.com/v1/"+DATABASE+"/collectionGroups/-/fields?"+
+ new URLSearchParams({filter:"ttlConfig:*",pageSize:"100",fields:"fields(ttlConfig(state)),nextPageToken"});
+const AUDIT_LOGS="https://logging.googleapis.com/v2/entries:list?fields=entries(protoPayload(methodName)),nextPageToken";
+const WRITE_METHODS=["BatchWrite","Commit","CreateDocument","DeleteDocument","UpdateDocument","Write"];
+
+/** A bounded, read-only source check. No identities or document contents are printed. */
+export async function inspectWriteAuditSource({request=fetch,getToken,now=Date.now}){
+ const token=await getToken();
+ if(typeof token!=="string"||!token.trim()||/\s/.test(token))throw Error("STOP_NO_WRITE_AUDIT_IDENTITY");
+ const observedAt=new Date(now()).toISOString();
+ const since=new Date(Date.parse(observedAt)-3600000).toISOString();
+ async function read(url,method,operation,body){
+  const response=await request(url,{method,redirect:"error",signal:AbortSignal.timeout(30000),headers:{
+   Authorization:"Bearer "+token,...(body?{"Content-Type":"application/json"}:{})
+  },...(body?{body:JSON.stringify(body)}:{})});
+  if(!response.ok)throw Error("STOP_WRITE_AUDIT_"+operation+"_HTTP_"+response.status);
+  const result=await response.json();
+  if(!result||typeof result!=="object"||Array.isArray(result))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
+  return result;
+ }
+ const allowedMethods=["v1","v1beta1"].flatMap(version=>WRITE_METHODS.map(method=>
+  "google.firestore."+version+".Firestore."+method));
+ const auditFilter=[
+  'logName="projects/'+PROJECT+'/logs/cloudaudit.googleapis.com%2Fdata_access"',
+  'protoPayload.serviceName="firestore.googleapis.com"',
+  'timestamp>="'+since+'"',
+  'timestamp<="'+observedAt+'"',
+  '(NOT protoPayload.status.code:* OR protoPayload.status.code=0)',
+  '('+allowedMethods.map(method=>'protoPayload.methodName="'+method+'"').join(" OR ")+')'
+ ].join(" AND ");
+ const sample = (predicate,operation) => read(AUDIT_LOGS,"POST",operation,{
+  resourceNames:["projects/"+PROJECT],filter:auditFilter+" AND ("+predicate+")",
+  orderBy:"timestamp desc",pageSize:30
+ });
+ const [policy,ttl,firebase,server]=await Promise.all([
+  read(IAM_AUDIT_POLICY,"POST","PROJECT_POLICY",{}),
+  read(TTL_FIELDS,"GET","TTL_FIELDS"),
+  sample("protoPayload.authenticationInfo.thirdPartyPrincipal:*","THIRD_PARTY_SAMPLE"),
+  sample('NOT protoPayload.authenticationInfo.thirdPartyPrincipal:* AND protoPayload.authenticationInfo.principalEmail=~"\\\\.gserviceaccount\\\\.com$"',"SERVICE_ACCOUNT_SAMPLE")
+ ]);
+ const configs=policy.auditConfigs??[],ttlFields=ttl.fields??[];
+ if(!Array.isArray(configs)||!Array.isArray(ttlFields))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
+ const projectWriteConfigs=configs.filter(config=>["allServices","firestore.googleapis.com"].includes(config?.service))
+  .flatMap(config=>{
+   if(!Array.isArray(config.auditLogConfigs))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
+   return config.auditLogConfigs.filter(log=>log?.logType==="DATA_WRITE");
+  });
+ const exemptions=projectWriteConfigs.map(log=>log.exemptedMembers??[]);
+ if(exemptions.some(exemption=>!Array.isArray(exemption)))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
+ function summarize(page){
+  const entries=page.entries??[];
+  if(!Array.isArray(entries))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
+  const methodNames=entries.map(entry=>entry?.protoPayload?.methodName);
+  if(methodNames.some(method=>!allowedMethods.includes(method)))throw Error("STOP_WRITE_AUDIT_UNEXPECTED_METHOD");
+  return {matchesInFirstPage:entries.length,methods:[...new Set(methodNames)].sort(),hasMorePages:Boolean(page.nextPageToken)};
+ }
+ return {observedAt,lookbackMinutes:60,projectDataWriteConfigured:projectWriteConfigs.length>0,
+  projectDataWriteHasExemptions:exemptions.some(exemption=>exemption.length>0),inheritedPolicyVerified:false,
+  ttlFieldsInFirstPage:ttlFields.length,ttlHasMorePages:Boolean(ttl.nextPageToken),
+  logSampleScope:"project",thirdPartyIdentitySample:summarize(firebase),serviceAccountSample:summarize(server),
+  actorAndBusinessAuthorizationVerified:false,completeCommitCoverageVerified:false,
+  readyForRelease:false};
+}
 
 export function summarizeBackups(body){
  if(!body||typeof body!=="object"||!Array.isArray(body.backups||[]))
