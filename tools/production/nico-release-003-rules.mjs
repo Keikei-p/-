@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {checkRulesWindow,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
-import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
+import {inspectWriteAuditSource,summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
 
 const project=lock.project;
 const root='https://firebaserules.googleapis.com/v1/';
@@ -23,10 +23,11 @@ const rulesetUrl=root+'projects/'+project+'/rulesets';
 const validRuleset=x=>typeof x==='string'&&/^projects\/sales-management-cc116\/rulesets\/[A-Za-z0-9_-]{1,200}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const gitBlob=x=>createHash('sha1').update('blob '+Buffer.byteLength(x)+'\0').update(x).digest('hex');
-const source=readCandidate('firestore.rules').toString('utf8');
+function candidateSource(){return readCandidate('firestore.rules').toString('utf8');}
 const confirmation=(mode,plan)=>'CONFIRM_NICO_RULES_'+mode.toUpperCase()+' '+plan;
 const hashPlan=()=>createHash('sha256').update(JSON.stringify({project,releaseName,baselineRuleset:liveRuleset,baselineBlob:legacyRulesBlob,candidateBlob:candidateRulesBlob})).digest('hex');
 function exactCandidate(){
+ const source=candidateSource();
  check(gitBlob(source)===candidateRulesBlob&&hashPlan()===rulesPlanHash,'RULES_CANDIDATE_OR_PLAN_MISMATCH');
  return source;
 }
@@ -318,14 +319,25 @@ function transport(token,writable){
   return response.json();
  };
 }
-async function main(){
- const [mode,id,planFile,journalFile]=process.argv.slice(2);
- check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
- const approval=mode==='reconcile'?undefined:ownerApproval(id);
- if(mode!=='reconcile')approvedCheckout(approval,planFile);
+function operatorAdc(){
  const token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
   {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
  check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ return token;
+}
+async function main(){
+ const [mode,id,planFile,journalFile]=process.argv.slice(2);
+ if(mode==='audit-source'){
+  check(process.argv.length===3,'AUDIT_SOURCE_TAKES_NO_ARGUMENTS');
+  const result=await inspectWriteAuditSource({getToken:operatorAdc});
+  console.log(JSON.stringify(result));
+  return;
+ }
+ check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
+ candidateSource();
+ const approval=mode==='reconcile'?undefined:ownerApproval(id);
+ if(mode!=='reconcile')approvedCheckout(approval,planFile);
+ const token=operatorAdc();
  const file=journalFile+'.lock',fd=openSync(file,'wx',0o600);
  try{
   writeFileSync(fd,JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));
