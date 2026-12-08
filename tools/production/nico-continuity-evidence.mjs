@@ -1,9 +1,12 @@
-import {createPublicKey, verify} from 'node:crypto';
+import {createHash, createPublicKey, verify} from 'node:crypto';
 import {canonical, collect, fingerprint} from '../readonly-backup/backup.mjs';
 
 const schema = 'nico-business-write-evidence-v1';
 const documentTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,9}))?Z$/;
 const commitIdPattern = /^[A-Za-z0-9_.:-]{1,160}$/;
+const partnerIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const partnerCategories = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+const moneyLabel = /(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
 const correctionFields = ['memberNameSnapshot', 'teamId', 'teamNameSnapshot', 'workLocation',
   'results', 'totalCount', 'totalRevenue', 'reportStatus'];
 const legacyCorrectionDefaults = {
@@ -112,7 +115,6 @@ function applyPartnerWrite(documents, commit, at) {
   // established independently by the trusted issuer, not by these fields.
   const ok = (condition, reason) => requireEvidence(condition, 'PARTNER_' + reason);
   const same = (a,b) => canonical(a) === canonical(b);
-  const money=/(?:単価|売上|収益|利益|報酬|価格|原価|キャッシュバック|[¥$€]|[0-9][0-9,.]*\s*(?:万|千)?円|cash[\s_-]*back|unit[\s_-]*price|revenue|profit|commission|(?:^|[^a-z])CB(?:$|[^a-z]))/i;
   const fields = v => v?.fields;
   const integer = (v, max = Number.MAX_SAFE_INTEGER) => {
     const raw = v?.integerValue;
@@ -123,7 +125,7 @@ function applyPartnerWrite(documents, commit, at) {
   };
   const wire = n => ({integerValue:String(n)});
   const map = x => ({mapValue:Object.keys(x).length ? {fields:Object.fromEntries(Object.entries(x).map(([k,v])=>[k,wire(v)]))} : {}});
-  const keys = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const keys = partnerCategories;
   const splitKeys = ['SB光','SB AIR','旧未分類'];
   const sum = x => {
     const n = Object.values(x).reduce((a,b)=>a+b,0);
@@ -236,7 +238,7 @@ function applyPartnerWrite(documents, commit, at) {
       partnerCompanyId:next.companyId,date:next.date};
     if(daily)ok(Object.keys(dailyIdentity).every(key=>same(daily[key],dailyIdentity[key])),'SUMMARY_IDENTITY');
     const location=next.workLocation?.stringValue, name=next.staffNameSnapshot, team=next.teamIdSnapshot;
-    const label=(value,max)=>typeof value==='string'&&value.length<=max&&!/[\x00-\x1f\x7f]/.test(value)&&!money.test(value.normalize('NFKC'));
+    const label=(value,max)=>typeof value==='string'&&value.length<=max&&!/[\x00-\x1f\x7f]/.test(value)&&!moneyLabel.test(value.normalize('NFKC'));
     ok(label(location,100)&&label(nextDaily.partnerName?.stringValue,80)&&nextDaily.partnerName.stringValue.trim() &&
       (name?.nullValue===null||label(name?.stringValue,60)&&/^[\p{L}\p{N} 　・ー（）()_.-]{1,60}$/u.test(name.stringValue))&&
       (team?.nullValue===null||id.test(team?.stringValue??'')),'INVALID_LABEL');
@@ -310,7 +312,7 @@ function applyPartnerWrite(documents, commit, at) {
   }else ok(!same(prior,following),'NO_CORRECTION');
   ok(same(next,{...old,...patch})&&same(afterDaily,{...daily,...summaryPatch}),'UNEXPECTED_FIELD_CHANGE');
   const reason=h.correctionReason?.stringValue;
-  ok(typeof reason==='string'&&reason.trim()===reason&&reason.length>=6&&reason.length<=120&&!/[\x00-\x1f\x7f]/.test(reason)&&!money.test(reason.normalize('NFKC')),'INVALID_REASON');
+  ok(typeof reason==='string'&&reason.trim()===reason&&reason.length>=6&&reason.length<=120&&!/[\x00-\x1f\x7f]/.test(reason)&&!moneyLabel.test(reason.normalize('NFKC')),'INVALID_REASON');
   const expectedHistory={companyId:old.companyId,hubCompanyId:old.hubCompanyId,staffId:old.staffId,date:old.date,
     staffNameSnapshot:old.staffNameSnapshot??{nullValue:null},teamIdSnapshot:old.teamIdSnapshot??{nullValue:null},
     workLocation:old.workLocation??{stringValue:''},counts:next.counts,totalCount:next.totalCount,version:wire(version),
@@ -321,7 +323,78 @@ function applyPartnerWrite(documents, commit, at) {
   for(const c of commit.changes)documents.set(c.path,c.after);
 }
 
+function applyQuickCountWrite(documents, commit, at) {
+  const ok = (condition, reason) => requireEvidence(condition, 'QUICK_' + reason);
+  const same = (a,b) => canonical(a) === canonical(b);
+  const integer = (number,max) => {
+    const value = number?.integerValue;
+    ok(typeof value==='string'&&/^(0|[1-9]\d*)$/.test(value)&&Number(value)<=max,'INVALID_INTEGER');
+    return Number(value);
+  };
+  ok(Array.isArray(commit.changes)&&commit.changes.length===2,'ATOMIC_GROUP_REQUIRED');
+  const [change,audit]=commit.changes;
+  const previous=documents.get(change?.path);
+  const old=previous?.fields;
+  const next=change?.after?.fields;
+  const history=audit?.after?.fields;
+  ok(next&&history&&same(previous??null,change.before)&&audit.before===null&&!documents.has(audit.path),
+    'INVALID_PREVIOUS_OR_AUDIT');
+  writtenAt(change.after,at,!previous);
+  writtenAt(audit.after,at,true);
+  if(previous)ok(timeKey(previous.createTime)===timeKey(change.after.createTime),'CREATION_CHANGED');
+  const partner=stringField(change.after,'partnerCompanyId'),hub=stringField(change.after,'hubCompanyId');
+  ok(partnerIdPattern.test(partner)&&partnerIdPattern.test(hub)&&partner!==hub,'IDENTITY');
+  const identity={partnerCompanyId:next.partnerCompanyId,hubCompanyId:next.hubCompanyId};
+  const stamp=next.updatedAt;
+  ok(stamp?.timestampValue&&timeKey(stamp.timestampValue)===at,'INVALID_STAMP');
+
+  let row;
+  let auditOnly;
+  let fixedIdentity;
+  if(commit.kind==='partner-quick-submit'){
+    const day=stringField(change.after,'date');
+    const actor=stringField(change.after,'updatedByUid');
+    const parsed=new Date(day+'T00:00:00Z');
+    ok(/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===day&&
+      partnerIdPattern.test(actor),'REPORT_IDENTITY');
+    const version=old?integer(old.version,998):0;
+    const auditId=createHash('sha256').update([hub,day,partner].join('|')).digest('hex')+'_v'+(version+1);
+    ok(change.path==='companies/'+hub+'/partnerQuickCountDays/'+day+'/reports/'+partner&&
+      audit.path==='partnerQuickCountAudits/'+auditId&&integer(next.version,999)===version+1,'REPORT_VERSION_OR_PATH');
+    const label=next.partnerCompanyName?.stringValue;
+    ok(typeof label==='string'&&label.trim()&&label.length<=80&&!moneyLabel.test(label.normalize('NFKC')),
+      'INVALID_COMPANY_LABEL');
+    const ledger=next.counts?.mapValue?.fields;
+    ok(ledger&&same(Object.keys(ledger).sort(),[...partnerCategories].sort()),'INVALID_CATEGORY_LEDGER');
+    const total=partnerCategories.reduce((sum,key)=>sum+integer(ledger[key],9999),0);
+    ok(total===integer(next.totalCount,9999*partnerCategories.length),'REPORT_TOTAL');
+    fixedIdentity={...identity,date:next.date};
+    row={...fixedIdentity,partnerCompanyName:next.partnerCompanyName,counts:next.counts,
+      totalCount:next.totalCount,version:next.version,updatedByUid:next.updatedByUid,updatedAt:stamp};
+    auditOnly={previousVersion:{integerValue:String(version)}};
+  }else{
+    const owner=stringField(change.after,'partnerOwnerUid'), actor=stringField(change.after,'approvedByUid');
+    ok(partnerIdPattern.test(owner)&&partnerIdPattern.test(actor)&&owner!==actor&&
+      change.path==='partnerQuickCountApprovals/'+partner&&/^partnerQuickCountApprovalAudits\/[a-f0-9]{32}$/.test(audit.path)&&
+      typeof next.approved?.booleanValue==='boolean','APPROVAL_IDENTITY_OR_PATH');
+    fixedIdentity={...identity,partnerOwnerUid:next.partnerOwnerUid,approvedByUid:next.approvedByUid};
+    row={...fixedIdentity,approved:next.approved,updatedAt:stamp};
+    auditOnly={changedByUid:next.approvedByUid};
+  }
+  if(old)ok(Object.entries(fixedIdentity).every(([key,value])=>old[key]!==undefined&&same(old[key],value)),
+    'IDENTITY_CHANGED');
+  // The issuer must separately attest the authenticated actor and the
+  // relation/grant checks that the callable made within its transaction.
+  ok(same(next,{...(old??{createdAt:stamp}),...row})&&same(history,{...row,...auditOnly,createdAt:stamp}),
+    'UNEXPECTED_FIELD_CHANGE');
+  documents.set(change.path,change.after);
+  documents.set(audit.path,audit.after);
+}
+
 function applyCommit(documents, commit, at) {
+  if (commit.kind === 'partner-quick-submit' || commit.kind === 'partner-quick-approval') {
+    return applyQuickCountWrite(documents,commit,at);
+  }
   if (['partner-owner-correction','partner-category-submit','partner-individual-submit'].includes(commit.kind)) {
     return applyPartnerWrite(documents, commit, at);
   }

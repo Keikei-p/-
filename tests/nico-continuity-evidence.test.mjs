@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {generateKeyPairSync, sign} from 'node:crypto';
+import {createHash, generateKeyPairSync, sign} from 'node:crypto';
 import test from 'node:test';
 import {canonical, collect, fingerprint, PROJECT, validateSafeCall} from '../tools/readonly-backup/backup.mjs';
 import {collectAtReadTime, reconcileBusinessWriteWindow} from '../tools/production/nico-continuity-evidence.mjs';
@@ -472,4 +472,76 @@ test('signed individual submissions keep legacy and private history and reconcil
   assert.equal(reconcileBusinessWriteWindow(issue(snapshot(t0,[item(product,baselineProduct)]),
     snapshot(t3,[item(product,baselineProduct),...firstChanges.map(c=>item(c.path,c.after))]),
     [{kind:'partner-individual-submit',sequence:1,id:'individual-first',committedAt:t2,changes:firstChanges}])).authorizedCommits,1);
+  const quickStamp={timestampValue:t1};
+  const quickRow={hubCompanyId:identity.hubCompanyId,partnerCompanyId:identity.companyId,
+    partnerCompanyName:string('Partner'),date,counts:counts(5),totalCount:num(5),
+    version:num(1),updatedByUid:string('partner-owner'),updatedAt:quickStamp,createdAt:quickStamp};
+  const quickAudit=createHash('sha256').update('hub|2026-01-01|partner').digest('hex')+'_v1';
+  const quickChanges=[
+    {path:'companies/hub/partnerQuickCountDays/2026-01-01/reports/partner',before:null,after:doc(quickRow,t1,t1)},
+    {path:'partnerQuickCountAudits/'+quickAudit,before:null,after:doc({...quickRow,previousVersion:num(0)},t1,t1)}
+  ];
+  const firstIndividual={kind:'partner-individual-submit',sequence:2,id:'individual-first',committedAt:t2,changes:firstChanges};
+  const mixedStart=snapshot(t0,[item(product,baselineProduct)]);
+  const mixedEnd=snapshot(t3,[item(product,baselineProduct),...[...quickChanges,...firstChanges].map(c=>item(c.path,c.after))]);
+  assert.equal(reconcileBusinessWriteWindow(issue(mixedStart,mixedEnd,[
+    {kind:'partner-quick-submit',sequence:1,id:'quick-first',committedAt:t1,changes:quickChanges},firstIndividual
+  ])).authorizedCommits,2);
+});
+
+test('signed legacy quick count writes preserve grants, reports and both audit histories', () => {
+  const categories = ['NURO','SBMNP','YMMNP','YM純新規','SB光・AIR','ウォーター','つばさ・HTB','太陽光・蓄電池AP','U-NEXT'];
+  const counts = (n) => ({mapValue:{fields:Object.fromEntries(categories.map(key=>[key,num(key==='NURO'?n:0)]))}});
+  const grantPath = 'partnerQuickCountApprovals/partner';
+  const grantAudit = 'partnerQuickCountApprovalAudits/'+'1'.repeat(32);
+  const reportPath = 'companies/hub/partnerQuickCountDays/2026-01-01/reports/partner';
+  const auditPrefix = 'partnerQuickCountAudits/'+createHash('sha256').update('hub|2026-01-01|partner').digest('hex')+'_v';
+  const parties = {hubCompanyId:string('hub'),partnerCompanyId:string('partner')};
+  const wireTime = (timestampValue) => ({timestampValue});
+  const doc = (fields,createTime,updateTime) => ({fields,createTime,updateTime});
+  const grant = {...parties,partnerOwnerUid:string('partner-owner'),approvedByUid:string('hub-owner'),
+    approved:{booleanValue:true},updatedAt:wireTime(t1)};
+  const approval = {kind:'partner-quick-approval',sequence:1,id:'quick-approve',committedAt:t1,changes:[
+    {path:grantPath,before:null,after:doc({...grant,createdAt:wireTime(t1)},t1,t1)},
+    {path:grantAudit,before:null,after:doc({...grant,changedByUid:string('hub-owner'),createdAt:wireTime(t1)},t1,t1)}
+  ]};
+  function submit(version,count,time,previous) {
+    const row = {...parties,partnerCompanyName:string('Partner'),date:string('2026-01-01'),
+      counts:counts(count),totalCount:num(count),version:num(version),updatedByUid:string('partner-owner'),
+      updatedAt:wireTime(time)};
+    return {kind:'partner-quick-submit',sequence:version+1,id:'quick-submit-'+version,committedAt:time,changes:[
+      {path:reportPath,before:previous??null,after:doc({...row,createdAt:wireTime(t2)},t2,time)},
+      {path:auditPrefix+version,before:null,after:doc({...row,previousVersion:num(version-1),createdAt:wireTime(time)},time,time)}
+    ]};
+  }
+  const first = submit(1,2,t2);
+  const correction = submit(2,3,t3,first.changes[0].after);
+  const revoked = {...grant,approved:{booleanValue:false},updatedAt:wireTime(t4)};
+  const revocation = {kind:'partner-quick-approval',sequence:4,id:'quick-revoke',committedAt:t4,changes:[
+    {path:grantPath,before:approval.changes[0].after,after:doc({...revoked,createdAt:wireTime(t1)},t1,t4)},
+    {path:'partnerQuickCountApprovalAudits/'+'2'.repeat(32),before:null,
+      after:doc({...revoked,changedByUid:string('hub-owner'),createdAt:wireTime(t4)},t4,t4)}
+  ]};
+  const baseline = snapshot(t0,[item(product,baselineProduct)]);
+  const run = (edit = () => {}, dropLast = false) => {
+    const commits = structuredClone([approval,first,correction,revocation]);
+    edit(commits);
+    const final = new Map([[product,baselineProduct]]);
+    for(const commit of commits)for(const change of commit.changes)final.set(change.path,change.after);
+    return reconcileBusinessWriteWindow(issue(baseline,snapshot(t4,[...final].map(([path,value])=>({path,value}))),
+      dropLast?commits.slice(0,-1):commits));
+  };
+  assert.equal(run().authorizedCommits,4);
+  assert.throws(()=>run(()=>{},true),/UNEXPLAINED_DOCUMENT_CHANGES/);
+  const invalid = [
+    commits=>commits[0].changes.pop(),
+    commits=>{commits[0].changes[1].after.fields.changedByUid=string('other');},
+    commits=>{commits[1].changes[0].after.fields.partnerCompanyName=string('商品 単価');},
+    commits=>{commits[2].changes[0].after.fields.unitPrice=num(100);},
+    commits=>{commits[2].changes[0].after.fields.totalCount=num(9);},
+    commits=>{commits[2].changes[1].after.fields.previousVersion=num(0);},
+    commits=>{commits[2].changes[1].path=auditPrefix+'3';},
+    commits=>{commits[3].changes[0].after.fields.approvedByUid=string('other');}
+  ];
+  for(const edit of invalid)assert.throws(()=>run(edit),/CONTINUITY_/);
 });
