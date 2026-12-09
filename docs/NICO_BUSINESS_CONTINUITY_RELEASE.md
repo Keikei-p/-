@@ -18,3 +18,17 @@
 Firestoreの読取時点は許容期間内に収める。PITRの有効化、イベント配信やログの追加で費用が変わる場合は、費用の承認を得てから採用する。
 
 参照 [Firestore時点指定読取](https://docs.cloud.google.com/firestore/native/docs/pitr) 、[Firestoreイベントの配信特性](https://firebase.google.com/docs/functions/firestore-events) 、[Firestore監査ログ](https://docs.cloud.google.com/firestore/native/docs/audit-logging)
+
+## 既存の証跡発行元を評価する
+
+認証済みの実行環境で、既存Rulesランナーの `node tools/production/nico-release-003-rules.mjs audit-source` を使い、プロジェクトのData Write監査設定・除外の有無、既定DBのTTL設定、直近1時間の第三者認証・サービスアカウントの書込ログ標本を確認する。読み取りAPIのみを使用する。結果に認証情報、主体ID、文書ID、金額は出力しない。各標本から出力するのは許可したメソッド名と最初のページの件数。だれがどの業務操作を許可されたか、プロジェクト外からの継承設定、全ページ・全コミットの収集までは判定しない。このモードはRulesの切替、試行の作成、正式承認、準備完了のいずれも行わない。
+
+| 方式 | 実装条件と費用 | 旧版互換とデータ保護 |
+| --- | --- | --- |
+| 既存監査ログと業務履歴を照合 | 既存のData Writeの有効範囲、除外と保存先を確認する。Firestoreはインポート・一括削除・TTLによる個々の書込を監査ログに記録しない。該当経路を独立に管理・検証し、認証主体とトランザクション実体を突き合わせる。既存ログのクエリと実費の確認を先に行う。追加保管やPITRを有効にする場合は費用を別途確認する。 | 旧クライアントの変更を避けられる可能性がある。標本、コミットの前後差、署名のいずれか単独では窓全体の完全性を示せない。 |
+| 通常操作の全経路でトランザクション内に証跡を記録 | サーバー経由で認証・権限とデータ差分を同一コミットに結び付け、欠落検出と署名を実装する。追加Firestore書込・保管と運用負荷を見積もる。 | Firestore直書きの旧PWAを互換経路へ移す必要がある。旧経路を先に無効化すると営業入力を止める。 |
+| 構成だけを変更する段階配備 | 公開主体が業務文書を更新・復元できないこと、管理操作の排他、固定した各段階の互換性と障害時の逆順復旧を証明する。公開・復旧費と必要な観測費を合算する。 | 受理済みの営業データをスナップショットから書き戻さない。前後の業務データ保護を別途立証し、現行の全原票保全と同等以上とMuseが判定するまでゲートを置き換えない。 |
+
+本番側の設定が未確認の段階では最初の方式の成立を仮定しない。既存ログの標本、業務履歴、閲覧権限の証明を同じ試行に結合できるかをまず判定する。いずれの方式でも正式採用前に差分独立監査とOwner承認が必要となる。
+
+参照 [Firestore監査ログ](https://cloud.google.com/firestore/docs/audit-logging)、[Data Access監査ログの設定](https://cloud.google.com/logging/docs/audit/configure-data-access)、[Cloud Logging料金](https://cloud.google.com/logging/pricing)
