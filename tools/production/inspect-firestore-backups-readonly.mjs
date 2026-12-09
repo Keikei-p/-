@@ -19,9 +19,20 @@ export async function inspectWriteAuditSource({request=fetch,getToken,now=Date.n
  const since=new Date(Date.parse(observedAt)-3600000).toISOString();
  async function read(url,method,operation,body){
   const response=await request(url,{method,redirect:"error",signal:AbortSignal.timeout(30000),headers:{
-   Authorization:"Bearer "+token,...(body?{"Content-Type":"application/json"}:{})
+   Authorization:"Bearer "+token,"x-goog-user-project":PROJECT,...(body?{"Content-Type":"application/json"}:{})
   },...(body?{body:JSON.stringify(body)}:{})});
-  if(!response.ok)throw Error("STOP_WRITE_AUDIT_"+operation+"_HTTP_"+response.status);
+  if(!response.ok){
+   // Only classify known provider error reasons; never print response bodies.
+   const error=await response.json().catch(()=>({}));
+   const reasons=Array.isArray(error?.error?.details)?error.error.details.map(d=>d?.reason):[];
+   const message=typeof error?.error?.message==="string"?error.error.message:"";
+   const known=["USER_PROJECT_DENIED","SERVICE_DISABLED","SERVICE_NOT_ENABLED","QUOTA_EXCEEDED","RATE_LIMIT_EXCEEDED","ACCESS_TOKEN_SCOPE_INSUFFICIENT","CONSUMER_INVALID","BILLING_DISABLED"];
+   const reason=known.find(x=>reasons.includes(x))||
+    (/quota project|user project|user credentials/i.test(message)?"QUOTA_PROJECT":
+    /field selection|field mask|invalid field/i.test(message)?"FIELD_MASK":
+    /filter|syntax|parse/i.test(message)?"FILTER":"UNCLASSIFIED");
+   throw Error("STOP_WRITE_AUDIT_"+operation+"_HTTP_"+response.status+"_"+reason);
+  }
   const result=await response.json();
   if(!result||typeof result!=="object"||Array.isArray(result))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
   return result;
@@ -40,12 +51,11 @@ export async function inspectWriteAuditSource({request=fetch,getToken,now=Date.n
   resourceNames:["projects/"+PROJECT],filter:auditFilter+" AND ("+predicate+")",
   orderBy:"timestamp desc",pageSize:30
  });
- const [policy,ttl,firebase,server]=await Promise.all([
-  read(IAM_AUDIT_POLICY,"POST","PROJECT_POLICY",{}),
-  read(TTL_FIELDS,"GET","TTL_FIELDS"),
-  sample("protoPayload.authenticationInfo.thirdPartyPrincipal:*","THIRD_PARTY_SAMPLE"),
-  sample('NOT protoPayload.authenticationInfo.thirdPartyPrincipal:* AND protoPayload.authenticationInfo.principalEmail=~"[.]gserviceaccount[.]com$"',"SERVICE_ACCOUNT_SAMPLE")
- ]);
+ // Sequential, bounded requests. On any failure stop without more API calls.
+ const policy=await read(IAM_AUDIT_POLICY,"POST","PROJECT_POLICY",{});
+ const ttl=await read(TTL_FIELDS,"GET","TTL_FIELDS");
+ const firebase=await sample("protoPayload.authenticationInfo.thirdPartyPrincipal:*","THIRD_PARTY_SAMPLE");
+ const server=await sample('NOT protoPayload.authenticationInfo.thirdPartyPrincipal:* AND protoPayload.authenticationInfo.principalEmail=~"[.]gserviceaccount[.]com$"',"SERVICE_ACCOUNT_SAMPLE");
  const configs=policy.auditConfigs??[],ttlFields=ttl.fields??[];
  if(!Array.isArray(configs)||!Array.isArray(ttlFields))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
  const projectWriteConfigs=configs.filter(config=>["allServices","firestore.googleapis.com"].includes(config?.service))
