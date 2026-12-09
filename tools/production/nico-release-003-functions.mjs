@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -140,6 +140,7 @@ async function activeRules(request,name,expectedBlob) {
 
 export async function checkRulesWindow({request,bundle,journal,approval}) {
   validateJournal(bundle,journal);
+  check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
   functionsApproval(approval,bundle.planHash,bundle.plan.stages.length);
   const proof = approval.rulesCutover;
   check(!journal.pending && journal.done.length === 0 && proof?.phase === 'compatibility-verified' &&
@@ -315,6 +316,37 @@ function validateJournal(bundle,journal) {
     same(plan.stages,stagesFor(plan.sourcePackages)) && journal.planHash === planHash &&
     Array.isArray(journal.done) && journal.done.every((record,index)=>record.name===plan.stages[index]?.name.split('/').at(-1)),
   'INVALID_FUNCTION_PLAN');
+  verifyBoundAttempt(bundle,journal);
+}
+
+// New attempt identity is prepared locally, separately from the immutable plan.
+ // Binding is not an approval and never authorizes a Rules or Functions update.
+export function bindFreshAttempt(bundle,journal,{attempt,nonce,createdAt}) {
+  validateJournal(bundle,journal);
+  check(attempt==='rr006-20261210' &&
+    typeof nonce==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(nonce) &&
+    Number.isFinite(Date.parse(createdAt)) && Date.parse(createdAt)<=Date.now() &&
+    Object.keys(journal).sort().join(',')==='done,inventory,planHash' &&
+    journal.done.length===0 && same(journal.inventory,bundle.plan.before),
+    'FRESH_UNSTARTED_ATTEMPT_REQUIRED');
+  const binding={schema:'nico-fresh-attempt-v1',attempt,nonce,createdAt,project,candidate,
+    previousAttempt:'rr005-retry-20261205',functionsPlanSha256:bundle.planHash,
+    rulesPlanHash,hostingPlanSha256:'ba36eb04e1ce6accbb3e885a0ef0f088062a7b3ae18cc7deb0e77995869fd29e',
+    baselineInventorySha256:fingerprint(bundle.plan.before)};
+  return {...journal,attemptBinding:binding,attemptBindingSha256:fingerprint(binding)};
+}
+
+function verifyBoundAttempt(bundle,journal) {
+  if(!Object.hasOwn(journal,'attemptBinding')&&!Object.hasOwn(journal,'attemptBindingSha256'))return;
+  const a=journal.attemptBinding;
+  check(a?.schema==='nico-fresh-attempt-v1' && a.attempt==='rr006-20261210' &&
+    a.project===project && a.candidate===candidate && a.previousAttempt==='rr005-retry-20261205' &&
+    a.functionsPlanSha256===bundle.planHash && a.rulesPlanHash===rulesPlanHash &&
+    a.hostingPlanSha256==='ba36eb04e1ce6accbb3e885a0ef0f088062a7b3ae18cc7deb0e77995869fd29e' &&
+    typeof a.nonce==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(a.nonce) &&
+    Number.isFinite(Date.parse(a.createdAt)) && Date.parse(a.createdAt)<=Date.now() &&
+    a.baselineInventorySha256===fingerprint(bundle.plan.before) &&
+    journal.attemptBindingSha256===fingerprint(a),'FRESH_ATTEMPT_BINDING_MISMATCH');
 }
 
 function changeFor(plan,step,direction) {
@@ -334,6 +366,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   check(manual === `CONFIRM_NICO_${forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} ${next+1} ${name} ${planHash}`,
     'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
   if (forward) {
+    check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
     functionsApproval(approval,planHash,plan.stages.length);
     check(journal.rules?.state==='RULES_VERIFIED' && journal.rules.rulesPlanHash===rulesPlanHash &&
       journal.rules.functionsPlanSha256===planHash && journal.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset &&
@@ -503,7 +536,17 @@ function getApproval(id) {
 
 async function main() {
   const [mode,arg,planFile,journalFile,previousBusinessId] = process.argv.slice(2);
-  check(['plan','apply','rollback','reconcile','rules-window'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
+  check(['plan','apply','rollback','reconcile','rules-window','bind-attempt'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
+  if(mode==='bind-attempt') {
+    // arg=attempt, planFile=existing plan, journalFile=existing fresh journal,
+    // previousBusinessId=new output path. Never overwrite the existing journal.
+    check(process.argv.length===7 && planFile && journalFile && previousBusinessId &&
+      !existsSync(previousBusinessId) && !existsSync(journalFile+'.lock'),'FRESH_ATTEMPT_LOCAL_FILES_REQUIRED');
+    const bound=bindFreshAttempt(json(planFile),json(journalFile),{attempt:arg,nonce:randomUUID(),createdAt:new Date().toISOString()});
+    writeJson(previousBusinessId,bound);
+    console.log('ATTEMPT_BINDING_SHA256='+bound.attemptBindingSha256+' WRITES=0 READY_FOR_OWNER_RELEASE=NO');
+    return;
+  }
   const command = process.platform === 'win32' ? 'gcloud.cmd' : 'gcloud';
   const token = execFileSync(command,['auth','application-default','print-access-token','--quiet'],
     {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
