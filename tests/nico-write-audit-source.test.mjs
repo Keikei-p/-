@@ -43,7 +43,7 @@ test('audit-source scopes and masks every request and never issues a readiness v
   assert.ok(filter.includes('google.firestore.v1.Firestore.Write'));
   if(filter.includes('principalEmail=~')){
    assert.ok(filter.includes('NOT protoPayload.authenticationInfo.thirdPartyPrincipal:*'));
-   assert.ok(filter.includes('gserviceaccount'));
+   assert.ok(filter.endsWith('(NOT protoPayload.authenticationInfo.thirdPartyPrincipal:* AND protoPayload.authenticationInfo.principalEmail=~"[.]gserviceaccount[.]com$")'));
    return reply({nextPageToken:'fixture-unseen-page'});
   }
   assert.ok(filter.endsWith('(protoPayload.authenticationInfo.thirdPartyPrincipal:*)'));
@@ -83,4 +83,11 @@ test('missing authority, denied reads, and unexpected write methods fail safely'
  await assert.rejects(inspectWriteAuditSource({request:async url=>
   url.includes('logging.googleapis.com')?reply({entries:[{protoPayload:{methodName:'Unexpected'}}]}):reply({}),
   getToken:()=>fixtureToken,now:clock}),/STOP_WRITE_AUDIT_UNEXPECTED_METHOD/);
+});
+
+test('service-account search HTTP 400 remains a failure, never readiness', async()=>{
+ await assert.rejects(inspectWriteAuditSource({request:async (url,options)=>{
+  if(url.includes('logging.googleapis.com')&&JSON.parse(options.body).filter.includes('principalEmail=~'))return reply({},400);
+  return reply({});
+ },getToken:()=>fixtureToken,now:clock}),/STOP_WRITE_AUDIT_SERVICE_ACCOUNT_SAMPLE_HTTP_400/);
 });
