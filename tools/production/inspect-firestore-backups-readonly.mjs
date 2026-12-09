@@ -44,7 +44,7 @@ export async function inspectWriteAuditSource({request=fetch,getToken,now=Date.n
   read(IAM_AUDIT_POLICY,"POST","PROJECT_POLICY",{}),
   read(TTL_FIELDS,"GET","TTL_FIELDS"),
   sample("protoPayload.authenticationInfo.thirdPartyPrincipal:*","THIRD_PARTY_SAMPLE"),
-  sample('NOT protoPayload.authenticationInfo.thirdPartyPrincipal:* AND protoPayload.authenticationInfo.principalEmail=~"\\\\.gserviceaccount\\\\.com$"',"SERVICE_ACCOUNT_SAMPLE")
+  sample('NOT protoPayload.authenticationInfo.thirdPartyPrincipal:* AND protoPayload.authenticationInfo.principalEmail=~"[.]gserviceaccount[.]com$"',"SERVICE_ACCOUNT_SAMPLE")
  ]);
  const configs=policy.auditConfigs??[],ttlFields=ttl.fields??[];
  if(!Array.isArray(configs)||!Array.isArray(ttlFields))throw Error("STOP_WRITE_AUDIT_MALFORMED_RESPONSE");
