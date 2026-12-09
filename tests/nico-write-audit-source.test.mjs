@@ -12,6 +12,7 @@ test('audit-source scopes and masks every request and never issues a readiness v
  const request = async (url,options) => {
   seen.push([url,options]);
   assert.equal(options.headers.Authorization,'Bearer '+fixtureToken);
+  assert.equal(options.headers['x-goog-user-project'],'sales-management-cc116');
   assert.equal(options.redirect,'error');
   const target = new URL(url);
   if(target.hostname==='cloudresourcemanager.googleapis.com'){
@@ -90,4 +91,22 @@ test('service-account search HTTP 400 remains a failure, never readiness', async
   if(url.includes('logging.googleapis.com')&&JSON.parse(options.body).filter.includes('principalEmail=~'))return reply({},400);
   return reply({});
  },getToken:()=>fixtureToken,now:clock}),/STOP_WRITE_AUDIT_SERVICE_ACCOUNT_SAMPLE_HTTP_400/);
+});
+
+test('quota failures stop sequentially and expose only fixed classifications', async()=>{
+ const calls=[];
+ await assert.rejects(inspectWriteAuditSource({getToken:()=>fixtureToken,now:clock,request:async(url)=>{
+  calls.push(new URL(url).hostname);
+  if(url.includes('logging.googleapis.com'))return reply({error:{message:'private fixture@example.invalid',details:[{reason:'RATE_LIMIT_EXCEEDED'}]}},429);
+  return reply({});
+ }}),err=>err.message==='STOP_WRITE_AUDIT_THIRD_PARTY_SAMPLE_HTTP_429_RATE_LIMIT_EXCEEDED');
+ assert.deepEqual(calls,['cloudresourcemanager.googleapis.com','firestore.googleapis.com','logging.googleapis.com']);
+});
+test('quota-project error is classified without exposing provider body and stops before logging', async()=>{
+ const calls=[];
+ await assert.rejects(inspectWriteAuditSource({getToken:()=>fixtureToken,now:clock,request:async(url)=>{
+  calls.push(new URL(url).hostname);
+  return url.includes('firestore.googleapis.com')?reply({error:{message:'user credentials require a quota project; fixture@example.invalid'}},400):reply({});
+ }}),err=>err.message==='STOP_WRITE_AUDIT_TTL_FIELDS_HTTP_400_QUOTA_PROJECT');
+ assert.deepEqual(calls,['cloudresourcemanager.googleapis.com','firestore.googleapis.com']);
 });
