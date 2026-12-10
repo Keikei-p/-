@@ -4,9 +4,12 @@ on:
     paths:
       - 'tools/hosting/nico-release-003*'
       - 'tools/production/nico-release-003*'
+      - 'tools/readonly-backup/backup.mjs'
+      - 'tools/readonly-backup/backup.test.mjs'
       - 'tools/production/Verify-NicoFixedArchives003.ps1'
       - 'tools/production/Invoke-NicoRelease003.ps1'
       - 'tests/nico-release-003*'
+      - 'tests/nico-fresh-release-attempt-binding.test.mjs'
       - '.github/workflows/nico-shared-hosting-release-003.yml'
   workflow_dispatch:
     inputs:
@@ -27,6 +30,9 @@ on:
       expected_current_version:
         type: string
         description: Exact live version resource printed by the failed release (rollback only)
+      journal_generation:
+        type: string
+        description: Exact shared journal generation (required for compatible 11-stage release or recovery)
 
 permissions:
   contents: read
@@ -51,6 +57,10 @@ jobs:
         run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 23f0f2d52be3590afe3dc0433fa037a51501be99
       - name: Verify exact production overlay and mocked release failure paths
         run: node --test tests/nico-release-003*.test.mjs
+      - name: Verify only the new compatible successor review rejection cases (NO DEPLOY)
+        run: node --test --test-name-pattern='compatible successor review' tests/nico-fresh-release-attempt-binding.test.mjs
+      - name: Check read-only point-in-time backup and continuity evidence (NO DEPLOY)
+        run: node --test tools/readonly-backup/backup.test.mjs
       - name: Parse existing PowerShell release entrypoints without execution
         shell: pwsh
         run: |
@@ -92,18 +102,22 @@ jobs:
           NICO_PLAN_HASH: ${{ inputs.plan_sha256 }}
           NICO_EXPECTED_CURRENT: ${{ inputs.expected_current_version }}
           NICO_CONFIRMATION: ${{ inputs.confirmation }}
+          NICO_JOURNAL_GENERATION: ${{ inputs.journal_generation }}
         run: |
           set -euo pipefail
           umask 077
           secrets_dir="$(mktemp -d "$RUNNER_TEMP/nico-003.XXXXXX")"
           trap 'rm -f -- "$secrets_dir/adc.json" "$secrets_dir/approval.json"; rmdir -- "$secrets_dir"' EXIT
-          if [[ "$NICO_OPERATION" == release ]]; then
+          if [[ "$NICO_OPERATION" == release || -n "$NICO_JOURNAL_GENERATION" ]]; then
+            if [[ -n "$NICO_JOURNAL_GENERATION" ]]; then
+              [[ "$NICO_JOURNAL_GENERATION" =~ ^[1-9][0-9]*$ ]]
+            fi
             [[ "$NICO_APPROVAL_ID" =~ ^[0-9]+$ ]]
             gh api "repos/Keikei-p/-/issues/comments/$NICO_APPROVAL_ID" > "$secrets_dir/approval.json"
             [[ "$(gh api repos/Keikei-p/-/pulls/831 --jq '.head.sha')" == 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 ]]
           fi
           test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$secrets_dir/adc.json"
-          unset FIREBASE_SERVICE_ACCOUNT_JSON GH_TOKEN
+          unset FIREBASE_SERVICE_ACCOUNT_JSON
           export GOOGLE_APPLICATION_CREDENTIALS="$secrets_dir/adc.json"
           node tools/hosting/nico-release-003.mjs "$NICO_OPERATION" "$secrets_dir/approval.json"

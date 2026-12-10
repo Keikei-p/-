@@ -30,6 +30,16 @@ function safeApiPath(resource){
   if(!resource.startsWith(ROOT))throw Error("Unexpected Firestore resource");
   return resource.split("/").map(encodeURIComponent).join("/");
 }
+// Optional point-in-time read only: use one exact millisecond UTC timestamp
+// across every page and descendant. Restrict to the normal one-hour window;
+// no PITR configuration change or fallback to a current-time read.
+function validReadTime(value){
+  return typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
+    Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+}
+function recentReadTime(value){
+  return validReadTime(value)&&Date.now()-Date.parse(value)>=0&&Date.now()-Date.parse(value)<3600000;
+}
 export function validateSafeCall(method,uri,body){
   const u=new URL(uri);
   if(u.origin!=="https://firestore.googleapis.com" ||
@@ -37,12 +47,14 @@ export function validateSafeCall(method,uri,body){
     u.username || u.password || u.hash)return false;
   if(method==="GET"){
     if(u.pathname.includes(":") || body!==undefined)return false;
-    if([...u.searchParams.keys()].some(k=>!["pageSize","pageToken","showMissing"].includes(k)))return false;
+    if([...u.searchParams.keys()].some(k=>!["pageSize","pageToken","showMissing","readTime"].includes(k)))return false;
+    if(u.searchParams.has("readTime")&&(u.searchParams.getAll("readTime").length!==1||!recentReadTime(u.searchParams.get("readTime"))))return false;
     return true;
   }
   if(method==="POST" && u.pathname.endsWith(":listCollectionIds") &&
     u.search==="" && body && typeof body==="object" && !Array.isArray(body) &&
-    Object.keys(body).every(k=>["pageSize","pageToken"].includes(k)))return true;
+    Object.keys(body).every(k=>["pageSize","pageToken","readTime"].includes(k))&&
+    (!Object.hasOwn(body,"readTime")||recentReadTime(body.readTime)))return true;
   return false;
 }
 function assertSafe(method,uri,body){
@@ -58,7 +70,8 @@ function pageTokenSeen(seen,token){
  * parent document (showMissing=true). No credentials or network in this helper.
  * GET/POST response format is the official Firestore REST v1 JSON wire format.
  */
-export async function collect(getJson,{maxDocuments=10000}={}){
+export async function collect(getJson,{maxDocuments=10000,readTime}={}){
+  if(readTime!==undefined&&!recentReadTime(readTime))throw Error("Invalid or expired readTime");
   if(!Number.isSafeInteger(maxDocuments) || maxDocuments<1 || maxDocuments>50000)
     throw Error("Invalid maximum documents");
   const documents=[];
@@ -75,7 +88,7 @@ export async function collect(getJson,{maxDocuments=10000}={}){
     let pageToken="";
     do{
       const url="https://firestore.googleapis.com/v1/"+safeApiPath(parent)+":listCollectionIds";
-      const payload={pageSize:100};
+      const payload={pageSize:100,...(readTime===undefined?{}:{readTime})};
       if(pageToken)payload.pageToken=pageToken;
       const page=await request("POST",url,payload);
       if(!page || !Array.isArray(page.collectionIds??[]))throw Error("Invalid collection listing");
@@ -97,6 +110,7 @@ export async function collect(getJson,{maxDocuments=10000}={}){
         const url=new URL("https://firestore.googleapis.com/v1/"+safeApiPath(parent)+"/"+encodeURIComponent(id));
         url.searchParams.set("pageSize","100");
         url.searchParams.set("showMissing","true");
+        if(readTime!==undefined)url.searchParams.set("readTime",readTime);
         if(pageToken)url.searchParams.set("pageToken",pageToken);
         const page=await request("GET",url.toString());
         if(!page || !Array.isArray(page.documents??[]))throw Error("Invalid document listing");
@@ -135,7 +149,8 @@ export async function collect(getJson,{maxDocuments=10000}={}){
   await walk(ROOT);
   if(documents.length===0)throw Error("No documents found; refusing an empty backup");
   documents.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
-  return {projectId:PROJECT,format:"firestore-rest-typed-v1",documents};
+  return {projectId:PROJECT,format:"firestore-rest-typed-v1",documents,
+    ...(readTime===undefined?{}:{readTime})};
 }
 export function fingerprint(snapshot){
   if(!snapshot || snapshot.projectId!==PROJECT ||
@@ -148,6 +163,260 @@ export function fingerprint(snapshot){
     paths.add(doc.path);
   }
   return hash(canonical(snapshot.documents.slice().sort((a,b)=>a.path.localeCompare(b.path))));
+}
+// Match only evidence supported by the existing daily-record transaction
+// in index.html. This is not actor authorization: the current client Rules
+// do not require an atomic audit match. Missing/ambiguous evidence stays open.
+const correctionFields=["memberNameSnapshot","teamId","teamNameSnapshot","workLocation",
+  "results","totalCount","totalRevenue","reportStatus"];
+const recordMutable=new Set([...correctionFields,"reportedAt","updatedByUid","updatedAt"]);
+const recordCreateFields=new Set([...recordMutable,"companyId","uid","date","createdByUid","createdAt"]);
+const correctionKeys=["companyId","recordId","recordUid","recordDate","changedByUid","changedByName","before","after","createdAt"].sort();
+const textValue=(fields,key)=>typeof fields?.[key]?.stringValue==="string"?fields[key].stringValue:null;
+const timeValue=(fields,key)=>typeof fields?.[key]?.timestampValue==="string"?fields[key].timestampValue:null;
+const exactKeys=(obj,keys)=>obj&&typeof obj==="object"&&!Array.isArray(obj)&&canonical(Object.keys(obj).sort())===canonical([...keys].sort());
+const validTime=(value)=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)&&Number.isFinite(Date.parse(value));
+const inWindow=(time,before,after)=>validTime(time)&&Date.parse(time)>Date.parse(before.readTime)&&Date.parse(time)<=Date.parse(after.readTime);
+const sameValue=(a,b)=>a!==undefined&&b!==undefined&&canonical(a)===canonical(b);
+const fieldMap=(row)=>row?.value?.fields;
+function recordIdentity(fields){
+  const cid=textValue(fields,"companyId"),uid=textValue(fields,"uid"),date=textValue(fields,"date");
+  return cid&&uid&&date&&/^\d{4}-\d{2}-\d{2}$/.test(date)?JSON.stringify([cid,uid,date]):null;
+}
+function correctionProjection(fields){
+  if(!fields||!correctionFields.every(key=>Object.hasOwn(fields,key)))return null;
+  return Object.fromEntries(correctionFields.map(key=>[key,fields[key]]));
+}
+function sameCommit(row,stamp,before,after){
+  return inWindow(stamp,before,after)&&row?.value?.updateTime===stamp;
+}
+function candidateRecordCreate(row,identityCounts,before,after){
+  const f=fieldMap(row),identity=recordIdentity(f);
+  if(!identity||identityCounts.get(identity)!==1||!exactKeys(f,recordCreateFields))return false;
+  const [cid,uid,date]=JSON.parse(identity);
+  const stamp=timeValue(f,"createdAt"),actor=textValue(f,"createdByUid");
+  return row.path==="records/"+cid+"_"+uid+"_"+date&&!!actor&&
+    actor===textValue(f,"updatedByUid")&&stamp===row.value.createTime&&
+    stamp===timeValue(f,"updatedAt")&&stamp===timeValue(f,"reportedAt")&&sameCommit(row,stamp,before,after);
+}
+function correctionMatches(old,row,audit,before,after){
+  const a=fieldMap(old),b=fieldMap(row),c=fieldMap(audit);
+  if(!a||!b||!exactKeys(c,correctionKeys)||!recordIdentity(a)||recordIdentity(a)!==recordIdentity(b)||
+    !old.value.createTime||old.value.createTime!==row.value.createTime)return false;
+  // All fields outside the existing writer's update scope must remain exact.
+  for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
+    if(!recordMutable.has(key)&&(!Object.hasOwn(a,key)||!Object.hasOwn(b,key)||!sameValue(a[key],b[key])))return false;
+  }
+  const actor=textValue(b,"updatedByUid"),stamp=timeValue(b,"updatedAt");
+  if(!actor||!sameCommit(row,stamp,before,after)||stamp!==timeValue(b,"reportedAt")||
+    stamp!==timeValue(c,"createdAt")||audit.value.createTime!==stamp||!sameCommit(audit,stamp,before,after)||
+    textValue(c,"recordId")!==row.path.slice("records/".length)||
+    textValue(c,"companyId")!==textValue(b,"companyId")||textValue(c,"recordUid")!==textValue(b,"uid")||
+    textValue(c,"recordDate")!==textValue(b,"date")||textValue(c,"changedByUid")!==actor)return false;
+  const prev=correctionProjection(a),next=correctionProjection(b);
+  return !!prev&&!!next&&sameValue(c.before?.mapValue?.fields,prev)&&sameValue(c.after?.mapValue?.fields,next);
+}
+function classifyBusinessDelta(before,after){
+  const old=new Map(before.documents.map(row=>[row.path,row]));
+  const next=new Map(after.documents.map(row=>[row.path,row]));
+  const identities=new Map();
+  for(const row of after.documents){
+    if(!/^records\/[^/]+$/.test(row.path))continue;
+    const key=recordIdentity(fieldMap(row));if(key)identities.set(key,(identities.get(key)??0)+1);
+  }
+  const addedAudits=after.documents.filter(row=>/^recordCorrections\/[^/]+$/.test(row.path)&&!old.has(row.path));
+  const auditsByRecord=new Map();
+  for(const row of addedAudits){
+    const key=textValue(fieldMap(row),"recordId");
+    if(key){const list=auditsByRecord.get(key)??[];list.push(row);auditsByRecord.set(key,list);}
+  }
+  const matched=new Set();
+  let newRecordShapeMatches=0,correctionEvidenceMatches=0,unexplainedChanges=0,removedDocuments=0;
+  for(const row of after.documents){
+    const prev=old.get(row.path);
+    if(prev&&canonical(prev.value)===canonical(row.value))continue;
+    if(/^records\/[^/]+$/.test(row.path)){
+      if(!prev&&candidateRecordCreate(row,identities,before,after)){newRecordShapeMatches++;continue;}
+      if(prev&&identities.get(recordIdentity(fieldMap(row)))===1){
+        const audits=auditsByRecord.get(row.path.slice("records/".length))??[];
+        if(audits.length===1&&correctionMatches(prev,row,audits[0],before,after)){
+          correctionEvidenceMatches++;matched.add(audits[0].path);continue;
+        }
+      }
+    }
+    // Count audit documents after matching all records; record order is irrelevant.
+    if(!(!prev&&/^recordCorrections\/[^/]+$/.test(row.path)))unexplainedChanges++;
+  }
+  for(const row of addedAudits)if(!matched.has(row.path))unexplainedChanges++;
+  for(const row of before.documents)if(!next.has(row.path))removedDocuments++;
+  return {newRecordShapeMatches,correctionEvidenceMatches,matchedNewAuditDocuments:matched.size,
+    unexplainedChanges,removedDocuments,actorAuthorizationVerified:false,
+    scope:"self-company-record-shape-and-single-correction-evidence-only"};
+}
+// Independent, conservative reconciliation of the three documents written by
+// the fixed workspace service. Legacy quick reports and unknown audit schemas
+// are never inferred or combined with the staff-entry ledger.
+const partnerCategories=["NURO","SBMNP","YMMNP","YM純新規","SB光・AIR","ウォーター","つばさ・HTB","太陽光・蓄電池AP","U-NEXT"];
+const partnerIdPattern=/^[A-Za-z0-9_-]{1,128}$/;
+const partnerEntryPath=/^companies\/([^/]+)\/partnerWorkEntries\/([^/]+)$/;
+const partnerAuditPath=/^companies\/([^/]+)\/partnerWorkAudits\/([^/]+)$/;
+const partnerSummaryPath=/^companies\/([^/]+)\/partnerWorkCountDays\/([^/]+)\/reports\/([^/]+)$/;
+const numberValue=v=>{
+  const n=v?.integerValue!==undefined&&/^\d+$/.test(v.integerValue)?Number(v.integerValue):v?.doubleValue;
+  return Number.isSafeInteger(n)&&n>=0?n:null;
+};
+function countMap(field,limit,required){
+  const map=field?.mapValue?.fields??(field?.mapValue?{}:null);
+  if(!map||typeof map!=="object"||Array.isArray(map)||Object.keys(map).length>1000||
+    required&&!exactKeys(map,required))return null;
+  const result=new Map();
+  for(const [key,value] of Object.entries(map)){
+    const n=numberValue(value);
+    if(n===null||n>limit||["__proto__","prototype","constructor"].includes(key))return null;
+    result.set(key,n);
+  }
+  return result;
+}
+const mapTotal=map=>[...map.values()].reduce((sum,n)=>sum+n,0);
+const equalCounts=(a,b)=>!!a&&!!b&&[...new Set([...a.keys(),...b.keys()])].every(k=>(a.get(k)??0)===(b.get(k)??0));
+function partnerLedgers(f,aggregate=false){
+  if(!f)return null;
+  const legacy=countMap(f.counts,aggregate?2000000:9999,partnerCategories);
+  const individualPresent=Object.hasOwn(f,"ownerProductCounts")||Object.hasOwn(f,"ownerProductTotalCount");
+  const individual=individualPresent?countMap(f.ownerProductCounts,aggregate?Number.MAX_SAFE_INTEGER:9999):new Map();
+  if(!legacy||!individual||mapTotal(legacy)!==numberValue(f.totalCount)||
+    individualPresent&&mapTotal(individual)!==numberValue(f.ownerProductTotalCount)||
+    [...individual.keys()].some(id=>!(/^[A-Za-z0-9_:-]{1,200}$/.test(id))||
+      id.startsWith("legacyPartnerSku:")||id.startsWith("partnerPrivate:")))return null;
+  // The private ledger is deliberately separate from the shared daily total.
+  const privatePresent=Object.hasOwn(f,"privateCounts")||Object.hasOwn(f,"privateTotalCount");
+  const privateCounts=privatePresent?countMap(f.privateCounts,9999):new Map();
+  if(!privateCounts||privatePresent&&mapTotal(privateCounts)!==numberValue(f.privateTotalCount))return null;
+  const splitPresent=Object.hasOwn(f,"sbBreakdown");
+  const split=splitPresent?countMap(f.sbBreakdown,aggregate?2000000:9999,["SB光","SB AIR","旧未分類"]):
+    new Map([["SB光",0],["SB AIR",0],["旧未分類",legacy.get("SB光・AIR")]]);
+  if(!split||mapTotal(split)!==legacy.get("SB光・AIR"))return null;
+  return {legacy,individual,privateCounts,split};
+}
+function partnerIdentity(row){
+  const f=fieldMap(row),p=partnerEntryPath.exec(row.path);
+  const cid=textValue(f,"companyId"),hub=textValue(f,"hubCompanyId"),staff=textValue(f,"staffId"),date=textValue(f,"date");
+  if(!p||![cid,hub,staff].every(id=>partnerIdPattern.test(id??""))||cid===hub||
+    !/^\d{4}-\d{2}-\d{2}$/.test(date??"")||p[1]!==cid||p[2]!==date+"__"+staff)return null;
+  return {cid,hub,staff,date,summary:"companies/"+hub+"/partnerWorkCountDays/"+date+"/reports/"+cid};
+}
+function matchesDailySummary(snapshot,path){
+  const p=partnerSummaryPath.exec(path),summary=snapshot.get(path),f=fieldMap(summary);
+  if(!p||!f||textValue(f,"source")!=="staff-entries-v1"||
+    textValue(f,"hubCompanyId")!==p[1]||textValue(f,"date")!==p[2]||textValue(f,"partnerCompanyId")!==p[3])return false;
+  const actual=partnerLedgers(f,true);
+  if(!actual)return false;
+  const totals={legacy:new Map(),individual:new Map(),split:new Map()};
+  let entries=0;
+  for(const row of snapshot.values()){
+    const entry=partnerEntryPath.exec(row.path);
+    if(!entry||entry[1]!==p[3])continue;
+    const fields=fieldMap(row);
+    if(textValue(fields,"date")!==p[2]&&!entry[2].startsWith(p[2]+"__"))continue;
+    const identity=partnerIdentity(row),ledger=partnerLedgers(fields);
+    if(!identity||identity.summary!==path||!ledger||++entries>200)return false;
+    for(const key of Object.keys(totals))for(const [id,n] of ledger[key]){
+      const value=(totals[key].get(id)??0)+n;
+      if(!Number.isSafeInteger(value))return false;
+      totals[key].set(id,value);
+    }
+  }
+  return entries>0&&Object.keys(totals).every(key=>equalCounts(totals[key],actual[key]));
+}
+function partnerTransactionMatches(old,row,audit,summary,before,after){
+  const id=partnerIdentity(row),f=fieldMap(row),a=fieldMap(audit),prior=fieldMap(old);
+  if(!id||!a||!summary||!partnerLedgers(f)||old&&!partnerLedgers(prior))return false;
+  const version=numberValue(f.version),previousVersion=old?numberValue(prior.version):0;
+  const stamp=timeValue(f,"updatedAt"),actor=textValue(f,"updatedByUid");
+  if(previousVersion===null||version!==previousVersion+1||version>999||!actor||
+    !sameCommit(row,stamp,before,after)||!sameCommit(audit,stamp,before,after)||
+    !sameCommit(summary,stamp,before,after)||timeValue(fieldMap(summary),"updatedAt")!==stamp||
+    audit.value.createTime!==stamp||timeValue(a,"createdAt")!==stamp||
+    audit.path!=="companies/"+id.cid+"/partnerWorkAudits/"+id.date+"__"+id.staff+"__v"+version||
+    (old?old.value.createTime!==row.value.createTime:row.value.createTime!==stamp))return false;
+  // Only the newer full audit schema is matched. Older Owner audit formats
+  // and multiple version changes remain unresolved rather than guessed.
+  const fields=["companyId","hubCompanyId","staffId","date","counts","totalCount","version",
+    "privateCounts","privateTotalCount","staffNameSnapshot","teamIdSnapshot","workLocation","updatedByUid","updatedAt"];
+  if(!fields.every(key=>sameValue(f[key],a[key])))return false;
+  if(!equalCounts(countMap(a.previousCounts,9999,partnerCategories),old?partnerLedgers(prior).legacy:new Map())||
+    !equalCounts(countMap(a.previousPrivateCounts,9999),old?partnerLedgers(prior).privateCounts:new Map()))return false;
+  const current=partnerLedgers(f),previous=old?partnerLedgers(prior):null;
+  const individualTracked=Object.hasOwn(f,"ownerProductCounts")||Object.hasOwn(prior??{},"ownerProductCounts");
+  if(individualTracked&&(!sameValue(a.ownerProductCounts,f.ownerProductCounts)||
+    !sameValue(a.ownerProductTotalCount,f.ownerProductTotalCount)||
+    !equalCounts(countMap(a.previousOwnerProductCounts,9999),previous?.individual??new Map())))return false;
+  if(Object.hasOwn(f,"sbBreakdown")||Object.hasOwn(prior??{},"sbBreakdown")){
+    if(!equalCounts(countMap(a.sbBreakdown,9999),current.split)||
+      !equalCounts(countMap(a.previousSbBreakdown,9999),previous?.split??new Map()))return false;
+  }
+  if(old){
+    const mutable=new Set(["counts","totalCount","privateCounts","privateTotalCount","ownerProductCounts","ownerProductTotalCount",
+      "sbBreakdown","version","updatedByUid","updatedAt","workLocation"]);
+    for(const key of new Set([...Object.keys(prior),...Object.keys(f)]))
+      if(!mutable.has(key)&&!sameValue(prior[key],f[key]))return false;
+    if(Object.hasOwn(prior,"ownerProductCounts")&&!Object.hasOwn(f,"ownerProductCounts"))return false;
+  }
+  return true;
+}
+function classifyPartnerDelta(before,after){
+  const old=new Map(before.documents.map(row=>[row.path,row])),next=new Map(after.documents.map(row=>[row.path,row]));
+  const changed=row=>!old.has(row.path)||canonical(old.get(row.path).value)!==canonical(row.value);
+  const entries=after.documents.filter(row=>partnerEntryPath.test(row.path)&&changed(row));
+  const matched=new Set(),groups=new Map();
+  for(const row of entries){
+    const id=partnerIdentity(row);
+    if(id){const list=groups.get(id.summary)??[];list.push(row);groups.set(id.summary,list);}
+  }
+  let matchedTransactions=0,aggregateMismatches=0;
+  for(const [path,rows] of groups){
+    const summary=next.get(path);
+    if(!summary||!changed(summary)||!matchesDailySummary(next,path)||
+      (old.has(path)?!matchesDailySummary(old,path):rows.some(row=>old.has(row.path)))){
+      aggregateMismatches++;continue;
+    }
+    // Multiple operations in one group need a complete version chain.
+    if(rows.length!==1)continue;
+    const row=rows[0],id=partnerIdentity(row),version=numberValue(fieldMap(row).version);
+    const auditPath="companies/"+id.cid+"/partnerWorkAudits/"+id.date+"__"+id.staff+"__v"+version;
+    const audit=next.get(auditPath);
+    if(!audit||old.has(auditPath)||!partnerTransactionMatches(old.get(row.path),row,audit,summary,before,after))continue;
+    matchedTransactions++;matched.add(row.path);matched.add(auditPath);matched.add(path);
+  }
+  const relevant=path=>partnerEntryPath.test(path)||partnerAuditPath.test(path)||partnerSummaryPath.test(path);
+  const unexplainedChanges=after.documents.filter(row=>relevant(row.path)&&changed(row)&&!matched.has(row.path)).length;
+  const removedDocuments=before.documents.filter(row=>relevant(row.path)&&!next.has(row.path)).length;
+  return {matchedTransactions,matchedDocuments:matched.size,aggregateMismatches,unexplainedChanges,removedDocuments,
+    scope:"single-workspace-transaction-and-separate-ledger-sums-only",actorAuthorizationVerified:false,
+    crossLedgerSemanticOverlapVerified:false,rankingOutputVerified:false};
+}
+// Read-only evidence for the independent review. A difference is never
+// automatically an authorized business write. No paths/fields/amounts leave
+// this function. In particular, do not replace the existing Rules equality gate.
+export function compareBusinessWindow(before,after){
+  const beforeHash=fingerprint(before),afterHash=fingerprint(after);
+  if(!validReadTime(before.readTime)||!validReadTime(after.readTime)||
+    Date.parse(before.readTime)>=Date.parse(after.readTime))throw Error("Invalid business snapshot window");
+  const a=new Map(before.documents.map(doc=>[doc.path,canonical(doc.value)]));
+  const b=new Map(after.documents.map(doc=>[doc.path,canonical(doc.value)]));
+  let added=0,removed=0,changed=0,unchanged=0;
+  for(const [path,value] of a){
+    if(!b.has(path))removed++;
+    else if(b.get(path)!==value)changed++;
+    else unchanged++;
+  }
+  for(const path of b.keys())if(!a.has(path))added++;
+  return {state:beforeHash===afterHash?"NO_OBSERVED_DELTA":"DELTA_REQUIRES_INDEPENDENT_REVIEW",
+    beforeReadTime:before.readTime,afterReadTime:after.readTime,beforeHash,afterHash,
+    beforeDocuments:a.size,afterDocuments:b.size,added,removed,changed,unchanged,
+    classification:classifyBusinessDelta(before,after),
+    partnerClassification:classifyPartnerDelta(before,after),
+    releaseAuthorized:false,authorizedBusinessWritesVerified:false,productionDocumentWrites:0};
 }
 /**
  * Offline inventory report; no PII, raw document path, monetary amount or

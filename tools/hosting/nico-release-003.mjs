@@ -166,17 +166,34 @@ export function checkApproval(approval, planHash) {
   'RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
 }
 
-export async function releaseHosting({request, publicGet, assets, expectedPlanHash, manual, approval, verifyFunctions, log = () => {}, pause = wait}) {
+async function freshHostingCheckpoint(operation,journal,scope) {
+  const {freshReleaseSave}=await import('../production/nico-release-003-functions.mjs');
+  const save=freshReleaseSave(operation,journal,scope);
+  return async state=>{
+    journal.hosting=state;
+    await save(journal);
+  };
+}
+
+export async function releaseHosting({request, publicGet, assets, expectedPlanHash, manual, approval, verifyFunctions, journal, scope, log = () => {}, pause = wait}) {
   requireCondition(manual === confirmation && hashPattern.test(expectedPlanHash), 'MANUAL_HOSTING_CONFIRMATION_REQUIRED');
   checkApproval(approval, expectedPlanHash);
+  const fresh=Boolean(journal?.attemptBinding)||approval.releaseReadiness?.attempt==='rr006-20261210';
+  const checkpoint=fresh?await freshHostingCheckpoint('hosting-apply',journal,scope):async()=>{};
+  if(fresh)requireCondition(journal.attemptBinding.hostingPlanSha256===expectedPlanHash&&
+    journal.rules?.state==='RULES_VERIFIED'&&journal.done.length===(journal.attemptBinding.predecessorAttemptBindingSha256?11:9)&&!journal.pending&&
+    !journal.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
   const {plan, planHash, files, uploads} = await planHosting({request, publicGet, assets});
   requireCondition(planHash === expectedPlanHash, 'APPROVED_PLAN_MISMATCH');
   await verifyFunctions();
   await checkRanking(publicGet, directRanking);
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_CREATE');
   const label = planHash.slice(0, 63);
-  const created = await request('POST', `${api}/${site}/versions`, {config: plan.config, labels:{nico_release_plan:label}});
+  await checkpoint({pending:'CREATING',rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
+  const labels={nico_release_plan:label,...(fresh?{nico_release_attempt:'rr006-20261210'}:{})};
+  const created = await request('POST', `${api}/${site}/versions`, {config:plan.config,labels});
   requireCondition(versionPattern.test(created?.name) && created.status === 'CREATED', 'CREATED_VERSION_UNVERIFIED');
+  await checkpoint({pending:'PREPARING',version:created.name,rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
   log(`CREATED_NOT_LIVE ${created.name}`);
   const populated = await request('POST', `${api}/${created.name}:populateFiles`, {files});
   const needed = populated?.uploadRequiredHashes ?? [];
@@ -194,6 +211,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   await checkRanking(publicGet, directRanking);
   await verifyFunctions();
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_PUBLISH');
+  await checkpoint({pending:'PUBLISHING',version:created.name,rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
   log(`PUBLISH_ATTEMPT ${created.name} ROLLBACK_BASELINE ${plan.live.version}`);
   const reply = await request('POST', `${api}/${site}/releases?versionName=${encodeURIComponent(created.name)}`, {});
   requireCondition(reply?.version?.name === created.name && (await latest(request)).version === created.name, 'PUBLISH_RESULT_UNVERIFIED');
@@ -203,19 +221,26 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
     await checkPublicBytes(publicGet, bridge, plan.raw[bridge]);
     await checkRanking(publicGet, origin + rankingPath);
   }, pause);
-  return {released: created.name, rollback: plan.live.version, planHash, files: Object.keys(files).length};
+  await checkpoint({released:created.name,rollback:plan.live.version,planHash});
+  return {...(fresh?{state:'HOSTING_RELEASED'}:{}),released:created.name,rollback:plan.live.version,planHash,files:Object.keys(files).length};
 }
 
-export async function rollbackHosting({request, publicGet, expectedCurrent, expectedPlanHash, manual, log = () => {}, pause = wait}) {
+export async function rollbackHosting({request, publicGet, expectedCurrent, expectedPlanHash, manual, journal, scope, log = () => {}, pause = wait}) {
   requireCondition(manual === 'CONFIRM_NICO_HOSTING_ROLLBACK' && versionPattern.test(expectedCurrent) &&
     expectedCurrent !== lock.baselineVersion && hashPattern.test(expectedPlanHash), 'MANUAL_HOSTING_ROLLBACK_CONFIRMATION_REQUIRED');
   const live = await latest(request);
   requireCondition(live.version === expectedCurrent, 'ROLLBACK_LIVE_VERSION_CHANGED');
   const current = await request('GET', `${api}/${expectedCurrent}`);
   requireCondition(current.name === expectedCurrent && current.labels?.nico_release_plan === expectedPlanHash.slice(0, 63), 'ROLLBACK_VERSION_NOT_FROM_APPROVED_PLAN');
+  const fresh=Boolean(journal?.attemptBinding)||current.labels?.nico_release_attempt==='rr006-20261210';
+  const checkpoint=fresh?await freshHostingCheckpoint('hosting-rollback',journal,scope):async()=>{};
+  if(fresh)requireCondition(journal.hosting?.released===expectedCurrent&&!journal.hosting.pending&&
+    journal.hosting.planHash===expectedPlanHash&&journal.hosting.rollback===lock.baselineVersion,
+    'FRESH_HOSTING_ROLLBACK_CHECKPOINT_REQUIRED');
   const baseline = await readVersion(request, lock.baselineVersion);
   requireCondition(fingerprint(baseline.files) === fingerprint(lock.originalFiles), 'ROLLBACK_33_ASSETS_CHANGED');
   requireCondition((await latest(request)).name === live.name, 'ROLLBACK_LIVE_RELEASE_CHANGED');
+  await checkpoint({pending:'ROLLING_BACK',released:expectedCurrent,rollback:lock.baselineVersion,planHash:expectedPlanHash});
   log(`ROLLBACK_ATTEMPT ${expectedCurrent} -> ${lock.baselineVersion}`);
   const reply = await request('POST', `${api}/${site}/releases?versionName=${encodeURIComponent(lock.baselineVersion)}`, {});
   requireCondition(reply?.version?.name === lock.baselineVersion && (await latest(request)).version === lock.baselineVersion, 'ROLLBACK_RESULT_UNVERIFIED');
@@ -223,7 +248,86 @@ export async function rollbackHosting({request, publicGet, expectedCurrent, expe
     await checkPublicBytes(publicGet, diagnostic, lock.diagnosticSha256);
     await checkPublicBytes(publicGet, index, lock.liveIndexSha256);
   }, pause);
-  return {rolledBackTo: lock.baselineVersion};
+  await checkpoint({rolledBackTo:lock.baselineVersion,planHash:expectedPlanHash});
+  return {...(fresh?{state:'HOSTING_ROLLED_BACK'}:{}),rolledBackTo:lock.baselineVersion};
+}
+
+// The existing manual Workflow remains the only production Hosting writer.
+export async function runCompatibleHosting({coordinator,bundle,initialJournal,approval,authorization,
+  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause}){
+  const {validateFreshApproval,verifyCompatibleFinalInventory}=await import('../production/nico-release-003-functions.mjs');
+  requireCondition(bundle.plan.schema==='nico-compatible-functions-plan-v1'&&
+    ['release','rollback'].includes(operation)&&/^[1-9][0-9]*$/.test(expectedGeneration??''),
+    'COMPATIBLE_HOSTING_OPERATION_REQUIRED');
+  validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
+  checkApproval(approval,expectedPlanHash);
+  const observed=await coordinator.read();
+  requireCondition(observed.generation===expectedGeneration&&observed.state.phase==='idle','RELEASE_JOURNAL_STALE_OR_BUSY');
+  const j=observed.state.journal;
+  requireCondition(j.attemptBindingSha256===initialJournal.attemptBindingSha256&&
+    j.attemptBinding.hostingPlanSha256===expectedPlanHash,'COMPATIBLE_HOSTING_BINDING_MISMATCH');
+  const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization});
+  if(operation==='release'){
+    requireCondition(manual===confirmation&&!j.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
+    await verify(j);
+    return coordinator.run('hosting-apply',expectedGeneration,({journal,scope})=>
+      releaseHosting({request,publicGet,assets,expectedPlanHash,manual,approval,journal,scope,log,pause,
+        verifyFunctions:()=>verify(journal)}));
+  }
+  requireCondition(manual==='CONFIRM_NICO_HOSTING_ROLLBACK'&&approval.approvedForCompatibleRecovery===true&&
+    versionPattern.test(expectedCurrent??'')&&j.hosting?.released===expectedCurrent&&!j.hosting.pending&&j.hosting.planHash===expectedPlanHash&&
+    j.hosting.rollback===lock.baselineVersion,'FRESH_HOSTING_ROLLBACK_CHECKPOINT_REQUIRED');
+  return coordinator.run('hosting-rollback',expectedGeneration,({journal,scope})=>
+    rollbackHosting({request,publicGet,expectedCurrent,expectedPlanHash,manual,journal,scope,log,pause}));
+}
+
+export async function reconcileInterruptedHosting({request,operation,journal}){
+  const pending=journal.hosting;
+  const forward=operation==='hosting-apply';
+  const rollback=operation==='hosting-rollback';
+  const expected=forward?pending?.version:pending?.rollback;
+  requireCondition((forward&&pending?.pending==='PUBLISHING'||rollback&&pending?.pending==='ROLLING_BACK')&&
+    versionPattern.test(expected??'')&&pending.rollback===lock.baselineVersion&&
+    pending.planHash===journal.attemptBinding?.hostingPlanSha256,'HOSTING_RECONCILIATION_STATE_UNVERIFIED');
+  const current=await latest(request);
+  if(current.version!==expected)return {state:'UNKNOWN'};
+  const content=await request('GET',`${api}/${expected}`);
+  requireCondition(content?.name===expected&&content.status==='FINALIZED'&&
+    (!forward||content.labels?.nico_release_plan===pending.planHash.slice(0,63)&&
+      content.labels?.nico_release_attempt==='rr006-20261210'),'HOSTING_RECONCILIATION_VERSION_UNVERIFIED');
+  if(rollback){
+    const baseline=await readVersion(request,expected);
+    requireCondition(fingerprint(baseline.files)===fingerprint(lock.originalFiles),'ROLLBACK_33_ASSETS_CHANGED');
+  }
+  const after=await latest(request);
+  if(after.name!==current.name||after.version!==current.version)return {state:'UNKNOWN'};
+  const hosting=forward?{released:expected,rollback:pending.rollback,planHash:pending.planHash}:
+    {rolledBackTo:expected,planHash:pending.planHash};
+  return {state:'RECONCILED',operation,previousJournalSha256:fingerprint(journal),
+    evidenceSha256:fingerprint({operation,release:current,version:expected}),
+    journal:{...journal,hosting:{...hosting,publicVerificationPending:true}}};
+}
+
+// A completed rollback may have lost its final public verification response.
+// This never creates a version or release. The caller retains the old
+// checkpoint until both the original manifest and public bytes are verified.
+export async function verifyRecoveredHostingRollback({request,publicGet,journal}){
+  const pending=journal.hosting;
+  requireCondition(pending?.rolledBackTo===lock.baselineVersion&&
+    pending.publicVerificationPending===true&&!pending.pending&&
+    pending.planHash===journal.attemptBinding?.hostingPlanSha256,
+    'HOSTING_RECOVERED_ROLLBACK_REQUIRED');
+  const before=await latest(request);
+  requireCondition(before.version===lock.baselineVersion,'ROLLBACK_LIVE_VERSION_CHANGED');
+  const baseline=await readVersion(request,before.version);
+  requireCondition(fingerprint(baseline.files)===fingerprint(lock.originalFiles),'ROLLBACK_33_ASSETS_CHANGED');
+  await checkPublicBytes(publicGet,diagnostic,lock.diagnosticSha256);
+  await checkPublicBytes(publicGet,index,lock.liveIndexSha256);
+  const after=await latest(request);
+  requireCondition(after.name===before.name&&after.version===before.version,'ROLLBACK_LIVE_RELEASE_CHANGED');
+  return {state:'HOSTING_ROLLBACK_PUBLIC_VERIFIED',release:after.name,version:after.version,
+    evidenceSha256:fingerprint({release:after,manifest:fingerprint(baseline.files),
+      diagnostic:lock.diagnosticSha256,index:lock.liveIndexSha256}),writes:0};
 }
 
 export function readCandidate(path) {
@@ -290,6 +394,32 @@ async function main() {
   const request = hostingTransport(getToken, mode !== 'plan');
   const options = {request, publicGet, assets, expectedPlanHash:process.env.NICO_PLAN_HASH ?? '',
     expectedCurrent:process.env.NICO_EXPECTED_CURRENT ?? '', manual:process.env.NICO_CONFIRMATION, log:console.log};
+  if(mode!=='plan'&&process.env.NICO_JOURNAL_GENERATION){
+    const approval=ownerApproval(approvalFile);
+    const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+    const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    const reviewedPr=gh('repos/Keikei-p/-/pulls/849');
+    const head=git('rev-parse','HEAD');
+    requireCondition(head===process.env.GITHUB_SHA&&head===approval.rulesCutover?.reviewedMainSha&&
+      reviewedPr.merged===true&&reviewedPr.merge_commit_sha===head&&
+      gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head&&
+      git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+reviewedPr.head.sha).tree?.sha&&
+      git('status','--porcelain','--untracked-files=no')==='','COMPATIBLE_HOSTING_REVIEWED_MAIN_REQUIRED');
+    const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
+    requireCondition(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+    const latestReviews=new Map();
+    for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
+    requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
+      'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator}=await import('../production/nico-release-003-functions.mjs');
+    const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
+    const {bundle,initialJournal,reportBytes,billingBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
+    const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
+      authorization:{reviewedPr,reportBytes,billingBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (mode === 'plan') {
     const {plan, planHash, files} = await planHosting(options);
     console.log(JSON.stringify({plan, planHash, count:Object.keys(files).length, writes:0},null,2));

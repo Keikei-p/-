@@ -1,17 +1,17 @@
 /**
  * Manual Rules-only release. Reuses the reviewed #834 gate and exact #831
  * candidate. No Firestore document writes. Do not run without approved
- * compatibility, real-account evidence, exclusive window and cost proof.
+ * compatibility, real-account evidence, original-data proof and cost proof.
  * A switch is pending authenticated verification, never automatically PASS.
  */
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync} from 'node:fs';
+import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkRulesWindow,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,freshReleaseSave,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,naturalRulesWindow,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
-import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
+import {collect,compareBusinessWindow,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
 
 const project=lock.project;
@@ -23,10 +23,10 @@ const rulesetUrl=root+'projects/'+project+'/rulesets';
 const validRuleset=x=>typeof x==='string'&&/^projects\/sales-management-cc116\/rulesets\/[A-Za-z0-9_-]{1,200}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const gitBlob=x=>createHash('sha1').update('blob '+Buffer.byteLength(x)+'\0').update(x).digest('hex');
-const source=readCandidate('firestore.rules').toString('utf8');
 const confirmation=(mode,plan)=>'CONFIRM_NICO_RULES_'+mode.toUpperCase()+' '+plan;
 const hashPlan=()=>createHash('sha256').update(JSON.stringify({project,releaseName,baselineRuleset:liveRuleset,baselineBlob:legacyRulesBlob,candidateBlob:candidateRulesBlob})).digest('hex');
 function exactCandidate(){
+ const source=readCandidate('firestore.rules').toString('utf8');
  check(gitBlob(source)===candidateRulesBlob&&hashPlan()===rulesPlanHash,'RULES_CANDIDATE_OR_PLAN_MISMATCH');
  return source;
 }
@@ -51,10 +51,13 @@ async function expectActive(request,name,blob){
  return b;
 }
 function checkReceipt(approval,bundle){
- const receipt=approval?.rulesCutover?.originals;
+ const proof=approval?.rulesCutover;
+ const receipt=proof?.originals;
+ const approvedWindow=proof?.preservationMode===naturalRulesWindow||
+  proof?.preservationMode===undefined&&receipt?.exclusiveBusinessWriteWindow===true;
  check(approval?.functionsPlanSha256===bundle?.planHash&&receipt?.mode==='authenticated-readonly'&&
   hex(receipt.restoreEvidenceSha256)&&receipt.isolatedFieldsAndIdsRestored===true&&
-  receipt.exclusiveBusinessWriteWindow===true&&receipt.maxDocuments>0&&Number.isSafeInteger(receipt.maxDocuments)&&receipt.maxDocuments<=10000&&
+  approvedWindow&&receipt.maxDocuments>0&&Number.isSafeInteger(receipt.maxDocuments)&&receipt.maxDocuments<=10000&&
   Number.isFinite(Date.parse(receipt.reviewedAt))&&Date.parse(receipt.reviewedAt)<=Date.now()&&Date.now()-Date.parse(receipt.reviewedAt)<=24*3600000,
   'RULES_ORIGINAL_DATA_RESTORE_REVIEW_REQUIRED');
  return receipt;
@@ -68,15 +71,50 @@ async function hostingBaseline(request){
 async function backupReady(request){
  const b=summarizeBackups(await request('GET',backupUrl));
  check(b.recentReadyWithin48hAndExpiryBuffer>0,'FRESH_READY_BACKUP_REQUIRED');
+ return b;
 }
-async function originalFingerprint(request,receipt){
+
+export async function inspectFreshAttemptBaseline({request,bundle,journal,hostingBundle}){
+ const hostingPlanSha256=journal.attemptBinding?.hostingPlanSha256;
+ const hostingRelease=hostingBundle?.plan?.live?.name;
+ check(hex(hostingPlanSha256)&&hostingBundle?.planHash===hostingPlanSha256&&
+  fingerprint(hostingBundle.plan)===hostingPlanSha256&&hostingBundle.plan.candidate===lock.candidate&&
+  hostingBundle.plan.live.version==='sites/nico-factory/versions/5bcb1cbd823f82c3'&&
+  /^sites\/nico-factory\/releases\/\d+$/.test(hostingRelease??''),'FIXED_HOSTING_EVIDENCE_REQUIRED');
+ const before=await inspectFreshFunctionsBaseline({request,bundle,journal});
+ const rules=await expectActive(request,liveRuleset,legacyRulesBlob);
+ check(await hostingBaseline(request)===hostingRelease,'RULES_HOSTING_BASELINE_CHANGED');
+ const backup=await backupReady(request);
+ const after=await inspectFreshFunctionsBaseline({request,bundle,journal});
+ check(before.liveInventorySha256===after.liveInventorySha256,'FUNCTION_BASELINE_CHANGED_DURING_CHECK');
+ check(await hostingBaseline(request)===hostingRelease,'RULES_HOSTING_BASELINE_CHANGED');
+ const finalRules=await readActive(request);
+ check(finalRules.rulesetName===rules.rulesetName&&finalRules.updateTime===rules.updateTime,
+  'RULES_RELEASE_CHANGED_DURING_CHECK');
+ return {
+  state:'BASELINE_VERIFIED_READ_ONLY',
+  attemptBindingSha256:journal.attemptBindingSha256,
+  rulesPlanHash, functionsPlanSha256:bundle.planHash, hostingPlanSha256,
+  rulesReleaseUpdateTime:rules.updateTime,
+  hostingRelease, ...after,
+  recentReadyBackups:backup.recentReadyWithin48hAndExpiryBuffer,
+  observedAt:new Date().toISOString(),releaseAuthorized:false,writes:0
+ };
+}
+async function originalFingerprint(request,receipt,readTime){
  // Never return document bodies or identifiers to logs or GitHub.
- return snapshotHash(await collect(request,{maxDocuments:receipt.maxDocuments}));
+ return snapshotHash(await collect(request,{maxDocuments:receipt.maxDocuments,readTime}));
+}
+function bracketsRulesPatch(before,applied,after){
+ const start=Date.parse(before),switched=Date.parse(applied),end=Date.parse(after);
+ return start<switched&&switched<end&&end-start<=60_000;
 }
 function recordCheck(record,bundle){
  check(record?.rulesPlanHash===rulesPlanHash&&record?.functionsPlanSha256===bundle.planHash&&
   record.baselineRuleset===liveRuleset&&validRuleset(record.appliedRuleset)&&record.appliedRuleset!==liveRuleset&&
-  hex(record.originalsSha256)&&Number.isSafeInteger(record.maxDocuments)&&record.maxDocuments>0&&record.maxDocuments<=10000,
+  (record.preservationMode===naturalRulesWindow||
+   record.preservationMode===undefined&&hex(record.originalsSha256))&&
+  Number.isSafeInteger(record.maxDocuments)&&record.maxDocuments>0&&record.maxDocuments<=10000,
   'RULES_JOURNAL_UNVERIFIED');
 }
 function exactManual(mode,manual){check(manual===confirmation(mode,rulesPlanHash),'MANUAL_RULES_CONFIRMATION_REQUIRED');}
@@ -85,44 +123,120 @@ async function point(request,name){
 }
 
 /** Injected transport; CI uses mocks only. CLI additionally checks reviewed main. */
-export async function applyRules({request,bundle,journal,approval,manual,save,preSwitch=checkRulesWindow,scan=originalFingerprint}){
+export async function applyRules({request,bundle,journal,approval,authorization,manual,save,scope,preSwitch=checkRulesWindow,scan=originalFingerprint,now=Date.now}){
  exactManual('apply',manual);
+ if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
+  save=freshReleaseSave('rules-apply',journal,scope);
  const candidate=exactCandidate();
  check(typeof save==='function'&&!journal.rules,'RULES_ALREADY_STARTED_RECONCILE_REQUIRED');
  const receipt=checkReceipt(approval,bundle);
- await preSwitch({request,bundle,journal,approval});
+ await preSwitch({request,bundle,journal,approval,authorization});
  const hosting=await hostingBaseline(request);
  await backupReady(request);
  const before=await expectActive(request,liveRuleset,legacyRulesBlob);
- const originalsSha256=await scan(request,receipt);
- check(hex(originalsSha256),'ORIGINALS_FINGERPRINT_REQUIRED');
+ const natural=approval.rulesCutover.preservationMode===naturalRulesWindow;
+ const originalsSha256=natural?undefined:await scan(request,receipt);
+ check(natural||hex(originalsSha256),'ORIGINALS_FINGERPRINT_REQUIRED');
  // Persist the intent before creating a ruleset. A lost POST response never
  // authorizes a retry; reconcile an unknown creation manually.
  const record={state:'CREATING',rulesPlanHash,functionsPlanSha256:bundle.planHash,
-  baselineRuleset:liveRuleset,baselineUpdateTime:before.updateTime,originalsSha256,maxDocuments:receipt.maxDocuments};
- journal.rules=record;save(journal);
+  baselineRuleset:liveRuleset,baselineUpdateTime:before.updateTime,maxDocuments:receipt.maxDocuments,
+  ...(natural?{preservationMode:naturalRulesWindow}:{originalsSha256})};
+ journal.rules=record;await save(journal);
  const created=await request('POST',rulesetUrl,{source:{files:[{name:'firestore.rules',content:candidate}]}});
  check(validRuleset(created?.name)&&created.name!==liveRuleset,'CREATED_RULESET_UNKNOWN');
- record.appliedRuleset=created.name;record.state='CREATED';save(journal);
+ record.appliedRuleset=created.name;record.state='CREATED';await save(journal);
  await readSource(request,record.appliedRuleset,candidateRulesBlob);
- await preSwitch({request,bundle,journal,approval});
+ await preSwitch({request,bundle,journal,approval,authorization});
  await backupReady(request);
- check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
+ if(!natural)check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
  check(await hostingBaseline(request)===hosting,'RULES_HOSTING_BASELINE_CHANGED');
  const final=await expectActive(request,liveRuleset,legacyRulesBlob);
  check(final.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
- record.state='PATCH_PENDING';save(journal);
- await point(request,record.appliedRuleset);
+ if(natural)record.beforeReadTime=new Date(now()).toISOString();
+ record.state='PATCH_PENDING';await save(journal);
+ if(natural){
+  const elapsed=now()-Date.parse(record.beforeReadTime);
+  if(elapsed<0||elapsed>=60_000){
+   const unchanged=await expectActive(request,liveRuleset,legacyRulesBlob);
+   check(unchanged.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
+   record.state='RULES_NOT_SWITCHED';await save(journal);
+   return {state:record.state,rulesPlanHash,productionDocumentWrites:0,verified:false};
+  }
+ }
+ const patched=await point(request,record.appliedRuleset);
+ const afterReadTime=natural?new Date(now()).toISOString():undefined;
  const applied=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
- record.appliedUpdateTime=applied.updateTime;record.state='AUTHENTICATED_PROOF_PENDING';save(journal);
- // Do not report the switch successful if ordinary writes or data changed.
- check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ record.appliedUpdateTime=applied.updateTime;
+ if(natural){
+  // The timestamps bound the control-plane PATCH, not scans or Rules propagation.
+  // A write inside the window is deliberately not classified as authorized.
+  if(patched?.name===releaseName&&patched.rulesetName===record.appliedRuleset&&
+   patched.updateTime===applied.updateTime&&bracketsRulesPatch(record.beforeReadTime,applied.updateTime,afterReadTime)){
+   const [beforeHash,afterHash]=await Promise.all([
+    scan(request,receipt,record.beforeReadTime),scan(request,receipt,afterReadTime)
+   ]);
+   if(hex(beforeHash)&&beforeHash===afterHash)record.preservation={
+    beforeReadTime:record.beforeReadTime,afterReadTime,originalsSha256:beforeHash,
+    appliedRuleset:record.appliedRuleset,appliedUpdateTime:applied.updateTime,
+    functionsPlanSha256:bundle.planHash,attemptBindingSha256:journal.attemptBindingSha256,
+    restoreEvidenceSha256:receipt.restoreEvidenceSha256
+   };
+  }
+  record.state=record.preservation?'AUTHENTICATED_PROOF_PENDING':'RULES_PRESERVATION_FAILED';
+  await save(journal);
+ }else{
+  record.state='AUTHENTICATED_PROOF_PENDING';await save(journal);
+  check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ }
  const reread=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
  check(reread.updateTime===record.appliedUpdateTime,'RULES_RELEASE_CHANGED_AFTER_PATCH');
- return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,productionDocumentWrites:0,verified:false};
+ return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,
+  ...(record.preservation?{preservation:record.preservation,preservationSha256:fingerprint(record.preservation)}:{}),
+  productionDocumentWrites:0,verified:false};
 }
 
-export async function reconcileRules({request,bundle,journal,save}){
+// Recover an interrupted, known Rules transition without another POST/PATCH.
+// A candidate that is active remains pending authenticated proof and the
+// original-data equality check; a lost response never becomes a PASS.
+export async function reconcileInterruptedRules({request,bundle,journal,operation}){
+ const r=journal.rules;
+ const forward=operation==='rules-apply';
+ const reverse=operation==='rules-rollback';
+ if(!(forward&&['PATCH_PENDING','AUTHENTICATED_PROOF_PENDING','RULES_PRESERVATION_FAILED'].includes(r?.state)||
+   reverse&&r?.state==='ROLLBACK_PENDING'))return {state:'UNKNOWN'};
+ recordCheck(r,bundle);
+ check(journal.done.length===0&&!journal.pending&&!journal.hosting&&!journal.individualWriterExposed&&
+  fingerprint(journal.inventory)===fingerprint(bundle.plan.before),'RULES_HANDOFF_DEPENDENCY_REVIEW_REQUIRED');
+ const readOnly=(method,url,body)=>{
+  check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
+  return request(method,url);
+ };
+ const verifyFunctions=()=>inspectFreshFunctionsBaseline({request:readOnly,bundle,
+  journal:Object.fromEntries(Object.entries(journal).filter(([key])=>key!=='rules'))});
+ await verifyFunctions();
+ const hosting=await hostingBaseline(readOnly);
+ const active=await readActive(readOnly);
+ const expected=forward?r.appliedRuleset:liveRuleset;
+ if(active.rulesetName!==expected)return {state:'UNKNOWN'};
+ const observed=await expectActive(readOnly,expected,forward?candidateRulesBlob:legacyRulesBlob);
+ if(observed.updateTime!==active.updateTime||
+   forward&&r.appliedUpdateTime&&observed.updateTime!==r.appliedUpdateTime)return {state:'UNKNOWN'};
+ await verifyFunctions();
+ check(await hostingBaseline(readOnly)===hosting,'RULES_HANDOFF_HOSTING_CHANGED');
+ const final=await readActive(readOnly);
+ if(final.rulesetName!==expected||final.updateTime!==observed.updateTime)return {state:'UNKNOWN'};
+ const pendingState=r.preservationMode===naturalRulesWindow&&!r.preservation
+  ?'RULES_PRESERVATION_FAILED':'AUTHENTICATED_PROOF_PENDING';
+ const rules={...r,state:forward?pendingState:'ROLLED_BACK',
+  ...(forward?{appliedUpdateTime:observed.updateTime}:{})};
+ return {state:'RECONCILED',operation,previousJournalSha256:fingerprint(journal),
+  evidenceSha256:fingerprint({operation,expected,updateTime:observed.updateTime,hosting,inventory:journal.inventory}),
+  journal:{...journal,rules}};
+}
+
+export async function reconcileRules({request,bundle,journal,save,scope}){
+ if(journal.attemptBinding)save=freshReleaseSave('rules-reconcile',journal,scope);
  const r=journal.rules;
  if(r?.state==='CREATING'&&!r.appliedRuleset)return {state:'UNKNOWN_RULESET_CREATION_REVIEW_REQUIRED',productionDocumentWrites:0,verified:false};
  recordCheck(r,bundle);
@@ -131,40 +245,54 @@ export async function reconcileRules({request,bundle,journal,save}){
  if(active.rulesetName===liveRuleset){
   await expectActive(request,liveRuleset,legacyRulesBlob);
   // A failed attempt or an external rollback is not permission to re-apply.
-  r.state='BASELINE_ACTIVE_REVIEW_REQUIRED';save(journal);
+  r.state='BASELINE_ACTIVE_REVIEW_REQUIRED';await save(journal);
  }else if(active.rulesetName===r.appliedRuleset){
   const live=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
-  r.appliedUpdateTime=live.updateTime;r.state='AUTHENTICATED_PROOF_PENDING';save(journal);
+  r.appliedUpdateTime=live.updateTime;
+  r.state=r.preservationMode===naturalRulesWindow&&!r.preservation?'RULES_PRESERVATION_FAILED':'AUTHENTICATED_PROOF_PENDING';
+  await save(journal);
  }else return {state:'UNKNOWN_CONCURRENT_RELEASE',productionDocumentWrites:0,verified:false};
  return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:false};
 }
 
-export async function finalizeRules({request,bundle,journal,approval,save,scan=originalFingerprint}){
+export async function finalizeRules({request,bundle,journal,approval,save,scope,scan=originalFingerprint}){
+ if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
+  save=freshReleaseSave('rules-verify',journal,scope);
  const r=journal.rules;recordCheck(r,bundle);
  check(r.state==='AUTHENTICATED_PROOF_PENDING'&&approval?.rulesCutover?.appliedRuleset===r.appliedRuleset&&
   approval.functionsPlanSha256===bundle.planHash,'RULES_PENDING_PROOF_REQUIRED');
  const receipt=checkReceipt(approval,bundle);
  check(receipt.maxDocuments===r.maxDocuments,'RULES_SCAN_LIMIT_CHANGED');
- await verifyActivationRules(request,approval.rulesCutover);
+ await verifyActivationRules(request,approval.rulesCutover,r);
  const current=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(current.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_BEFORE_VERIFY');
- check(await scan(request,receipt)===r.originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ if(r.preservationMode===naturalRulesWindow){
+  const p=r.preservation;
+  check(p?.appliedRuleset===r.appliedRuleset&&p.appliedUpdateTime===r.appliedUpdateTime&&
+   p.functionsPlanSha256===bundle.planHash&&p.attemptBindingSha256===journal.attemptBindingSha256&&
+   p.restoreEvidenceSha256===receipt.restoreEvidenceSha256&&
+   p.beforeReadTime===r.beforeReadTime&&bracketsRulesPatch(p.beforeReadTime,p.appliedUpdateTime,p.afterReadTime),
+   'RULES_PRESERVATION_CHECKPOINT_MISMATCH');
+ }else check(await scan(request,receipt)===r.originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
  const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(final.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_DURING_VERIFY');
  r.state='RULES_VERIFIED';r.proofSha256=approval.rulesCutover.authenticatedPostCutover.evidenceSha256;
- save(journal);
+ await save(journal);
  return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:true};
 }
 
-export async function rollbackRules({request,bundle,journal,approval,manual,save}){
+export async function rollbackRules({request,bundle,journal,approval,manual,save,scope}){
  exactManual('rollback',manual);
+ if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
+  save=freshReleaseSave('rules-rollback',journal,scope);
  const r=journal.rules;recordCheck(r,bundle);
  // This operator only reverses Rules BEFORE any Functions/Hosting release.
  // Later recovery requires independent proof all dependent features are closed.
  check(!journal.pending&&journal.done.length===0&&fingerprint(journal.inventory)===fingerprint(bundle.plan.before)&&
   approval?.functionsPlanSha256===bundle.planHash&&approval?.rulesCutover?.approvedForRulesRollback===true&&
   approval.rulesCutover.appliedRuleset===r.appliedRuleset&&approval.rulesCutover.rulesPlanHash===rulesPlanHash&&
-  approval.rulesCutover.exclusiveWindow===true&&hex(approval.rulesCutover.rollbackReviewSha256),
+  (r.preservationMode===naturalRulesWindow?approval.rulesCutover.preservationMode===naturalRulesWindow:
+   approval.rulesCutover.exclusiveWindow===true)&&hex(approval.rulesCutover.rollbackReviewSha256),
   'RULES_ROLLBACK_DEPENDENCY_REVIEW_REQUIRED');
  // checkRulesWindow expects OLD active Rules; check the actual Functions
  // independently through the same existing readonly inventory endpoint.
@@ -182,10 +310,10 @@ export async function rollbackRules({request,bundle,journal,approval,manual,save
   rechecked.functions.length===lock.functionNames.length&&fingerprint(Object.fromEntries(rechecked.functions.map(fn=>[fn.name,fingerprint(fn)])))===fingerprint(bundle.plan.before),'RULES_ROLLBACK_FUNCTIONS_CHANGED');
  const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(final.updateTime===current.updateTime,'RULES_ROLLBACK_CONCURRENT_CHANGE');
- r.state='ROLLBACK_PENDING';save(journal);
+ r.state='ROLLBACK_PENDING';await save(journal);
  await point(request,liveRuleset);
  await expectActive(request,liveRuleset,legacyRulesBlob);
- r.state='ROLLED_BACK';save(journal);
+ r.state='ROLLED_BACK';await save(journal);
  return {state:r.state,productionDocumentWrites:0,verified:false};
 }
 
@@ -299,18 +427,22 @@ function approvedCheckout(approval,planFile){
  verifyIndependentReview({reviews,pr,approval,reportBytes});
  if(pr.merge_commit_sha!==head)verifyPaidSuccessor({approval,planFile,head,gh,git,originalPr:pr});
 }
-function transport(token,writable){
+export function rulesTransport(token,writable=false){
  return async(method,url,body)=>{
   const u=new URL(url);
   const rulesRead=method==='GET'&&(url===releaseUrl||url.startsWith(root)&&validRuleset(url.slice(root.length)));
   const supportingRead=method==='GET'&&(url===backupUrl||
    url==='https://cloudfunctions.googleapis.com/v2/projects/'+project+'/locations/-/functions?pageSize=100'||
    url==='https://firebasehosting.googleapis.com/v1beta1/sites/'+lock.site+'/releases?pageSize=1');
+  const journalUrl=freshReleaseJournalReadUrl();
+  const journalRead=method==='GET'&&(url===journalUrl||
+   url.startsWith(journalUrl+'?alt=media&generation=')&&/^[1-9][0-9]*$/.test(u.searchParams.get('generation')??'')&&
+   url===freshReleaseJournalReadUrl(u.searchParams.get('generation')));
   const rulesCreate=writable&&method==='POST'&&url===rulesetUrl&&body?.source?.files?.length===1&&
    body.source.files[0].name==='firestore.rules'&&body.source.files[0].content===exactCandidate();
   const rulesPatch=writable&&method==='PATCH'&&url===releaseUrl&&body?.updateMask==='rulesetName'&&
    body.release?.name===releaseName&&validRuleset(body.release.rulesetName);
-  check(rulesRead||supportingRead||validateSafeCall(method,url,body)||rulesCreate||rulesPatch,'UNAPPROVED_RULES_API_REQUEST');
+  check(rulesRead||supportingRead||journalRead||validateSafeCall(method,url,body)||rulesCreate||rulesPatch,'UNAPPROVED_RULES_API_REQUEST');
   check(!u.username&&!u.password&&!u.hash,'UNAPPROVED_RULES_API_REQUEST');
   const response=await fetch(url,{method,headers:{Authorization:'Bearer '+token,'x-goog-user-project':project,...(body?{'Content-Type':'application/json'}:{})},
    body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(60000)});
@@ -318,22 +450,85 @@ function transport(token,writable){
   return response.json();
  };
 }
+// A separate evidence-only operation. No lock claim, rules creation, deploy,
+ // Firestore mutations or changes to the existing release gate.
+export async function inspectBusinessWindow({request,beforeReadTime,afterReadTime,maxDocuments}){
+ check(Number.isSafeInteger(maxDocuments)&&maxDocuments>=1&&maxDocuments<=10000&&
+  typeof beforeReadTime==='string'&&typeof afterReadTime==='string'&&
+  Date.parse(beforeReadTime)<Date.parse(afterReadTime),'BUSINESS_WINDOW_ARGUMENTS_REQUIRED');
+ const readOnly=(method,url,body)=>{
+  check(validateSafeCall(method,url,body),'BUSINESS_WINDOW_READ_ONLY_REQUIRED');
+  return request(method,url,body);
+ };
+ const before=await collect(readOnly,{maxDocuments,readTime:beforeReadTime});
+ const after=await collect(readOnly,{maxDocuments,readTime:afterReadTime});
+ return compareBusinessWindow(before,after);
+}
 async function main(){
  const [mode,id,planFile,journalFile]=process.argv.slice(2);
+ if(mode==='inspect-business-window'){
+  check(process.argv.length===7&&process.argv[6]==='CONFIRM_READ_ONLY_BUSINESS_WINDOW',
+   'BUSINESS_WINDOW_ARGUMENTS_REQUIRED');
+  const report=await inspectBusinessWindow({request:rulesTransport(operatorToken(),false),
+   beforeReadTime:id,afterReadTime:planFile,maxDocuments:Number(journalFile)});
+  console.log(JSON.stringify(report));
+  return;
+ }
+ if(mode==='inspect-fresh-baseline'){
+  const [functionsFile,hostingFile,freshJournalFile]=[id,planFile,journalFile];
+  const [approvalId,reviewFile,billingFile]=process.argv.slice(6);
+  const withApproval=process.argv.length===9;
+  check((process.argv.length===6||withApproval)&&functionsFile&&hostingFile&&freshJournalFile,
+   'FRESH_ATTEMPT_PLANS_AND_JOURNAL_REQUIRED');
+  const journal=readJson(freshJournalFile);
+  check(journal.attemptBindingSha256==='3fcd407be1851259b026f0b7bd5deac46813129ea1532ef7e6290a0c54bd7ecb',
+   'RR006_JOURNAL_BINDING_REQUIRED');
+  const bundle=readJson(functionsFile);
+  const hostingBundle=readJson(hostingFile);
+  if(withApproval){
+   const readEvidence=path=>{
+    const info=statSync(path);
+    check(info.isFile()&&info.size>0&&info.size<=1024*1024,'FRESH_EVIDENCE_FILE_REQUIRED');
+    return readFileSync(path);
+   };
+   const reviewedPr=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/pulls/849'],
+    {encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+   validateFreshApproval({approval:ownerApproval(approvalId),bundle,journal,
+    reportBytes:readEvidence(reviewFile),billingBytes:readEvidence(billingFile),reviewedPr});
+  }
+  const request=rulesTransport(operatorToken(),false);
+  const result=await inspectFreshAttemptBaseline({request,bundle,hostingBundle,journal});
+  let workingJournalGeneration;
+  if(withApproval){
+   const working=await freshReleaseCoordinator(request,bundle,journal).read();
+   check(working.state.phase==='idle'&&fingerprint(working.state.journal)===fingerprint(journal),
+    'RELEASE_OPERATION_IN_PROGRESS_OR_JOURNAL_MISMATCH');
+   workingJournalGeneration=working.generation;
+  }
+  console.log(JSON.stringify({...result,approvalEvidenceVerified:withApproval,workingJournalGeneration}));
+  return;
+ }
  check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
  const approval=mode==='reconcile'?undefined:ownerApproval(id);
  if(mode!=='reconcile')approvedCheckout(approval,planFile);
- const token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
-  {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
- check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ const token=operatorToken();
  const file=journalFile+'.lock',fd=openSync(file,'wx',0o600);
  try{
   writeFileSync(fd,JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));
   const save=value=>{const tmp=journalFile+'.'+process.pid+'.rules.tmp';writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(tmp,journalFile);};
-  const options={request:transport(token,['apply','rollback'].includes(mode)),bundle:readJson(planFile),journal:readJson(journalFile),approval,manual:process.env.NICO_RULES_CONFIRMATION,save};
+  const options={request:rulesTransport(token,['apply','rollback'].includes(mode)),bundle:readJson(planFile),journal:readJson(journalFile),approval,manual:process.env.NICO_RULES_CONFIRMATION,save};
   const result=await ({apply:applyRules,reconcile:reconcileRules,verify:finalizeRules,rollback:rollbackRules}[mode])(options);
   console.log(JSON.stringify(result));
  }finally{closeSync(fd);unlinkSync(file);}
+}
+function operatorToken(){
+ let token;
+ try{
+  token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
+   {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
+ }catch{throw Error('OPERATOR_ADC_REQUIRED');}
+ check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ return token;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  main().catch(error=>{console.error('STOP '+(/^[A-Z0-9_]+$/.test(error.message)?error.message:'RULES_OPERATION_UNVERIFIED')+'; inspect existing journal; no blind retry');process.exitCode=1;});

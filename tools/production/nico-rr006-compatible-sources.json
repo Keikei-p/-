@@ -1,0 +1,12 @@
+{
+  "functions-hub-owner-correction": {
+    "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+    "object": "nico-reviewed-release/9f54af5cf751431895eb88428a85c908a22bc71a/functions-hub-owner-correction.zip",
+    "generation": "1796875489454641"
+  },
+  "functions-partner-workspace": {
+    "bucket": "gcf-v2-sources-904932511564-asia-northeast1",
+    "object": "nico-reviewed-release/9f54af5cf751431895eb88428a85c908a22bc71a/functions-partner-workspace.zip",
+    "generation": "1796875497598759"
+  }
+}
