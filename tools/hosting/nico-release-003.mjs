@@ -308,6 +308,28 @@ export async function reconcileInterruptedHosting({request,operation,journal}){
     journal:{...journal,hosting:{...hosting,publicVerificationPending:true}}};
 }
 
+// A completed rollback may have lost its final public verification response.
+// This never creates a version or release. The caller retains the old
+// checkpoint until both the original manifest and public bytes are verified.
+export async function verifyRecoveredHostingRollback({request,publicGet,journal}){
+  const pending=journal.hosting;
+  requireCondition(pending?.rolledBackTo===lock.baselineVersion&&
+    pending.publicVerificationPending===true&&!pending.pending&&
+    pending.planHash===journal.attemptBinding?.hostingPlanSha256,
+    'HOSTING_RECOVERED_ROLLBACK_REQUIRED');
+  const before=await latest(request);
+  requireCondition(before.version===lock.baselineVersion,'ROLLBACK_LIVE_VERSION_CHANGED');
+  const baseline=await readVersion(request,before.version);
+  requireCondition(fingerprint(baseline.files)===fingerprint(lock.originalFiles),'ROLLBACK_33_ASSETS_CHANGED');
+  await checkPublicBytes(publicGet,diagnostic,lock.diagnosticSha256);
+  await checkPublicBytes(publicGet,index,lock.liveIndexSha256);
+  const after=await latest(request);
+  requireCondition(after.name===before.name&&after.version===before.version,'ROLLBACK_LIVE_RELEASE_CHANGED');
+  return {state:'HOSTING_ROLLBACK_PUBLIC_VERIFIED',release:after.name,version:after.version,
+    evidenceSha256:fingerprint({release:after,manifest:fingerprint(baseline.files),
+      diagnostic:lock.diagnosticSha256,index:lock.liveIndexSha256}),writes:0};
+}
+
 export function readCandidate(path) {
   return execFileSync('git', ['-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
     {maxBuffer: 4 * 1024 * 1024, stdio: ['ignore','pipe','ignore']});

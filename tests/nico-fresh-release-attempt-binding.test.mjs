@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules,reconcileInterruptedRules} from '../tools/production/nico-release-003-rules.mjs';
-import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting} from '../tools/hosting/nico-release-003.mjs';
+import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting,lock as hostingLock} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
  const sourcePackages=Object.fromEntries(lock.packages.map(p=>[p.name,{bucket:lock.bucket,object:'fixture/'+p.name+'.zip',generation:p.generation}]));
@@ -818,4 +818,71 @@ test('compatible successor review interrupted Rules handoff never replays PATCH 
  assert.equal(recovered.state.journal.rules.originalsSha256,'a'.repeat(64));
  assert.ok(reads>0);
  await assert.rejects(coordinator.handoff(args),/CLAIM_MISMATCH/);
+});
+
+test('compatible successor review recovers interrupted Hosting rollback and verifies public baseline without replaying releases',async()=>{
+ const {bundle,journal}=successorFixture(),auth=successorAuthorization(bundle,journal);
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,journal);
+ const initial=await coordinator.initialize();
+ const baseline=hostingLock.baselineVersion;
+ const version='sites/nico-factory/versions/0123456789abcdef';
+ const planHash=journal.attemptBinding.hostingPlanSha256;
+ const oldIndex=Buffer.from('isolated old index'),diagnostic=Buffer.from('isolated diagnostic');
+ const originalHashes=[hostingLock.liveIndexSha256,hostingLock.diagnosticSha256];
+ hostingLock.liveIndexSha256=sha256(oldIndex);hostingLock.diagnosticSha256=sha256(diagnostic);
+ try{
+  await assert.rejects(coordinator.run('hosting-rollback',initial.generation,async({journal,save})=>{
+    journal.hosting={pending:'ROLLING_BACK',released:version,rollback:baseline,planHash};
+    await save(journal);throw Error('LOST_ROLLBACK_RESPONSE');
+  }),/LOST_ROLLBACK_RESPONSE/);
+  const stopped=await coordinator.read(),claimId=stopped.state.claim.id,generation=stopped.generation;
+  let live=version,broken=false,changedManifest=false,race=false,releaseId=123,reads=0;
+  const request=async(method,url)=>{
+    assert.equal(method,'GET');reads++;
+    if(url.endsWith('/releases?pageSize=1'))return {releases:[{name:'sites/nico-factory/releases/'+releaseId,version:{name:live}}]};
+    if(url.includes('/files?'))return {files:Object.entries(changedManifest?{'/bad':'a'.repeat(64)}:hostingLock.originalFiles)
+      .map(([path,hash])=>({path,hash,status:'ACTIVE'}))};
+    assert.ok(url.endsWith(baseline));
+    return {name:baseline,status:'FINALIZED',config:{},labels:{}};
+  };
+  const approval={attemptBindingSha256:journal.attemptBindingSha256,generation,claimId,operation:'hosting-rollback',
+    journalSha256:fingerprint(stopped.state.journal),previousOperatorStopped:true,independentReview:'PASS',
+    evidenceSha256:'a'.repeat(64),reviewedAt:new Date().toISOString()};
+  const args={generation,claimId,manual:'CONFIRM_NICO_RR006_HANDOFF '+journal.attemptBindingSha256+' '+generation+' '+claimId,
+    readVerifiedApproval:async()=>approval,reconcile:({operation,journal})=>reconcileInterruptedHosting({request,operation,journal})};
+  await assert.rejects(coordinator.handoff(args),/RECONCILIATION_REQUIRED/);
+  assert.deepEqual(await coordinator.read(),stopped);
+  live=baseline;
+  const recovered=await coordinator.handoff(args);
+  assert.equal(recovered.state.journal.hosting.publicVerificationPending,true);
+  const publicGet=async url=>{
+    if(race)releaseId++;
+    return {status:broken?404:200,bytes:url.endsWith('/index.html')?oldIndex:diagnostic};
+  };
+  const verifyArgs={generation:recovered.generation,manual:'CONFIRM_NICO_RR006_HOSTING_ROLLBACK_VERIFIED '+journal.attemptBindingSha256+' '+recovered.generation,
+    approval:auth.approval,authorization:auth,hostingRequest:request,publicGet};
+  await assert.rejects(coordinator.verifyHostingRollback({...verifyArgs,manual:'wrong'}),/RECOVERY_CONFIRMATION_REQUIRED/);
+  broken=true;
+  await assert.rejects(coordinator.verifyHostingRollback(verifyArgs),/PUBLIC_ASSET_MISMATCH/);
+  assert.deepEqual(await coordinator.read(),recovered);
+  broken=false;changedManifest=true;
+  await assert.rejects(coordinator.verifyHostingRollback(verifyArgs),/ROLLBACK_33_ASSETS_CHANGED/);
+  changedManifest=false;race=true;
+  await assert.rejects(coordinator.verifyHostingRollback(verifyArgs),/ROLLBACK_LIVE_RELEASE_CHANGED/);
+  assert.deepEqual(await coordinator.read(),recovered);
+  race=false;
+  const result=await coordinator.verifyHostingRollback(verifyArgs);
+  assert.equal(result.state,'HOSTING_ROLLBACK_PUBLIC_VERIFIED');
+  const after=await coordinator.read();
+  assert.equal(after.generation,result.generation);
+  assert.equal(after.state.journal.hosting.rolledBackTo,baseline);
+  assert.equal(after.state.journal.hosting.publicVerificationPending,undefined);
+  assert.match(after.state.journal.hosting.publicVerificationSha256,/^[a-f0-9]{64}$/);
+  assert.deepEqual(after.state.journal.attemptedStages,journal.attemptedStages);
+  assert.equal(after.state.journal.individualWriterExposed,false);
+  assert.ok(reads>0);
+  await assert.rejects(coordinator.verifyHostingRollback(verifyArgs),/RECOVERY_CONFIRMATION_REQUIRED/);
+ }finally{
+  [hostingLock.liveIndexSha256,hostingLock.diagnosticSha256]=originalHashes;
+ }
 });

@@ -266,6 +266,30 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       lastHandoff:{claimId,operation:state.claim.operation,approvalSha256:approval.evidenceSha256,
         reconciliationSha256:observed.evidenceSha256}});
   };
+  // No cloud configuration writes in this recovery step. A single CAS commits
+  // the already verified public rollback; a competing claim invalidates it.
+  const verifyHostingRollback=async({generation,manual,hostingRequest,publicGet,approval,authorization})=>{
+    const before=await read(),{state}=before;
+    check(isCompatiblePlan(bundle.plan)&&before.generation===generation&&state.phase==='idle'&&
+      manual===`CONFIRM_NICO_RR006_HOSTING_ROLLBACK_VERIFIED ${binding} ${generation}`,
+      'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
+    validateFreshApproval({...authorization,approval,bundle,journal:state.journal});
+    check(approval.approvedForCompatibleRecovery===true,'COMPATIBLE_REVIEW_AND_MERGE_REQUIRED');
+    const {verifyRecoveredHostingRollback}=await import('../hosting/nico-release-003.mjs');
+    const observed=await verifyRecoveredHostingRollback({
+      request:async(method,address,body)=>{
+        check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
+        return hostingRequest(method,address);
+      },publicGet,journal:state.journal});
+    check(observed.state==='HOSTING_ROLLBACK_PUBLIC_VERIFIED','HOSTING_RECOVERY_NOT_VERIFIED');
+    const current=await read();
+    check(current.generation===generation&&same(current.state,state),'RELEASE_JOURNAL_STALE');
+    const journal=structuredClone(state.journal);
+    delete journal.hosting.publicVerificationPending;
+    journal.hosting.publicVerificationSha256=observed.evidenceSha256;
+    const result=await write(generation,{...state,journal});
+    return {state:observed.state,generation:result.generation,productionDocumentWrites:0};
+  };
   const run=async(operation,expectedGeneration,execute)=>{
     check(typeof execute==='function','RELEASE_OPERATION_INVALID');
     let held=await claim(operation,expectedGeneration);
@@ -287,7 +311,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       activeReleaseOperations.delete(scope);
     }
   };
-  return {read,initialize,claim,checkpoint,run,handoff};
+  return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback};
 }
 
 export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){
@@ -1264,7 +1288,7 @@ async function compatibleCli(args){
       attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),writes:0}));
     return;
   }
-  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff'].includes(operation)&&
+  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const approval=getApproval(approvalId);
   const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
@@ -1274,13 +1298,25 @@ async function compatibleCli(args){
   const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
-  if(['functions-handoff','rules-handoff'].includes(operation)){
+  if(operation==='hosting-verify-rollback'){
+    check(rest.length===5&&generationPattern.test(generation),'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
+    const {hostingTransport,publicGet}=await import('../hosting/nico-release-003.mjs');
+    const result=await coordinator.verifyHostingRollback({generation,manual,approval,authorization,
+      hostingRequest:hostingTransport(()=>token,false),publicGet});
+    console.log(JSON.stringify(result));return;
+  }
+  if(['functions-handoff','rules-handoff','hosting-handoff'].includes(operation)){
     check(extra&&generationPattern.test(generation),'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
     const {state}=await coordinator.read();
-    const allowed=operation==='rules-handoff'?['rules-apply','rules-rollback']:['functions-apply','functions-rollback'];
+    const allowed=operation==='rules-handoff'?['rules-apply','rules-rollback']:
+      operation==='hosting-handoff'?['hosting-apply','hosting-rollback']:['functions-apply','functions-rollback'];
     check(allowed.includes(state.claim?.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const {rulesTransport}=await import('./nico-release-003-rules.mjs');
+    const {hostingTransport,reconcileInterruptedHosting}=await import('../hosting/nico-release-003.mjs');
+    const hostingRequest=hostingTransport(()=>token,false);
     const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
+      ...(operation==='hosting-handoff'?{reconcile:({operation,journal})=>
+        reconcileInterruptedHosting({request:hostingRequest,operation,journal})}:{}),
       rulesRequest:rulesTransport(token,false),readVerifiedApproval:async()=>getApproval(extra)});
     console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
     return;
