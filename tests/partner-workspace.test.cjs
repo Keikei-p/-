@@ -2206,3 +2206,65 @@ test("shared product input without Owner switches saves, reads and corrects exis
  for(const [path,value] of before)if(path.startsWith("products/")||path.startsWith("records/"))assert.deepEqual(db.store.get(path),value);
  for(const name of ["rankingProductVisibility","rankingSkuMappings","rankingCountPublicCatalog"])assert.equal(db.store.has("companies/hub/"+name+"/shared"),false);
 });
+
+test("shared catalog legacy payload preserves individual entry, daily ledger and audit across edits",async()=>{
+ const {db,api,req,zero,dependencies}=setup(false,true,true,true);
+ const legacy=makeWorkspace({...dependencies,submissionPublicationEnabled:()=>false});
+ const team=(await api.manage(req("p",{action:"addTeam",name:"1班"}))).teamId;
+ const staff=(await api.manage(req("p",{action:"addManaged",name:"担当",teamId:team}))).staffId;
+ const date="2026-10-31",legacyCounts={...zero(),"SB光・AIR":7};
+ const ep="companies/partner/partnerWorkEntries/"+date+"__"+staff;
+ const sp="companies/hub/partnerWorkCountDays/"+date+"/reports/partner";
+ const auditPath=v=>"companies/partner/partnerWorkAudits/"+date+"__"+staff+"__v"+v;
+ await legacy.submit(req("p",{date,staffId:staff,expectedVersion:0,counts:legacyCounts}));
+ db.seed("products/hikari",{companyId:"hub",name:"光",active:true,unitPrice:98765});
+ const mixed=makeWorkspace({...dependencies,requireOwnerProductSelection:false,individualCountInputEnabled:()=>true});
+ const individual={hikari:2};
+ await mixed.submit(req("p",{date,staffId:staff,expectedVersion:1,counts:zero(),ownerProductCounts:individual}));
+ const originalFinance=clone([db.store.get("products/money"),db.store.get("records/old"),db.store.get("products/hikari")]);
+ const originalAudit=clone(db.store.get(auditPath(2)));
+ const legacyRead=await mixed.view(req("p",{date}));
+ assert.deepEqual(legacyRead.records[0].counts,legacyCounts);
+ assert.deepEqual(legacyRead.records[0].ownerProductCounts,individual);
+ assert.doesNotMatch(JSON.stringify(legacyRead),/98765|808080|unitPrice|totalRevenue|revenuePerUnit/);
+ const payload={date,staffId:staff,expectedVersion:2,counts:{...legacyCounts,NURO:1},
+  privateCounts:{},workLocation:"隔離試験"};
+ const before=clone([...db.store]);
+ await assert.rejects(mixed.submit(req("p",{...payload,expectedVersion:1})),{code:"aborted"});
+ await assert.rejects(mixed.submit(req("p",{...payload,ownerProductCounts:null})),{code:"failed-precondition"});
+ assert.deepEqual([...db.store],before);
+ const saved=await mixed.submit(req("p",payload));
+ assert.equal(saved.version,3);
+ const correction={date,partnerCompanyId:"partner",staffId:staff,expectedVersion:3,
+  counts:legacyCounts,sbBreakdown:{"SB光":0,"SB AIR":0,"旧未分類":7},
+  correctionReason:"隔離試験の訂正"};
+ const afterPartner=clone([...db.store]);
+ await assert.rejects(mixed.correctHubPartnerCounts(req("p",correction)),{code:"permission-denied"});
+ assert.deepEqual([...db.store],afterPartner);
+ await mixed.correctHubPartnerCounts(req("h",correction));
+ for(const path of [ep,sp]){
+  const row=db.store.get(path);
+  assert.deepEqual(row.counts,legacyCounts);
+  assert.equal(row.totalCount,7);
+  assert.deepEqual(row.ownerProductCounts,individual);
+  assert.equal(row.ownerProductTotalCount,2);
+ }
+ assert.deepEqual(db.store.get(auditPath(2)),originalAudit);
+ for(const v of [3,4]){
+  const audit=db.store.get(auditPath(v));
+  assert.deepEqual(audit.ownerProductCounts,individual);
+  assert.deepEqual(audit.previousOwnerProductCounts,individual);
+  assert.equal(audit.ownerProductTotalCount,2);
+ }
+ await mixed.submit(req("p",{date,staffId:staff,expectedVersion:4,counts:zero(),ownerProductCounts:{hikari:4}}));
+ for(const path of [ep,sp]){
+  assert.deepEqual(db.store.get(path).counts,legacyCounts);
+  assert.deepEqual(db.store.get(path).ownerProductCounts,{hikari:4});
+ }
+ assert.deepEqual([db.store.get("products/money"),db.store.get("records/old"),db.store.get("products/hikari")],originalFinance);
+ // A broken individual aggregate must never be silently repaired by a legacy save.
+ db.store.get(sp).ownerProductTotalCount=3;
+ const corrupt=clone([...db.store]);
+ await assert.rejects(mixed.submit(req("p",{...payload,expectedVersion:5})),{code:"data-loss"});
+ assert.deepEqual([...db.store],corrupt);
+});
