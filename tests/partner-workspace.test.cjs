@@ -2324,3 +2324,47 @@ if(process.env.NICO_RR006_RECOVERY_DIR)test("rr006 packaged compatible backend s
  assert.doesNotMatch(JSON.stringify(after),/98765|808080|totalRevenue|unitPrice|revenuePerUnit/);
  assert.deepEqual([db.store.get("products/money"),db.store.get("records/old"),db.store.get("products/hikari")],originalFinance);
 });
+
+test("rr006 mutation gate preserves legacy business before exposure and after disabling individual writes",async()=>{
+ const {db,api,req,zero,dependencies}=setup(false,true,true,true);
+ const team=(await api.manage(req("p",{action:"addTeam",name:"1班"}))).teamId;
+ const staff=(await api.manage(req("p",{action:"addManaged",name:"担当",teamId:team}))).staffId;
+ const date="2026-10-31",legacyCounts={...zero(),"SB光・AIR":7};
+ const ep="companies/partner/partnerWorkEntries/"+date+"__"+staff;
+ const sp="companies/hub/partnerWorkCountDays/"+date+"/reports/partner";
+ db.seed("products/hikari",{companyId:"hub",name:"光",active:true,unitPrice:98765});
+ let partnerOn=false,ownerOn=false;
+ const config={...dependencies,requireOwnerProductSelection:false,individualCountInputEnabled:()=>true};
+ const partner=makeWorkspace({...config,individualCountMutationEnabled:()=>partnerOn});
+ const owner=makeWorkspace({...config,individualCountMutationEnabled:()=>ownerOn});
+ await partner.submit(req("p",{date,staffId:staff,expectedVersion:0,counts:legacyCounts}));
+ const newSave=version=>req("p",{date,staffId:staff,expectedVersion:version,counts:zero(),ownerProductCounts:{hikari:2}});
+ const correction=(version,counts,individual)=>req("h",{date,partnerCompanyId:"partner",staffId:staff,expectedVersion:version,
+  counts,sbBreakdown:{"SB光":0,"SB AIR":0,"旧未分類":7},correctionReason:"隔離試験の訂正",
+  ...(individual?{ownerProductCounts:individual}:{})});
+ const first=clone([...db.store]);
+ await assert.rejects(partner.submit(newSave(1)),{code:"failed-precondition"});
+ await assert.rejects(owner.correctHubPartnerCounts(correction(1,legacyCounts,{hikari:1})),{code:"failed-precondition"});
+ assert.deepEqual([...db.store],first);
+ partnerOn=true;
+ await partner.submit(newSave(1));
+ const exposed=clone([...db.store]);
+ await assert.rejects(owner.correctHubPartnerCounts(correction(2,legacyCounts,{hikari:1})),{code:"failed-precondition"});
+ assert.deepEqual([...db.store],exposed);
+ await owner.correctHubPartnerCounts(correction(2,{...legacyCounts,NURO:1}));
+ ownerOn=true;
+ await owner.correctHubPartnerCounts(correction(3,{...legacyCounts,NURO:1},{hikari:3}));
+ partnerOn=false;ownerOn=false;
+ const beforeRecovery=clone([...db.store]);
+ await assert.rejects(partner.submit(newSave(4)),{code:"failed-precondition"});
+ await assert.rejects(owner.correctHubPartnerCounts(correction(4,{...legacyCounts,NURO:1},{hikari:4})),{code:"failed-precondition"});
+ assert.deepEqual([...db.store],beforeRecovery);
+ await partner.submit(req("p",{date,staffId:staff,expectedVersion:4,counts:legacyCounts}));
+ for(const p of [ep,sp]){
+  assert.deepEqual(db.store.get(p).counts,legacyCounts);
+  assert.deepEqual(db.store.get(p).ownerProductCounts,{hikari:3});
+ }
+ const read=await partner.view(req("p",{date}));
+ assert.deepEqual(read.records[0].ownerProductCounts,{hikari:3});
+ assert.doesNotMatch(JSON.stringify(read),/98765|808080|unitPrice|totalRevenue/);
+});

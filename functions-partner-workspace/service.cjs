@@ -17,7 +17,7 @@ const validCompanyName=x=>typeof x==="string"&&x.trim().length>0&&
 const clean=x=>typeof x==="string"?x.trim():"";
 function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>false,sharedRankingEnabled=()=>false,
  submissionPublicationEnabled=()=>false,ownerCorrectionReadEnabled=()=>false,
- ownerCorrectionWriteEnabled=()=>false,individualCountInputEnabled=()=>false,requireOwnerProductSelection=true,now=()=>Date.now()}={}){
+ ownerCorrectionWriteEnabled=()=>false,individualCountInputEnabled=()=>false,individualCountMutationEnabled=individualCountInputEnabled,requireOwnerProductSelection=true,now=()=>Date.now()}={}){
  if(!db||!getAuth||!FieldValue||!Timestamp||!HttpsError)throw Error("missing_partner_workspace_dependency");
  const fail=(code="permission-denied")=>{throw new HttpsError(code,"権限・入力内容を確認できません。");};
  const verifySubmissionPublication=createPartnerSubmissionPublicationGuard({db,requireOwnerProductSelection});
@@ -56,6 +56,8 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
  // Separate new individual counts from the immutable legacy category sums.
  // Default OFF; the existing callable entry binds a separate explicit release gate.
  const individualOn=()=>submissionPublicationEnabled()===true&&individualCountInputEnabled()===true;
+ // Keep compatible reads and legacy edits available while new-format writes are closed.
+ const individualMutationOn=()=>individualOn()&&individualCountMutationEnabled()===true;
  const hasIndividualLedger=x=>Object.hasOwn(x,"ownerProductCounts")||
   Object.hasOwn(x,"ownerProductTotalCount");
  const readIndividualLedger=(x,aggregate=false)=>{
@@ -1130,7 +1132,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
      ownerCorrectionWriteEnabled()!==true)fail("unavailable");
   const a=await actor(request),d=request?.data||{};
   const individualRequest=Object.hasOwn(d,"ownerProductCounts");
-  if(individualRequest&&!individualOn())fail("failed-precondition");
+  if(individualRequest&&!individualMutationOn())fail("failed-precondition");
   const keys=individualRequest?"correctionReason|counts|date|expectedVersion|ownerProductCounts|partnerCompanyId|sbBreakdown|staffId":
    "correctionReason|counts|date|expectedVersion|partnerCompanyId|sbBreakdown|staffId";
   if(!d||typeof d!=="object"||Array.isArray(d)||
@@ -1241,7 +1243,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   const individualRequest=Object.hasOwn(d,"ownerProductCounts");
   // This staged save/read connection is intentionally not enabled in index.js.
   // Do not acknowledge an unsupported payload as saved.
-  if(individualRequest&&!individualOn())fail("failed-precondition");
+  if(individualRequest&&!individualMutationOn())fail("failed-precondition");
   const hasPrivateCounts=Object.prototype.hasOwnProperty.call(d,"privateCounts");
   const requestedPrivate=hasPrivateCounts?validatePrivateCounts(d.privateCounts).counts:null;
   // A count-only API must never silently accept and discard CB-tier entries.
