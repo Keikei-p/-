@@ -854,10 +854,21 @@ export async function reconcileStep({request,bundle,journal,save,scope}) {
       await save(journal);
       return journal.lastResolution;
     }
-    // Keep the persisted pending record intact until all runtime proofs pass.
+    // Verify on a detached copy, then persist through the original claimed
+    // object. The shared coordinator deliberately rejects detached writes.
     const reconciled = structuredClone(journal);
     reconciled.pending.operation = operation.name;
-    return await checkpointApplied({request,bundle,journal:reconciled,save});
+    const result = await checkpointApplied({request,bundle,journal:reconciled,save:async()=>{}});
+    const original = structuredClone(journal);
+    for(const key of Object.keys(journal))delete journal[key];
+    Object.assign(journal,reconciled);
+    try { await save(journal); }
+    catch(error){
+      for(const key of Object.keys(journal))delete journal[key];
+      Object.assign(journal,original);
+      throw error;
+    }
+    return result;
   } catch { return unknown('CLOUD_CHECKPOINT_UNVERIFIED'); }
 }
 

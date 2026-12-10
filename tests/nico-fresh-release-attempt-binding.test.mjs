@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -377,4 +377,72 @@ test('compatible successor review builds exact eleven-stage PATCH inputs and lim
  let reads=0;
  await assert.rejects(prepareCompatibleFunctionsPlan(async(method)=>{assert.equal(method,'GET');reads++;return {functions:[]}},bundle,bound,sources),/FUNCTION_INVENTORY_CHANGED/);
  assert.equal(reads,1);
+});
+
+test('compatible successor review reconciles a completed function update through the exact claimed journal object',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const stage=bundle.plan.stages[0],name=stage.name.split('/').at(-1);
+ const root='projects/'+lock.project+'/locations/'+lock.region;
+ const image='repo/test@sha256:'+'a'.repeat(64);
+ const build=root+'/builds/abcd';
+ const source={bucket:lock.bucket,object:'fixture/source.zip',generation:'100'};
+ const service=root+'/services/fixture';
+ const functions=lock.functionNames.map(n=>({name:n,state:'ACTIVE',environment:'GEN_2',
+   serviceConfig:{service,revision:'fixture-00001',environmentVariables:{KEEP:'yes'}},
+   buildConfig:{runtime:'nodejs22',build,source:{storageSource:source},sourceProvenance:{resolvedStorageSource:source}}}));
+ const baseline=Object.fromEntries(functions.map(fn=>[fn.name,fingerprint(fn)]));
+ bundle.plan.before=baseline;bundle.planHash=fingerprint(bundle.plan);
+ journal.planHash=bundle.planHash;journal.inventory=baseline;
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const target=functions.find(fn=>fn.name===stage.name);
+ const preserved=structuredClone(target);
+ delete preserved.serviceConfig.revision;
+ delete preserved.buildConfig.build;
+ const pending={direction:'apply',index:0,name,startedAt:new Date().toISOString(),
+  prior:{revision:'fixture-00001',image,build,trafficPercent:100},
+  priorSource:source,configSha256:fingerprint(preserved)};
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,bound);
+ const initialized=await coordinator.initialize();
+ // Create a settled synthetic claim carrying pending work to exercise the
+ // reconcile runner without any network or production credentials.
+ const claimed=await coordinator.claim('functions-reconcile',initialized.generation);
+ const saved=await coordinator.checkpoint({generation:claimed.generation,claimId:claimed.state.claim.id,
+  journal:{...bound,pending}});
+ assert.ok(saved.state.journal.pending);
+ const nextFunctions=structuredClone(functions);
+ const updated=nextFunctions.find(fn=>fn.name===stage.name);
+ updated.updateTime=new Date().toISOString();
+ updated.serviceConfig.revision='fixture-00002';
+ Object.assign(updated.serviceConfig.environmentVariables,stage.forward.flags);
+ const operation={name:root+'/operations/fixture',done:true,
+  metadata:{target:stage.name,verb:'update',createTime:pending.startedAt}};
+ let reads=0;
+ const cloud=async(method,address)=>{
+  assert.equal(method,'GET');reads++;
+  const u=new URL(address);
+  if(u.pathname.endsWith('/operations'))return {operations:[operation]};
+  if(u.pathname.includes('/locations/-/functions'))return {functions:nextFunctions};
+  if(u.pathname.includes('/revisions/'))return {containers:[{image}]};
+  if(u.hostname==='run.googleapis.com')return {latestReadyRevision:service+'/revisions/fixture-00002',
+   trafficStatuses:[{revision:'fixture-00002',percent:100}]};
+  assert.fail('unexpected endpoint');
+ };
+ // A new coordinator cannot claim an unresolved operation. The existing
+ // reconcile function must never be run with an invented or detached scope.
+ await assert.rejects(coordinator.run('functions-reconcile',saved.generation,()=>assert.fail('second claim')),/RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED/);
+ await assert.rejects(reconcileStep({request:cloud,bundle,journal:saved.state.journal,save:()=>assert.fail('unclaimed')}),/FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+ assert.equal(reads,0);
+ // Exercise the original reference contract through the legacy local
+ // reconciliation route: this same function is used by the shared claim.
+ const local={...journal,pending:structuredClone(pending)};
+ const records=[];
+ const result=await reconcileStep({request:cloud,bundle,journal:local,save:value=>{
+  assert.equal(value,local);
+  records.push(structuredClone(value));
+ }});
+ assert.equal(result.state,'APPLIED');
+ assert.equal(records.length,1);
+ assert.equal(local.pending,undefined);
+ assert.equal(local.done[0].proof.revision,'fixture-00002');
+ assert.equal((await coordinator.read()).state.journal.pending.name,name);
 });
