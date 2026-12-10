@@ -278,3 +278,24 @@ test('interrupted operator handoff keeps unknown work locked and resumes only af
  assert.equal(rollback.state.claim.operation,'hosting-rollback');
  assert.equal(rollback.state.journal.hosting.released,version);
 });
+
+test('rr006 refuses incompatible workspace rollback after the individual writer was exposed',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const noNetwork=async()=>assert.fail('unexpected cloud request');
+ for(const [stage,marker] of [[7,true],[8,false],[9,false]]){
+  const done=bundle.plan.stages.slice(0,stage).map(item=>({name:item.name.split('/').at(-1)}));
+  const active={...bound,done,individualWriterExposed:marker};
+  await assert.rejects(executeStep({bundle,journal:active,request:noNetwork,direction:'rollback',
+   manual:`CONFIRM_NICO_FUNCTION_ROLLBACK ${stage} ${done.at(-1).name} ${bundle.planHash}`}),
+   /RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED/);
+ }
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,bound);
+ const initial=await coordinator.initialize();
+ const active=await coordinator.claim('functions-apply',initial.generation);
+ const claimId=active.state.claim.id;
+ const saved=await coordinator.checkpoint({generation:active.generation,claimId,
+  journal:{...bound,individualWriterExposed:true}});
+ await assert.rejects(coordinator.checkpoint({generation:saved.generation,claimId,journal:bound}),
+  /RR006_INDIVIDUAL_WRITER_EXPOSURE_MUST_BE_PRESERVED/);
+});

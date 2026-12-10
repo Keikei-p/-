@@ -37,6 +37,9 @@ const flagSteps = [
   ['submitPartnerWorkspaceCounts',individual],
   ['correctHubPartnerCounts',{...individual,HUB_OWNER_COUNT_CORRECTION_V3_ENABLED:'enabled'}],
 ];
+const legacyWorkspaceRecoveryTargets = new Set([
+  'getPartnerWorkspace','submitPartnerWorkspaceCounts','correctHubPartnerCounts'
+]);
 const hashPattern = /^[a-f0-9]{64}$/;
 const rr006Attempt = 'rr006-20261210';
 export const freshReleaseJournalObject = 'nico-release-control/rr006-20261210.json';
@@ -176,6 +179,8 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     const latest=await read();
     check(latest.generation===generation&&latest.state.phase==='running'&&latest.state.claim.id===claimId,
       'RELEASE_JOURNAL_CLAIM_MISMATCH');
+    check(latest.state.journal.individualWriterExposed!==true||journal.individualWriterExposed===true,
+      'RR006_INDIVIDUAL_WRITER_EXPOSURE_MUST_BE_PRESERVED');
     check(!close||finish,'RELEASE_JOURNAL_CLOSE_REQUIRES_FINISH');
     check(!finish||operationSettled(journal),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
     return write(generation,{...latest.state,journal,
@@ -553,6 +558,11 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   const name = step.name.split('/').at(-1);
   check(manual === `CONFIRM_NICO_${forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} ${next+1} ${name} ${planHash}`,
     'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
+  if(!forward&&journal.attemptBinding&&legacyWorkspaceRecoveryTargets.has(name)){
+    const individualWriterExposed=journal.individualWriterExposed===true||
+      journal.done.some(item=>item.name==='submitPartnerWorkspaceCounts');
+    check(!individualWriterExposed,'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
+  }
   if (forward) {
     check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
     functionsApproval(approval,planHash,plan.stages.length);
@@ -585,6 +595,9 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   check(same(hashInventory(await inventory(request)),expected), 'FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH');
   journal.pending = {direction,index:next,name,startedAt:new Date().toISOString(),prior:priorProof,
     priorSource:normalizedSource(sourceOf(prior)),configSha256:fingerprint(preservedConfig(prior,step))};
+  // An ambiguous update may already have enabled the writer. Preserve the
+  // marker before PATCH so recovery never assumes new-format data is absent.
+  if(forward&&journal.attemptBinding&&name==='submitPartnerWorkspaceCounts')journal.individualWriterExposed=true;
   await save(journal);
   log(`PATCH_ATTEMPT ${direction} ${next+1} ${name}`);
   const operation = await request('PATCH',`${functionsApi}${step.name}?updateMask=${updateMask}`,body);
