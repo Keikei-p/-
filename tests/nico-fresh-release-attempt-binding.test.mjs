@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,inspectFreshFunctionsBaseline,lock,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,inspectFreshFunctionsBaseline,lock,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
 import {fingerprint,sha256} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
@@ -123,4 +123,63 @@ test('fresh approval refuses a different attempt, modified evidence, or a one-ye
  assert.throws(()=>validateFreshApproval({...a,billingBytes:Buffer.from('other quote')}),/FRESH_BILLING_EVIDENCE_HASH_MISMATCH/);
  a.approval.costJpy.incurred++;
  assert.throws(()=>validateFreshApproval(a),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
+});
+
+function isolatedJournalStore(){
+ let generation=0;
+ const versions=new Map();
+ return async(method,address,body)=>{
+  const url=new URL(address);
+  assert.equal(url.origin,'https://storage.googleapis.com');
+  if(method==='POST'){
+   assert.equal(url.searchParams.get('name'),freshReleaseJournalObject);
+   if(url.searchParams.get('ifGenerationMatch')!==String(generation))throw Error('HTTP_412');
+   versions.set(String(++generation),structuredClone(body));
+  }else{
+   assert.equal(method,'GET');
+   assert.ok(generation>0);
+   if(url.searchParams.get('alt')==='media')return structuredClone(versions.get(url.searchParams.get('generation')));
+  }
+  return {bucket:lock.bucket,name:freshReleaseJournalObject,generation:String(generation)};
+ };
+}
+
+test('shared journal grants one concurrent claim across Rules and Hosting and rejects a reset',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const request=isolatedJournalStore();
+ const first=freshReleaseCoordinator(request,bundle,bound);
+ const second=freshReleaseCoordinator(request,bundle,bound);
+ const {generation}=await first.initialize();
+ const results=await Promise.allSettled([first.claim('rules-apply',generation),second.claim('hosting-apply',generation)]);
+ assert.equal(results.filter(item=>item.status==='fulfilled').length,1);
+ assert.match(results.find(item=>item.status==='rejected').reason.message,/HTTP_412|RELEASE_JOURNAL_STALE/);
+ await assert.rejects(second.initialize(),/HTTP_412/);
+ const current=await second.read();
+ await assert.rejects(second.claim('functions-apply',current.generation),/RELEASE_OPERATION_IN_PROGRESS/);
+});
+
+test('shared journal persists pending work and refuses stale or premature release',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const request=isolatedJournalStore();
+ const first=freshReleaseCoordinator(request,bundle,bound);
+ const {generation}=await first.initialize();
+ const claim=await first.claim('rules-apply',generation);
+ const claimId=claim.state.claim.id;
+ const pending={...bound,rules:{state:'PATCH_PENDING'}};
+ const saved=await first.checkpoint({generation:claim.generation,claimId,journal:pending});
+ const restarted=freshReleaseCoordinator(request,bundle,bound);
+ assert.deepEqual((await restarted.read()).state.journal,pending);
+ await assert.rejects(restarted.checkpoint({generation:claim.generation,claimId,journal:pending}),
+  /RELEASE_JOURNAL_CLAIM_MISMATCH/);
+ await assert.rejects(restarted.checkpoint({generation:saved.generation,claimId:'different',journal:pending}),
+  /RELEASE_JOURNAL_CLAIM_MISMATCH/);
+ await assert.rejects(restarted.checkpoint({generation:saved.generation,claimId,journal:pending,finish:true}),
+  /RELEASE_OPERATION_RECONCILIATION_REQUIRED/);
+ const reconciled={...pending,rules:{state:'AUTHENTICATED_PROOF_PENDING'}};
+ const idle=await restarted.checkpoint({generation:saved.generation,claimId,journal:reconciled,finish:true});
+ const verification=await restarted.claim('rules-verify',idle.generation);
+ assert.equal(verification.state.claim.operation,'rules-verify');
+ assert.deepEqual(verification.state.journal,reconciled);
 });

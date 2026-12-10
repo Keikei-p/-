@@ -39,6 +39,11 @@ const flagSteps = [
 ];
 const hashPattern = /^[a-f0-9]{64}$/;
 const rr006Attempt = 'rr006-20261210';
+export const freshReleaseJournalObject = 'nico-release-control/rr006-20261210.json';
+const freshReleaseJournalUrl = `https://storage.googleapis.com/storage/v1/b/${bucket}/o/${encodeURIComponent(freshReleaseJournalObject)}`;
+const freshReleaseJournalUpload = `https://storage.googleapis.com/upload/storage/v1/b/${bucket}/o?uploadType=media&name=${encodeURIComponent(freshReleaseJournalObject)}`;
+const generationPattern = /^[1-9][0-9]*$/;
+const coordinatedOperations = new Set(['rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','hosting-apply','hosting-rollback']);
 const validName = value => typeof value === 'string' && value.startsWith(`${prefix}/functions/`) && lock.functionNames.includes(value);
 const sourceOf = fn => fn.buildConfig?.sourceProvenance?.resolvedStorageSource;
 const same = (a,b) => fingerprint(a) === fingerprint(b);
@@ -105,6 +110,69 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
 
 export function functionsApproval(approval, planHash, count) {
   validateFunctionsApproval(approval,planHash,count,false);
+}
+
+export function freshReleaseJournalReadUrl(generation) {
+  if(generation===undefined)return freshReleaseJournalUrl;
+  check(typeof generation==='string'&&generationPattern.test(generation),'RELEASE_JOURNAL_GENERATION_INVALID');
+  return `${freshReleaseJournalUrl}?alt=media&generation=${generation}`;
+}
+
+// Store the lock and journal together so every checkpoint has one generation.
+// An interrupted writer leaves its claim in place. There is no timer or
+// unconditional unlock that could allow a second publisher to enter.
+export function freshReleaseCoordinator(request,bundle,attemptJournal) {
+  validateJournal(bundle,attemptJournal);
+  check(attemptJournal.attemptBinding?.attempt===rr006Attempt,'FRESH_ATTEMPT_BINDING_MISMATCH');
+  const binding=attemptJournal.attemptBindingSha256;
+  const validMetadata=meta=>meta?.bucket===bucket&&meta.name===freshReleaseJournalObject&&
+    typeof meta.generation==='string'&&generationPattern.test(meta.generation);
+  const validate=state=>{
+    check(state?.schema==='nico-rr006-working-journal-v1'&&state.binding===binding&&
+      typeof state.phase==='string'&&['idle','running','closed'].includes(state.phase)&&
+      (state.phase==='running' ? typeof state.claim?.id==='string'&&
+        coordinatedOperations.has(state.claim.operation) : state.claim===null),'RELEASE_JOURNAL_STATE_INVALID');
+    validateJournal(bundle,state.journal);
+    check(state.journal.attemptBindingSha256===binding,'FRESH_ATTEMPT_BINDING_MISMATCH');
+  };
+  const read=async()=>{
+    const meta=await request('GET',freshReleaseJournalReadUrl());
+    check(validMetadata(meta),'RELEASE_JOURNAL_GENERATION_INVALID');
+    const state=await request('GET',freshReleaseJournalReadUrl(meta.generation));
+    validate(state);
+    return {generation:meta.generation,state};
+  };
+  const write=async(generation,state)=>{
+    check(typeof generation==='string'&&(generation==='0'||generationPattern.test(generation)),
+      'RELEASE_JOURNAL_GENERATION_INVALID');
+    validate(state);
+    const meta=await request('POST',`${freshReleaseJournalUpload}&ifGenerationMatch=${generation}`,state);
+    check(validMetadata(meta)&&meta.generation!==generation,'RELEASE_JOURNAL_WRITE_UNVERIFIED');
+    return {generation:meta.generation,state};
+  };
+  const initialize=async()=>{
+    check(attemptJournal.done.length===0&&!Object.hasOwn(attemptJournal,'pending')&&!Object.hasOwn(attemptJournal,'rules')&&
+      same(attemptJournal.inventory,bundle.plan.before),'FRESH_UNSTARTED_ATTEMPT_REQUIRED');
+    return write('0',{schema:'nico-rr006-working-journal-v1',binding,phase:'idle',claim:null,journal:attemptJournal});
+  };
+  const claim=async(operation,expectedGeneration)=>{
+    check(coordinatedOperations.has(operation),'RELEASE_OPERATION_INVALID');
+    const {generation,state}=await read();
+    check(generation===expectedGeneration,'RELEASE_JOURNAL_STALE');
+    check(state.phase==='idle','RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED');
+    return write(generation,{...state,phase:'running',claim:{id:randomUUID(),operation}});
+  };
+  const checkpoint=async({generation,claimId,journal,finish=false,close=false})=>{
+    const latest=await read();
+    check(latest.generation===generation&&latest.state.phase==='running'&&latest.state.claim.id===claimId,
+      'RELEASE_JOURNAL_CLAIM_MISMATCH');
+    check(!close||finish,'RELEASE_JOURNAL_CLOSE_REQUIRES_FINISH');
+    check(!finish||(!journal.pending&&!['CREATING','PATCH_PENDING','ROLLBACK_PENDING'].includes(journal.rules?.state)),
+      'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+    return write(generation,{...latest.state,journal,
+      phase:close?'closed':finish?'idle':'running',claim:finish?null:latest.state.claim});
+  };
+  return {read,initialize,claim,checkpoint};
 }
 
 export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){

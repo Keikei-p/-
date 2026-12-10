@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkRulesWindow,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
@@ -335,11 +335,15 @@ function transport(token,writable){
   const supportingRead=method==='GET'&&(url===backupUrl||
    url==='https://cloudfunctions.googleapis.com/v2/projects/'+project+'/locations/-/functions?pageSize=100'||
    url==='https://firebasehosting.googleapis.com/v1beta1/sites/'+lock.site+'/releases?pageSize=1');
+  const journalUrl=freshReleaseJournalReadUrl();
+  const journalRead=method==='GET'&&(url===journalUrl||
+   url.startsWith(journalUrl+'?alt=media&generation=')&&/^[1-9][0-9]*$/.test(u.searchParams.get('generation')??'')&&
+   url===freshReleaseJournalReadUrl(u.searchParams.get('generation')));
   const rulesCreate=writable&&method==='POST'&&url===rulesetUrl&&body?.source?.files?.length===1&&
    body.source.files[0].name==='firestore.rules'&&body.source.files[0].content===exactCandidate();
   const rulesPatch=writable&&method==='PATCH'&&url===releaseUrl&&body?.updateMask==='rulesetName'&&
    body.release?.name===releaseName&&validRuleset(body.release.rulesetName);
-  check(rulesRead||supportingRead||validateSafeCall(method,url,body)||rulesCreate||rulesPatch,'UNAPPROVED_RULES_API_REQUEST');
+  check(rulesRead||supportingRead||journalRead||validateSafeCall(method,url,body)||rulesCreate||rulesPatch,'UNAPPROVED_RULES_API_REQUEST');
   check(!u.username&&!u.password&&!u.hash,'UNAPPROVED_RULES_API_REQUEST');
   const response=await fetch(url,{method,headers:{Authorization:'Bearer '+token,'x-goog-user-project':project,...(body?{'Content-Type':'application/json'}:{})},
    body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(60000)});
@@ -373,7 +377,14 @@ async function main(){
   }
   const request=transport(operatorToken(),false);
   const result=await inspectFreshAttemptBaseline({request,bundle,hostingBundle,journal});
-  console.log(JSON.stringify({...result,approvalEvidenceVerified:withApproval}));
+  let workingJournalGeneration;
+  if(withApproval){
+   const working=await freshReleaseCoordinator(request,bundle,journal).read();
+   check(working.state.phase==='idle'&&fingerprint(working.state.journal)===fingerprint(journal),
+    'RELEASE_OPERATION_IN_PROGRESS_OR_JOURNAL_MISMATCH');
+   workingJournalGeneration=working.generation;
+  }
+  console.log(JSON.stringify({...result,approvalEvidenceVerified:withApproval,workingJournalGeneration}));
   return;
  }
  check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
