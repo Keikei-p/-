@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
-import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
+import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
  const sourcePackages=Object.fromEntries(lock.packages.map(p=>[p.name,{bucket:lock.bucket,object:'fixture/'+p.name+'.zip',generation:p.generation}]));
@@ -551,6 +551,24 @@ test('compatible successor review binds the eleven-stage plan, verifies independ
  assert.equal(journal.individualWriterExposed,false);
  assert.throws(()=>bindCompatibleAttempt(a.predecessor,a.bound,{...a.prepared,planHash:'0'.repeat(64)},
   {nonce:'32345678-1234-4123-8123-123456789abc',createdAt:a.bound.attemptBinding.createdAt}),/COMPATIBLE_PLAN_CHANGED/);
+ const args=successorAuthorization(bundle,journal);
+ const {approval}=args;
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ assert.throws(()=>validateFreshApproval({...args,reviewedPr:{...auth.reviewedPr,merged:false}}),/COMPATIBLE_REVIEW_AND_MERGE_REQUIRED/);
+ assert.throws(()=>validateFreshApproval({...args,approval:{...approval,costJpy:{...approval.costJpy,incurred:199}}}),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
+ const request=async()=>assert.fail('unexpected network');
+ const manual='CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash;
+ await assert.rejects(executeStep({request,bundle,journal,approval,authorization:args,direction:'apply',manual}),/CLAIM_REQUIRED/);
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,journal);
+ const initial=await coordinator.initialize();
+ await assert.rejects(coordinator.run('functions-apply',initial.generation,({journal,scope})=>
+  executeStep({request,bundle,journal,approval,authorization:args,direction:'apply',manual,scope})),/RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED/);
+ const after=await coordinator.read();
+ assert.equal(after.state.phase,'running');
+ assert.deepEqual(after.state.journal.attemptedStages,[]);
+});
+
+function successorAuthorization(bundle,journal){
  const auth=approvalFixture();
  const approval=auth.approval;
  approval.functionsPlanSha256=bundle.planHash;
@@ -567,18 +585,125 @@ test('compatible successor review binds the eleven-stage plan, verifies independ
  for(const key of ['compatibleArchiveGenerations','postExposureRecovery','noDoubleCounting','cachedNewPwaRecovery','singleAttemptBudget'])report.checks[key]='PASS';
  const reportBytes=Buffer.from(JSON.stringify(report));
  approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(reportBytes);
- const args={bundle,journal,approval,reviewedPr:auth.reviewedPr,billingBytes:auth.billingBytes,reportBytes};
- assert.doesNotThrow(()=>validateFreshApproval(args));
- assert.throws(()=>validateFreshApproval({...args,reviewedPr:{...auth.reviewedPr,merged:false}}),/COMPATIBLE_REVIEW_AND_MERGE_REQUIRED/);
- assert.throws(()=>validateFreshApproval({...args,approval:{...approval,costJpy:{...approval.costJpy,incurred:199}}}),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
- const request=async()=>assert.fail('unexpected network');
- const manual='CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash;
- await assert.rejects(executeStep({request,bundle,journal,approval,authorization:args,direction:'apply',manual}),/CLAIM_REQUIRED/);
- const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,journal);
- const initial=await coordinator.initialize();
- await assert.rejects(coordinator.run('functions-apply',initial.generation,({journal,scope})=>
-  executeStep({request,bundle,journal,approval,authorization:args,direction:'apply',manual,scope})),/RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED/);
- const after=await coordinator.read();
- assert.equal(after.state.phase,'running');
- assert.deepEqual(after.state.journal.attemptedStages,[]);
+ return {bundle,journal,approval,reviewedPr:auth.reviewedPr,billingBytes:auth.billingBytes,reportBytes};
+
+}
+
+test('compatible successor review executes stages ten and eleven and reverses only mutation flags in isolated runtime',async()=>{
+ const {bundle,journal}=successorFixture();
+ const args=successorAuthorization(bundle,journal);
+ const approval=args.approval,flag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
+ const root='projects/'+lock.project+'/locations/'+lock.region;
+ const appliedRuleset='projects/'+lock.project+'/rulesets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+ const ruleUpdate='2026-12-01T00:00:00Z';
+ const now=()=>new Date().toISOString();
+ const good=keys=>Object.fromEntries(keys.map(k=>[k,'PASS']));
+ Object.assign(approval.rulesCutover,{phase:'rules-verified',approvedForRules:true,exclusiveWindow:true,
+   baselineRuleset:'projects/'+lock.project+'/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e',
+   appliedRuleset,compatibility:{mode:'authenticated-production',officialOrigin:'https://nico-factory.web.app',
+    noNewPublicAccess:true,evidenceSha256:'b'.repeat(64),...good(['officialRegularSave','officialRegularCorrection',
+    'officialPartnerCountRoute','existingLogin','oldPwa','physicalDevices','backupRestore','independentReview'])},
+   authenticatedPostCutover:{mode:'authenticated-production',observedAt:now(),evidenceSha256:'c'.repeat(64),
+    ...good(['ownerAccess','partnerDenial','independentUid','originalsPreserved','existingRevenueGoalGet','activeSecondary'])}});
+ const source={bucket:lock.bucket,object:'fixture/original.zip',generation:'100'};
+ const build=root+'/builds/abcd';
+ const image='repo/test@sha256:'+'a'.repeat(64);
+ let records=lock.functionNames.map(name=>{
+   const step=bundle.plan.stages.slice(0,9).find(x=>x.name===name);
+   const src=step?.forward.source??source;
+   return {name,state:'ACTIVE',environment:'GEN_2',serviceConfig:{
+     service:root+'/services/'+name.split('/').at(-1).toLowerCase(),revision:'fixture-00001',
+     environmentVariables:{KEEP:'yes',...step?.forward.flags}},
+     buildConfig:{runtime:'nodejs22',build,source:{storageSource:src},sourceProvenance:{resolvedStorageSource:src}}};
+ });
+ const hashes=()=>Object.fromEntries(records.map(fn=>[fn.name,fingerprint(fn)]));
+ const proof=fn=>({revision:fn.serviceConfig.revision,image,build,trafficPercent:100});
+ const store=isolatedJournalStore(),patches=[];
+ let coordinator;
+ const request=async(method,address,body,bytes)=>{
+   const u=new URL(address);
+   if(u.hostname==='storage.googleapis.com')return store(method,address,body,bytes);
+   if(method==='PATCH'){
+     assert.equal(u.hostname,'cloudfunctions.googleapis.com');
+     assert.equal(u.searchParams.get('updateMask'),'serviceConfig.environmentVariables');
+     assert.equal(body.buildConfig,undefined);
+     const state=(await coordinator.read()).state;
+     assert.equal(state.journal.individualWriterExposed,true);
+     assert.equal(state.journal.pending.name,body.name.split('/').at(-1));
+     assert.equal(state.journal.attemptedStages.at(-1).stage,state.journal.pending.index+1);
+     assert.equal(body.serviceConfig.environmentVariables.KEEP,'yes');
+     const prior=records.find(fn=>fn.name===body.name);
+     prior.serviceConfig.environmentVariables=structuredClone(body.serviceConfig.environmentVariables);
+     prior.serviceConfig.revision='fixture-0000'+(patches.length+2);
+     prior.updateTime=now();
+     patches.push(structuredClone(body));
+     return {name:root+'/operations/fixture'+patches.length};
+   }
+   assert.equal(method,'GET');
+   if(u.hostname==='firebaserules.googleapis.com'){
+     if(u.pathname.includes('/rulesets/'))return {name:appliedRuleset,source:{files:[{name:'firestore.rules',content:readCandidate('firestore.rules').toString()}]}};
+     return {rulesetName:appliedRuleset,updateTime:ruleUpdate};
+   }
+   if(u.pathname.includes('/locations/-/functions'))return {functions:structuredClone(records)};
+   if(u.pathname.includes('/operations/'))return {done:true};
+   if(u.hostname==='run.googleapis.com'){
+     const fn=records.find(x=>u.pathname.includes('/'+x.serviceConfig.service));
+     assert.ok(fn);
+     if(u.pathname.includes('/revisions/'))return {containers:[{image}]};
+     return {latestReadyRevision:fn.serviceConfig.service+'/revisions/'+fn.serviceConfig.revision,
+       trafficStatuses:[{percent:100,revision:fn.serviceConfig.revision}]};
+   }
+   assert.fail('unexpected '+address);
+ };
+ coordinator=freshReleaseCoordinator(request,bundle,journal);
+ const init=await coordinator.initialize();
+ // Establish a synthetic stage-9 verified checkpoint; no deployment here.
+ let state=init;
+ for(let i=0;i<9;i++){
+   const claim=await coordinator.claim('functions-apply',state.generation);
+   const step=bundle.plan.stages[i];
+   const next=structuredClone(claim.state.journal);
+   next.done.push({name:step.name.split('/').at(-1),proof:proof(records.find(fn=>fn.name===step.name))});
+   next.attemptedStages.push({direction:'apply',stage:i+1});
+   next.inventory=hashes();next.checkpointAt=now();
+   next.rules={state:'RULES_VERIFIED',rulesPlanHash,functionsPlanSha256:bundle.planHash,appliedRuleset,
+     proofSha256:approval.rulesCutover.authenticatedPostCutover.evidenceSha256};
+   state=await coordinator.checkpoint({generation:claim.generation,claimId:claim.state.claim.id,journal:next,finish:true});
+ }
+ const receipt=(j,stage)=>({candidate:lock.candidate,planHash:bundle.planHash,stage,
+   revision:j.done.at(-1).proof.revision,inventorySha256:fingerprint(j.inventory),
+   mode:'authenticated-production',actorVerified:true,evidenceSha256:'d'.repeat(64),observedAt:now(),
+   checks:good(['existingLogin','selfRead','partnerCountRead','financeBoundary',
+     'correctionReaggregation','legacySaveAfterCompatibility','legacyCorrectionAfterCompatibility',
+     'compatibleReadersAndRankings','individualSaveReadback','individualCorrectionReaggregation'])});
+ const run=async(direction)=>{
+   const initial=await coordinator.read(),j=initial.state.journal;
+   const n=j.done.length+Number(direction==='apply');
+   const name=bundle.plan.stages[n-1].name.split('/').at(-1);
+   return coordinator.run('functions-'+direction,initial.generation,({journal,scope})=>
+     executeStep({request,bundle,journal,scope,direction,approval,authorization:args,
+       previousBusiness:receipt(j,j.done.length),
+       manual:'CONFIRM_NICO_'+(direction==='apply'?'FUNCTION_STAGE':'FUNCTION_ROLLBACK')+' '+n+' '+name+' '+bundle.planHash}));
+ };
+ assert.equal((await run('apply')).stage,10);
+ assert.equal((await run('apply')).stage,11);
+ assert.equal(patches.length,2);
+ assert.equal(patches[0].serviceConfig.environmentVariables[flag],'enabled');
+ assert.equal(patches[1].serviceConfig.environmentVariables[flag],'enabled');
+ assert.equal((await run('rollback')).stage,11);
+ assert.equal((await run('rollback')).stage,10);
+ assert.equal(patches.length,4);
+ assert.equal(patches[2].serviceConfig.environmentVariables[flag],'disabled');
+ assert.equal(patches[3].serviceConfig.environmentVariables[flag],'disabled');
+ const final=(await coordinator.read()).state.journal;
+ assert.equal(final.done.length,9);
+ assert.equal(final.individualWriterExposed,true);
+ assert.equal(final.attemptedStages.length,13);
+ for(const step of bundle.plan.stages.slice(5,9)){
+   const fn=records.find(x=>x.name===step.name);
+   assert.deepEqual(fn.buildConfig.sourceProvenance.resolvedStorageSource,step.forward.source);
+   assert.equal(fn.serviceConfig.environmentVariables[flag],'disabled');
+ }
+ await assert.rejects(run('rollback'),/RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED/);
+ assert.equal(patches.length,4);
 });

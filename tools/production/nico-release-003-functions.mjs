@@ -837,8 +837,9 @@ export async function executeStep({request, bundle, journal, direction, manual, 
     }else{
       check(compatibleRecoveryStages(plan.stages,journal)[0]?.name===step.name&&
         (!journal.individualWriterExposed||next>=9),'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
-      check(!journal.hosting?.released||journal.hosting.publicVerificationPending!==true,
-        'COMPATIBLE_HOSTING_RECOVERY_REQUIRED');
+      check(!journal.hosting||journal.hosting.rolledBackTo==='sites/nico-factory/versions/5bcb1cbd823f82c3'&&
+        journal.hosting.planHash===journal.attemptBinding.hostingPlanSha256&&!journal.hosting.pending&&
+        journal.hosting.publicVerificationPending!==true,'COMPATIBLE_HOSTING_RECOVERY_REQUIRED');
     }
   }
   if(!compatible&&!forward&&journal.attemptBinding&&legacyWorkspaceRecoveryTargets.has(name)){
