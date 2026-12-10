@@ -197,7 +197,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   // The operator must supply independently verified Owner authorization and a
   // GET-only, operation-specific reconciler. A stale or unknown observation
   // cannot replace the active claim. No release endpoint calls this directly.
-  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile})=>{
+  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest})=>{
     check(typeof readVerifiedApproval==='function'&&
       manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
       'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
@@ -207,7 +207,9 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       'RELEASE_JOURNAL_CLAIM_MISMATCH');
     const hostingOperation=['hosting-apply','hosting-rollback'].includes(state.claim.operation);
     const functionOperation=['functions-apply','functions-rollback'].includes(state.claim.operation);
-    check(functionOperation||hostingOperation&&typeof reconcile==='function','RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
+    const rulesOperation=isCompatiblePlan(bundle.plan)&&['rules-apply','rules-rollback'].includes(state.claim.operation);
+    check(functionOperation||hostingOperation&&typeof reconcile==='function'||
+      rulesOperation&&typeof rulesRequest==='function','RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const approval=await readVerifiedApproval();
     check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
       approval.claimId===claimId&&approval.operation===state.claim.operation&&
@@ -230,6 +232,12 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       check(['APPLIED','PREVIOUS'].includes(result.state),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
       observed={state:'RECONCILED',operation:state.claim.operation,previousJournalSha256:approval.journalSha256,
         journal:copy,evidenceSha256:fingerprint({result,journal:copy,previousJournalSha256:approval.journalSha256})};
+    }else if(rulesOperation){
+      const {reconcileInterruptedRules}=await import('./nico-release-003-rules.mjs');
+      observed=await reconcileInterruptedRules({request:async(method,address,body)=>{
+        check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
+        return rulesRequest(method,address);
+      },bundle,operation:state.claim.operation,journal:structuredClone(state.journal)});
     }else{
       observed=await reconcile({operation:state.claim.operation,journal:structuredClone(state.journal)});
     }
@@ -241,6 +249,13 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       const {hosting,...preserved}=observed.journal;
       check(same(previousOther,preserved)&&hosting?.planHash===previousHosting?.planHash&&
         hosting.publicVerificationPending===true,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
+    }else if(rulesOperation){
+      const {rules:previousRules,...previousOther}=state.journal;
+      const {rules,...preserved}=observed.journal;
+      const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>!['state','appliedUpdateTime'].includes(key)));
+      check(same(previousOther,preserved)&&same(stable(previousRules),stable(rules))&&
+        rules.state===(state.claim.operation==='rules-apply'?'AUTHENTICATED_PROOF_PENDING':'ROLLED_BACK'),
+        'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
     }else{
       const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>
         !['pending','done','inventory','checkpointAt','lastResolution'].includes(key)));
@@ -1243,13 +1258,13 @@ async function compatibleCli(args){
     check(rest.length===1,'COMPATIBLE_STATUS_ARGUMENTS');
     const coordinator=freshReleaseCoordinator(functionTransport(operatorToken()),bundle,initialJournal);
     const {generation,state}=await coordinator.read();
-    console.log(JSON.stringify({generation,phase:state.phase,operation:state.claim?.operation??null,
+    console.log(JSON.stringify({generation,phase:state.phase,operation:state.claim?.operation??null,claimId:state.claim?.id??null,
       completed:state.journal.done.length,total:11,rules:state.journal.rules?.state??'NOT_STARTED',
       hosting:state.journal.hosting??null,pending:state.journal.pending?.name??null,
       attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),writes:0}));
     return;
   }
-  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff'].includes(operation)&&
+  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const approval=getApproval(approvalId);
   const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
@@ -1259,12 +1274,14 @@ async function compatibleCli(args){
   const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
-  if(operation==='functions-handoff'){
+  if(['functions-handoff','rules-handoff'].includes(operation)){
     check(extra&&generationPattern.test(generation),'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
     const {state}=await coordinator.read();
-    check(['functions-apply','functions-rollback'].includes(state.claim?.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
+    const allowed=operation==='rules-handoff'?['rules-apply','rules-rollback']:['functions-apply','functions-rollback'];
+    check(allowed.includes(state.claim?.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
+    const {rulesTransport}=await import('./nico-release-003-rules.mjs');
     const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
-      readVerifiedApproval:async()=>getApproval(extra)});
+      rulesRequest:rulesTransport(token,false),readVerifiedApproval:async()=>getApproval(extra)});
     console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
     return;
   }

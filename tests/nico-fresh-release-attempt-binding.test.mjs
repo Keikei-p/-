@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
-import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
+import {applyRules,rollbackRules,reconcileInterruptedRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
@@ -764,4 +764,58 @@ test('compatible successor review Hosting evidence requires exact private genera
  assert.deepEqual(await coordinator.read(),initial);
  await assert.rejects(runCompatibleHosting({...options,operation:'rollback',manual:'CONFIRM_NICO_HOSTING_ROLLBACK'}),/ROLLBACK_CHECKPOINT_REQUIRED/);
  assert.deepEqual(await coordinator.read(),initial);
+});
+
+test('compatible successor review interrupted Rules handoff never replays PATCH or bypasses original-data verification',async()=>{
+ const {bundle,journal}=successorFixture();
+ // Use a fixture with the same 24-inventory contract and derive a genuine
+ // compatible binding from its predecessor rather than changing a bound plan.
+ const predecessor=structuredClone(bundle.predecessor.bundle);
+ const original=structuredClone(bundle.predecessor.journal);
+ const functions=lock.functionNames.map(name=>({name,state:'ACTIVE'}));
+ predecessor.plan.before=Object.fromEntries(functions.map(fn=>[fn.name,fingerprint(fn)]));
+ predecessor.planHash=fingerprint(predecessor.plan);
+ const base={planHash:predecessor.planHash,done:[],inventory:predecessor.plan.before};
+ const old=bindFreshAttempt(predecessor,base,{attempt:'rr006-20261210',nonce:original.attemptBinding.nonce,createdAt:original.attemptBinding.createdAt});
+ const steps=compatibleStagesFor(predecessor,old,compatibleSourcePins);
+ const plan={...bundle.plan,before:predecessor.plan.before,stages:steps,
+   predecessorFunctionsPlanSha256:predecessor.planHash,predecessorAttemptBindingSha256:old.attemptBindingSha256};
+ const prepared={plan,planHash:fingerprint(plan)};
+ const bound=bindCompatibleAttempt(predecessor,old,prepared,{nonce:journal.attemptBinding.nonce,createdAt:journal.attemptBinding.createdAt});
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bound.bundle,bound.journal);
+ const initial=await coordinator.initialize();
+ const candidate=readCandidate('firestore.rules').toString('utf8');
+ const baseline='projects/'+lock.project+'/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e';
+ const applied='projects/'+lock.project+'/rulesets/fixture-compatible';
+ const time='2026-12-10T01:00:00Z';
+ await assert.rejects(coordinator.run('rules-apply',initial.generation,async({journal,save})=>{
+   journal.rules={state:'PATCH_PENDING',rulesPlanHash,functionsPlanSha256:bound.bundle.planHash,
+     baselineRuleset:baseline,appliedRuleset:applied,originalsSha256:'a'.repeat(64),maxDocuments:1000};
+   await save(journal);throw Error('INTERRUPTED');
+ }),/INTERRUPTED/);
+ const stopped=await coordinator.read(),generation=stopped.generation,claimId=stopped.state.claim.id;
+ let live=baseline,reads=0;
+ const request=async(method,url)=>{
+  assert.equal(method,'GET');reads++;
+  if(url.includes('/locations/-/functions'))return {functions};
+  if(url.includes('/releases?pageSize=1'))return {releases:[{name:'sites/nico-factory/releases/123',version:{name:'sites/nico-factory/versions/5bcb1cbd823f82c3'}}]};
+  if(url.endsWith('/releases/cloud.firestore'))return {name:'projects/'+lock.project+'/releases/cloud.firestore',rulesetName:live,updateTime:time};
+  if(url.endsWith(applied))return {name:applied,source:{files:[{name:'firestore.rules',content:candidate}]}};
+  assert.fail('Unexpected '+url);
+ };
+ const handoffApproval={attemptBindingSha256:bound.journal.attemptBindingSha256,generation,claimId,operation:'rules-apply',
+  journalSha256:fingerprint(stopped.state.journal),previousOperatorStopped:true,independentReview:'PASS',
+  evidenceSha256:'b'.repeat(64),reviewedAt:new Date().toISOString()};
+ const args={generation,claimId,manual:'CONFIRM_NICO_RR006_HANDOFF '+bound.journal.attemptBindingSha256+' '+generation+' '+claimId,
+  readVerifiedApproval:async()=>handoffApproval,rulesRequest:request,reconcile:()=>assert.fail('caller verdict forbidden')};
+ await assert.rejects(coordinator.handoff(args),/RECONCILIATION_REQUIRED/);
+ assert.deepEqual(await coordinator.read(),stopped);
+ live=applied;
+ const recovered=await coordinator.handoff(args);
+ assert.equal(recovered.state.phase,'idle');
+ assert.equal(recovered.state.journal.rules.state,'AUTHENTICATED_PROOF_PENDING');
+ assert.equal(recovered.state.journal.rules.proofSha256,undefined);
+ assert.equal(recovered.state.journal.rules.originalsSha256,'a'.repeat(64));
+ assert.ok(reads>0);
+ await assert.rejects(coordinator.handoff(args),/CLAIM_MISMATCH/);
 });

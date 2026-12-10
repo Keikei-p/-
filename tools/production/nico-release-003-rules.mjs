@@ -153,6 +153,43 @@ export async function applyRules({request,bundle,journal,approval,authorization,
  return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,productionDocumentWrites:0,verified:false};
 }
 
+// Recover an interrupted, known Rules transition without another POST/PATCH.
+// A candidate that is active remains pending authenticated proof and the
+// original-data equality check; a lost response never becomes a PASS.
+export async function reconcileInterruptedRules({request,bundle,journal,operation}){
+ const r=journal.rules;
+ const forward=operation==='rules-apply';
+ const reverse=operation==='rules-rollback';
+ if(!(forward&&['PATCH_PENDING','AUTHENTICATED_PROOF_PENDING'].includes(r?.state)||
+   reverse&&r?.state==='ROLLBACK_PENDING'))return {state:'UNKNOWN'};
+ recordCheck(r,bundle);
+ check(journal.done.length===0&&!journal.pending&&!journal.hosting&&!journal.individualWriterExposed&&
+  fingerprint(journal.inventory)===fingerprint(bundle.plan.before),'RULES_HANDOFF_DEPENDENCY_REVIEW_REQUIRED');
+ const readOnly=(method,url,body)=>{
+  check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
+  return request(method,url);
+ };
+ const verifyFunctions=()=>inspectFreshFunctionsBaseline({request:readOnly,bundle,
+  journal:Object.fromEntries(Object.entries(journal).filter(([key])=>key!=='rules'))});
+ await verifyFunctions();
+ const hosting=await hostingBaseline(readOnly);
+ const active=await readActive(readOnly);
+ const expected=forward?r.appliedRuleset:liveRuleset;
+ if(active.rulesetName!==expected)return {state:'UNKNOWN'};
+ const observed=await expectActive(readOnly,expected,forward?candidateRulesBlob:legacyRulesBlob);
+ if(observed.updateTime!==active.updateTime||
+   forward&&r.appliedUpdateTime&&observed.updateTime!==r.appliedUpdateTime)return {state:'UNKNOWN'};
+ await verifyFunctions();
+ check(await hostingBaseline(readOnly)===hosting,'RULES_HANDOFF_HOSTING_CHANGED');
+ const final=await readActive(readOnly);
+ if(final.rulesetName!==expected||final.updateTime!==observed.updateTime)return {state:'UNKNOWN'};
+ const rules={...r,state:forward?'AUTHENTICATED_PROOF_PENDING':'ROLLED_BACK',
+  ...(forward?{appliedUpdateTime:observed.updateTime}:{})};
+ return {state:'RECONCILED',operation,previousJournalSha256:fingerprint(journal),
+  evidenceSha256:fingerprint({operation,expected,updateTime:observed.updateTime,hosting,inventory:journal.inventory}),
+  journal:{...journal,rules}};
+}
+
 export async function reconcileRules({request,bundle,journal,save,scope}){
  if(journal.attemptBinding)save=freshReleaseSave('rules-reconcile',journal,scope);
  const r=journal.rules;
