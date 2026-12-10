@@ -2268,3 +2268,59 @@ test("shared catalog legacy payload preserves individual entry, daily ledger and
  await assert.rejects(mixed.submit(req("p",{...payload,expectedVersion:5})),{code:"data-loss"});
  assert.deepEqual([...db.store],corrupt);
 });
+
+if(process.env.NICO_RR006_RECOVERY_DIR)test("rr006 packaged compatible backend survives legacy Hosting fallback and both readback contracts",async()=>{
+ const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+ const crypto=require("node:crypto");
+ const root=process.env.NICO_RR006_RECOVERY_DIR;
+ const legacyHtml=fs.readFileSync(path.join(root,"legacy-index.html"));
+ const blob=b=>crypto.createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
+ assert.equal(blob(legacyHtml),"54c0f91a2d0326e6742ebde30002641a0e6ff8e8");
+ const newHtml=fs.readFileSync("index.html");
+ assert.equal(blob(newHtml),"e1da88b1159338830150d7d2c94331f6c660d5a9");
+ const readback=html=>{
+  const source=html.toString("utf8").match(/function partnerSavedCountReadbackState\(verified,expected\)\{[\s\S]*?\n\}/)?.[0];
+  assert.ok(source);
+  return vm.runInNewContext("("+source+")");
+ };
+ const oldReadback=readback(legacyHtml),newReadback=readback(newHtml);
+ const {db,api,req,zero,dependencies}=setup(false,true,true,true);
+ const legacy=makeWorkspace({...dependencies,submissionPublicationEnabled:()=>false});
+ const team=(await api.manage(req("p",{action:"addTeam",name:"1班"}))).teamId;
+ const staff=(await api.manage(req("p",{action:"addManaged",name:"担当",teamId:team}))).staffId;
+ const date="2026-10-31",oldCounts={...zero(),"SB光・AIR":7};
+ const ep="companies/partner/partnerWorkEntries/"+date+"__"+staff;
+ const sp="companies/hub/partnerWorkCountDays/"+date+"/reports/partner";
+ await legacy.submit(req("p",{date,staffId:staff,expectedVersion:0,counts:oldCounts}));
+ db.seed("products/hikari",{companyId:"hub",name:"光",active:true,unitPrice:98765});
+ const config={...dependencies,requireOwnerProductSelection:false,individualCountInputEnabled:()=>true};
+ const workspaceModule=require(path.join(root,"functions-partner-workspace","service.cjs"));
+ const ownerModule=require(path.join(root,"functions-hub-owner-correction","service.cjs"));
+ const workspace=workspaceModule.makeWorkspace(config),owner=ownerModule.makeWorkspace(config);
+ const originalFinance=clone([db.store.get("products/money"),db.store.get("records/old"),db.store.get("products/hikari")]);
+ const expected=(version,counts,individual,location)=>({date,staffId,companyName:"協力店",categories:KEYS,
+  expectedVersion:version,counts,privateCounts:{},previousPrivateCounts:{},workLocation:location,
+  ...(individual===undefined?{}:{ownerProductCounts:individual})});
+ await workspace.submit(req("p",{date,staffId:staff,expectedVersion:1,counts:zero(),ownerProductCounts:{hikari:2},workLocation:"現場"}));
+ assert.equal(newReadback(await workspace.view(req("p",{date})),expected(1,oldCounts,{hikari:2},"現場")),"saved");
+ const beforeFallback=clone([...db.store]);
+ // UI fallback and a fresh compatible runtime, never an incompatible legacy server.
+ const recovered=workspaceModule.makeWorkspace(config);
+ assert.deepEqual([...db.store],beforeFallback);
+ const prior=await recovered.view(req("p",{date}));
+ assert.deepEqual(prior.records[0].ownerProductCounts,{hikari:2});
+ const legacyEdit={...oldCounts,NURO:1};
+ await recovered.submit(req("p",{date,staffId:staff,expectedVersion:2,counts:legacyEdit,privateCounts:{},workLocation:"現場"}));
+ assert.equal(oldReadback(await recovered.view(req("p",{date})),expected(2,legacyEdit,undefined,"現場")),"saved");
+ await owner.correctHubPartnerCounts(req("h",{date,partnerCompanyId:"partner",staffId:staff,expectedVersion:3,
+  counts:oldCounts,sbBreakdown:{"SB光":0,"SB AIR":0,"旧未分類":7},correctionReason:"復旧確認"}));
+ for(const p of [ep,sp]){
+  assert.deepEqual(db.store.get(p).counts,oldCounts);
+  assert.deepEqual(db.store.get(p).ownerProductCounts,{hikari:2});
+ }
+ await recovered.submit(req("p",{date,staffId:staff,expectedVersion:4,counts:zero(),ownerProductCounts:{hikari:3},workLocation:"現場"}));
+ const after=await recovered.view(req("p",{date}));
+ assert.equal(newReadback(after,expected(4,oldCounts,{hikari:3},"現場")),"saved");
+ assert.doesNotMatch(JSON.stringify(after),/98765|808080|totalRevenue|unitPrice|revenuePerUnit/);
+ assert.deepEqual([db.store.get("products/money"),db.store.get("records/old"),db.store.get("products/hikari")],originalFinance);
+});

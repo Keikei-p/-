@@ -57,5 +57,72 @@ jobs:
           node --check functions-partner-workspace/index.js
           node --check staging/partner-owner-correction-v3/canonical-entry.cjs
           node --test --test-name-pattern='shared product input without Owner switches|shared catalog legacy payload preserves individual entry' tests/partner-workspace.test.cjs
+      - name: Prepare the two changed source packages and verify legacy UI fallback (NO DEPLOY)
+        if: github.head_ref == 'fix/rr006-partner-legacy-compat-20261210' || github.ref == 'refs/heads/fix/rr006-partner-legacy-compat-20261210'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/nico-rr006-compat"
+          mkdir "$root"
+          git fetch --no-tags --depth=1 origin 46c328b48f5c11defd280b386edab52e8a20e5a8
+          git show 46c328b48f5c11defd280b386edab52e8a20e5a8:index.html > "$root/legacy-index.html"
+          export NICO_RR006_RECOVERY_DIR="$root"
+          node - <<'NODE'
+          const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto"),cp=require("node:child_process"),assert=require("node:assert/strict");
+          const root=process.env.NICO_RR006_RECOVERY_DIR;
+          const pins=[{"name":"functions-hub-owner-correction","entries":{"approved-published-categories.cjs":{"gitPath":"functions-partner-workspace/approved-published-categories.cjs","blob":"fad94694eabb21aaa35de889ed14903289f955b3","sha256":"b208e271a4da414fd126d0b6e9a7ad93b691979c56f71cfc3c685d5babd0e2b3"},"owner-approved-individual-count-input.cjs":{"gitPath":"functions-partner-workspace/owner-approved-individual-count-input.cjs","blob":"21a577547b7a59bfbadec46134b8069021b3553c","sha256":"e32afefffe5b769acb4e9b05f237d373cd0fdb0b31a9f488b503b6630f54e27d"},"service.cjs":{"gitPath":"functions-partner-workspace/service.cjs","blob":"ebae21e222332d7526d471accab9efb1ad8a26e8"},"shared-count-standings.cjs":{"gitPath":"functions-partner-workspace/shared-count-standings.cjs","blob":"6db486042c7cea83e1e2d557cb9a7b7a10f8c3f6","sha256":"b507ca690fdd9a6a939a8caa23bf29a496fec212fb3053ffbfa8392f8bebd6ca"},"submission-publication-guard.cjs":{"gitPath":"functions-partner-workspace/submission-publication-guard.cjs","blob":"f00782d86651f69056121fb7fb7f60f02d33f348","sha256":"89319175c8f2c4609f9a3e1fc40f661d2f62d90b54569df956cd2987ca6c5a60"},"workspace-identity.cjs":{"gitPath":"functions-partner-workspace/workspace-identity.cjs","blob":"e06305c7dd151a3e5bab93a394396754fd25088e","sha256":"e9bf671e9afaf5db1a252c1e79569f059c0d8cf3250ad521962df1919ff06321"},"index.js":{"gitPath":"staging/partner-owner-correction-v3/canonical-entry.cjs","blob":"0fbb01acfd6f21f51939d1de3b2fb1e749213d3a","sha256":"cb3f81f21416593c35778b03bdfaa7516e5fb0eb72a5c508d905c6151c2c367b"},"package.json":{"gitPath":"functions-partner-workspace/package.json","blob":"6572599ecac0b8e2b05c166f9e921dc07c0b39f1","sha256":"3a21766c95c92bff17c626077d389d8207fe3914eec6d41a4c7e06dbc86c47ee"}}},{"name":"functions-partner-workspace","entries":{"approved-published-categories.cjs":{"gitPath":"functions-partner-workspace/approved-published-categories.cjs","blob":"fad94694eabb21aaa35de889ed14903289f955b3","sha256":"b208e271a4da414fd126d0b6e9a7ad93b691979c56f71cfc3c685d5babd0e2b3"},"company-code-auth.cjs":{"gitPath":"functions-partner-workspace/company-code-auth.cjs","blob":"f7e5899cdb9e36da610846d787955b13c1e16e4b","sha256":"b2bf2e75553fc8ec490bb60f1149997d84185b11f288b2a0f6de2adffcaa81ca"},"index.js":{"gitPath":"functions-partner-workspace/index.js","blob":"f62686ffa4f43a3a92bc541066a02d111d08e328","sha256":"973b7044a7fe6d67b650bd26d94d3283003f1fbc0e2fea442dd0d2ce5b3c4060"},"owner-approved-individual-count-input.cjs":{"gitPath":"functions-partner-workspace/owner-approved-individual-count-input.cjs","blob":"21a577547b7a59bfbadec46134b8069021b3553c","sha256":"e32afefffe5b769acb4e9b05f237d373cd0fdb0b31a9f488b503b6630f54e27d"},"package.json":{"gitPath":"functions-partner-workspace/package.json","blob":"6572599ecac0b8e2b05c166f9e921dc07c0b39f1","sha256":"a155e2b3a7bf2d4d63cd36837b7162a61bc897a27081588789ddfadb6ed281dc"},"service.cjs":{"gitPath":"functions-partner-workspace/service.cjs","blob":"ebae21e222332d7526d471accab9efb1ad8a26e8"},"shared-count-standings.cjs":{"gitPath":"functions-partner-workspace/shared-count-standings.cjs","blob":"6db486042c7cea83e1e2d557cb9a7b7a10f8c3f6","sha256":"b507ca690fdd9a6a939a8caa23bf29a496fec212fb3053ffbfa8392f8bebd6ca"},"submission-publication-guard.cjs":{"gitPath":"functions-partner-workspace/submission-publication-guard.cjs","blob":"f00782d86651f69056121fb7fb7f60f02d33f348","sha256":"89319175c8f2c4609f9a3e1fc40f661d2f62d90b54569df956cd2987ca6c5a60"},"workspace-identity.cjs":{"gitPath":"functions-partner-workspace/workspace-identity.cjs","blob":"e06305c7dd151a3e5bab93a394396754fd25088e","sha256":"e9bf671e9afaf5db1a252c1e79569f059c0d8cf3250ad521962df1919ff06321"}}}];
+          const blob=b=>crypto.createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
+          const digest=b=>crypto.createHash("sha256").update(b).digest("hex");
+          const report={sourceHead:cp.execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(),mode:"offline-compatible-source-only",releaseAuthorized:false,packages:[]};
+          for(const p of pins){
+           const dest=path.join(root,p.name);fs.mkdirSync(dest);
+           const entries={};
+           for(const [name,v] of Object.entries(p.entries)){
+            let bytes=cp.execFileSync("git",["show","HEAD:"+v.gitPath]);
+            assert.equal(blob(bytes),v.blob);
+            if(p.name==="functions-hub-owner-correction"&&name==="package.json")bytes=Buffer.from(JSON.stringify({...JSON.parse(bytes),name:"sales-hub-owner-correction-v3"},null,2)+"\n");
+            if(v.sha256)assert.equal(digest(bytes),v.sha256);
+            fs.writeFileSync(path.join(dest,name),bytes,{flag:"wx"});
+            entries[name]={gitBlob:v.blob,sha256:digest(bytes)};
+           }
+           report.packages.push({name:p.name,entries});
+          }
+          fs.writeFileSync(path.join(root,"manifest.json"),JSON.stringify(report,null,2));
+          NODE
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,zipfile
+          root=pathlib.Path(os.environ["NICO_RR006_RECOVERY_DIR"])
+          report=json.loads((root/"manifest.json").read_text())
+          for pkg in report["packages"]:
+              folder=root/pkg["name"]
+              archive=root/(pkg["name"]+".zip")
+              with zipfile.ZipFile(archive,"x",compression=zipfile.ZIP_DEFLATED) as z:
+                  for name in sorted(pkg["entries"]):
+                      info=zipfile.ZipInfo(name,date_time=(2026,12,10,0,0,0))
+                      info.compress_type=zipfile.ZIP_DEFLATED
+                      info.external_attr=0o100644<<16
+                      z.writestr(info,(folder/name).read_bytes())
+              with zipfile.ZipFile(archive) as z:
+                  assert sorted(z.namelist())==sorted(pkg["entries"])
+                  for name,entry in pkg["entries"].items():
+                      assert hashlib.sha256(z.read(name)).hexdigest()==entry["sha256"]
+              pkg["zipSha256"]=hashlib.sha256(archive.read_bytes()).hexdigest()
+              pkg["size"]=archive.stat().st_size
+              print("COMPAT_SOURCE_ZIP",pkg["name"],pkg["zipSha256"],pkg["size"])
+          (root/"manifest.json").write_text(json.dumps(report,indent=2))
+          PY
+          node --test --test-name-pattern='rr006 packaged compatible backend survives' tests/partner-workspace.test.cjs
+          echo 'COMPATIBLE_SOURCE_PACKAGES_AND_UI_FALLBACK_PASS_NO_DEPLOY'
+      - name: Retain only the two source archives and manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/fix/rr006-partner-legacy-compat-20261210'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nico-rr006-compatible-source-candidate
+          path: |
+            ${{ runner.temp }}/nico-rr006-compat/functions-partner-workspace.zip
+            ${{ runner.temp }}/nico-rr006-compat/functions-hub-owner-correction.zip
+            ${{ runner.temp }}/nico-rr006-compat/manifest.json
+          retention-days: 7
+          if-no-files-found: error
       - name: No production changes or actual input acceptance claimed
         run: echo 'PRODUCTION_DEPLOYED=false REAL_PARTNER_INPUT_PROVEN=false SERVICE_WIRING_STILL_REQUIRED=true'
