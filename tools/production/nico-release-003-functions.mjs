@@ -1028,6 +1028,42 @@ export function functionTransport(token, writable=false, journalWritable=false) 
   };
 }
 
+// Verify all final sources and flags (including the two additional writers)
+// against the shared checkpoint. Called immediately before each Hosting write.
+export async function verifyCompatibleFinalInventory({request,bundle,journal,approval,authorization}){
+  validateJournal(bundle,journal);
+  check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
+  validateFreshApproval({...authorization,approval,bundle,journal});
+  check(journal.done.length===11&&!journal.pending&&journal.individualWriterExposed===true&&
+    !journal.attemptedStages.some(x=>x.direction==='rollback')&&
+    journal.rules?.state==='RULES_VERIFIED'&&journal.rules.functionsPlanSha256===bundle.planHash&&
+    journal.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset&&
+    journal.rules.proofSha256===approval.rulesCutover?.authenticatedPostCutover?.evidenceSha256&&
+    approval.finalFunctionsInventorySha256===fingerprint(journal.inventory),
+    'COMPATIBLE_FINAL_CHECKPOINT_REQUIRED');
+  const records=await inventory(request);
+  check(same(hashInventory(records),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
+  const targets=new Map();
+  for(const step of bundle.plan.stages){
+    const previous=targets.get(step.name)??{flags:{}};
+    targets.set(step.name,{source:step.forward.source??previous.source,flags:{...previous.flags,...step.forward.flags}});
+  }
+  for(const [name,expected] of targets){
+    const fn=records.get(name);
+    check(fn?.state==='ACTIVE'&&(!expected.source||sameSource(sourceOf(fn),expected.source))&&
+      Object.entries(expected.flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
+      'REQUIRED_LIVE_FUNCTION_FLAGS_OR_SOURCE_UNVERIFIED');
+    const latest=journal.done.findLast(row=>row.name===name.split('/').at(-1));
+    check(latest?.proof&&same(await runningProof(request,fn),latest.proof),'COMPATIBLE_FINAL_RUNTIME_UNVERIFIED');
+  }
+  const final=journal.done.at(-1);
+  checkBusiness(approval.finalBusiness,{planHash:bundle.planHash,stage:11,revision:final.proof.revision,
+    checkpointAt:journal.checkpointAt,inventorySha256:approval.finalFunctionsInventorySha256});
+  await verifyActivationRules(request,approval.rulesCutover);
+  check(same(hashInventory(await inventory(request)),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
+  return {state:'FINAL_FUNCTIONS_VERIFIED',completed:11,writes:0};
+}
+
 export async function verifyFinalInventory(token, expected, receipt, approval) {
   check(hashPattern.test(expected), 'FINAL_FUNCTION_CHECKPOINT_REQUIRED');
   const request = functionTransport(token,false);
@@ -1054,6 +1090,40 @@ function getApproval(id) {
   check(comment.user?.login === 'Keikei-p' && /^https:\/\/api\.github\.com\/repos\/Keikei-p\/-\/issues\/832$/i.test(comment.issue_url ?? ''),
     'OWNER_ISSUE_APPROVAL_REQUIRED');
   return JSON.parse(comment.body.trim());
+}
+
+// Only the private existing release-control prefix and exact object
+// generation/hash from the Owner approval are accepted. Never log contents.
+export async function readCompatibleHostingEvidence(request,approval){
+  const binding=approval?.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
+  const evidence=approval?.compatibleHostingEvidence;
+  check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')==='billing,bound,review',
+    'COMPATIBLE_HOSTING_EVIDENCE_REQUIRED');
+  await bucketPrivacy(request);
+  const result={};
+  for(const name of ['bound','review','billing']){
+    const pin=evidence[name];
+    check(hashPattern.test(pin?.sha256??'')&&typeof pin.generation==='string'&&generationPattern.test(pin.generation),
+      'COMPATIBLE_HOSTING_EVIDENCE_PIN_REQUIRED');
+    const object='nico-release-control/rr006-20261210/evidence/'+binding+'/'+name;
+    const address='https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(object)+'?generation='+pin.generation;
+    const meta=await request('GET',address);
+    check(meta.bucket===bucket&&meta.name===object&&String(meta.generation)===pin.generation&&
+      Number.isSafeInteger(Number(meta.size))&&Number(meta.size)>0&&Number(meta.size)<=1024*1024,
+      'COMPATIBLE_HOSTING_EVIDENCE_METADATA_MISMATCH');
+    const bytes=await request('GET',address+'&alt=media',undefined,true);
+    check(Buffer.isBuffer(bytes)&&bytes.length===Number(meta.size)&&sha256(bytes)===pin.sha256,
+      'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
+    result[name]=bytes;
+  }
+  check(sha256(result.review)===approval.releaseReadiness.freshAttemptReview.reportSha256&&
+    sha256(result.billing)===approval.costJpy.billingEvidenceSha256,'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
+  const {bundle,journal:initialJournal}=JSON.parse(result.bound.toString('utf8').replace(/^\uFEFF/,''));
+  validateJournal(bundle,initialJournal);
+  check(isCompatiblePlan(bundle.plan)&&initialJournal.attemptBindingSha256===binding&&initialJournal.done.length===0&&
+    !initialJournal.rules&&!initialJournal.pending&&same(initialJournal.inventory,bundle.plan.before),
+    'COMPATIBLE_HOSTING_BINDING_MISMATCH');
+  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing};
 }
 
 function readEvidenceFile(path){

@@ -181,7 +181,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   const fresh=Boolean(journal?.attemptBinding)||approval.releaseReadiness?.attempt==='rr006-20261210';
   const checkpoint=fresh?await freshHostingCheckpoint('hosting-apply',journal,scope):async()=>{};
   if(fresh)requireCondition(journal.attemptBinding.hostingPlanSha256===expectedPlanHash&&
-    journal.rules?.state==='RULES_VERIFIED'&&journal.done.length===9&&!journal.pending&&
+    journal.rules?.state==='RULES_VERIFIED'&&journal.done.length===(journal.attemptBinding.predecessorAttemptBindingSha256?11:9)&&!journal.pending&&
     !journal.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
   const {plan, planHash, files, uploads} = await planHosting({request, publicGet, assets});
   requireCondition(planHash === expectedPlanHash, 'APPROVED_PLAN_MISMATCH');
@@ -250,6 +250,35 @@ export async function rollbackHosting({request, publicGet, expectedCurrent, expe
   }, pause);
   await checkpoint({rolledBackTo:lock.baselineVersion,planHash:expectedPlanHash});
   return {...(fresh?{state:'HOSTING_ROLLED_BACK'}:{}),rolledBackTo:lock.baselineVersion};
+}
+
+// The existing manual Workflow remains the only production Hosting writer.
+export async function runCompatibleHosting({coordinator,bundle,initialJournal,approval,authorization,
+  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause}){
+  const {validateFreshApproval,verifyCompatibleFinalInventory}=await import('../production/nico-release-003-functions.mjs');
+  requireCondition(bundle.plan.schema==='nico-compatible-functions-plan-v1'&&
+    ['release','rollback'].includes(operation)&&/^[1-9][0-9]*$/.test(expectedGeneration??''),
+    'COMPATIBLE_HOSTING_OPERATION_REQUIRED');
+  validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
+  checkApproval(approval,expectedPlanHash);
+  const observed=await coordinator.read();
+  requireCondition(observed.generation===expectedGeneration&&observed.state.phase==='idle','RELEASE_JOURNAL_STALE_OR_BUSY');
+  const j=observed.state.journal;
+  requireCondition(j.attemptBindingSha256===initialJournal.attemptBindingSha256&&
+    j.attemptBinding.hostingPlanSha256===expectedPlanHash,'COMPATIBLE_HOSTING_BINDING_MISMATCH');
+  const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization});
+  if(operation==='release'){
+    requireCondition(manual===confirmation&&!j.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
+    await verify(j);
+    return coordinator.run('hosting-apply',expectedGeneration,({journal,scope})=>
+      releaseHosting({request,publicGet,assets,expectedPlanHash,manual,approval,journal,scope,log,pause,
+        verifyFunctions:()=>verify(journal)}));
+  }
+  requireCondition(manual==='CONFIRM_NICO_HOSTING_ROLLBACK'&&approval.approvedForCompatibleRecovery===true&&
+    j.hosting?.released===expectedCurrent&&!j.hosting.pending&&j.hosting.planHash===expectedPlanHash&&
+    j.hosting.rollback===lock.baselineVersion,'FRESH_HOSTING_ROLLBACK_CHECKPOINT_REQUIRED');
+  return coordinator.run('hosting-rollback',expectedGeneration,({journal,scope})=>
+    rollbackHosting({request,publicGet,expectedCurrent,expectedPlanHash,manual,journal,scope,log,pause}));
 }
 
 export async function reconcileInterruptedHosting({request,operation,journal}){
@@ -343,6 +372,32 @@ async function main() {
   const request = hostingTransport(getToken, mode !== 'plan');
   const options = {request, publicGet, assets, expectedPlanHash:process.env.NICO_PLAN_HASH ?? '',
     expectedCurrent:process.env.NICO_EXPECTED_CURRENT ?? '', manual:process.env.NICO_CONFIRMATION, log:console.log};
+  if(mode!=='plan'&&process.env.NICO_JOURNAL_GENERATION){
+    const approval=ownerApproval(approvalFile);
+    const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+    const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    const reviewedPr=gh('repos/Keikei-p/-/pulls/849');
+    const head=git('rev-parse','HEAD');
+    requireCondition(head===process.env.GITHUB_SHA&&head===approval.rulesCutover?.reviewedMainSha&&
+      reviewedPr.merged===true&&reviewedPr.merge_commit_sha===head&&
+      gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head&&
+      git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+reviewedPr.head.sha).tree?.sha&&
+      git('status','--porcelain','--untracked-files=no')==='','COMPATIBLE_HOSTING_REVIEWED_MAIN_REQUIRED');
+    const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
+    requireCondition(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+    const latestReviews=new Map();
+    for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
+    requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
+      'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator}=await import('../production/nico-release-003-functions.mjs');
+    const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
+    const {bundle,initialJournal,reportBytes,billingBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
+    const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
+      authorization:{reviewedPr,reportBytes,billingBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (mode === 'plan') {
     const {plan, planHash, files} = await planHosting(options);
     console.log(JSON.stringify({plan, planHash, count:Object.keys(files).length, writes:0},null,2));

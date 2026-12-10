@@ -28,6 +28,9 @@ on:
       expected_current_version:
         type: string
         description: Exact live version resource printed by the failed release (rollback only)
+      journal_generation:
+        type: string
+        description: Exact shared journal generation (required for compatible 11-stage release or recovery)
 
 permissions:
   contents: read
@@ -53,7 +56,6 @@ jobs:
       - name: Verify exact production overlay and mocked release failure paths
         run: node --test tests/nico-release-003*.test.mjs
       - name: Verify only the new compatible successor review rejection cases (NO DEPLOY)
-        if: github.event_name == 'pull_request'
         run: node --test --test-name-pattern='compatible successor review' tests/nico-fresh-release-attempt-binding.test.mjs
       - name: Parse existing PowerShell release entrypoints without execution
         shell: pwsh
@@ -96,18 +98,22 @@ jobs:
           NICO_PLAN_HASH: ${{ inputs.plan_sha256 }}
           NICO_EXPECTED_CURRENT: ${{ inputs.expected_current_version }}
           NICO_CONFIRMATION: ${{ inputs.confirmation }}
+          NICO_JOURNAL_GENERATION: ${{ inputs.journal_generation }}
         run: |
           set -euo pipefail
           umask 077
           secrets_dir="$(mktemp -d "$RUNNER_TEMP/nico-003.XXXXXX")"
           trap 'rm -f -- "$secrets_dir/adc.json" "$secrets_dir/approval.json"; rmdir -- "$secrets_dir"' EXIT
-          if [[ "$NICO_OPERATION" == release ]]; then
+          if [[ "$NICO_OPERATION" == release || -n "$NICO_JOURNAL_GENERATION" ]]; then
+            if [[ -n "$NICO_JOURNAL_GENERATION" ]]; then
+              [[ "$NICO_JOURNAL_GENERATION" =~ ^[1-9][0-9]*$ ]]
+            fi
             [[ "$NICO_APPROVAL_ID" =~ ^[0-9]+$ ]]
             gh api "repos/Keikei-p/-/issues/comments/$NICO_APPROVAL_ID" > "$secrets_dir/approval.json"
             [[ "$(gh api repos/Keikei-p/-/pulls/831 --jq '.head.sha')" == 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 ]]
           fi
           test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$secrets_dir/adc.json"
-          unset FIREBASE_SERVICE_ACCOUNT_JSON GH_TOKEN
+          unset FIREBASE_SERVICE_ACCOUNT_JSON
           export GOOGLE_APPLICATION_CREDENTIALS="$secrets_dir/adc.json"
           node tools/hosting/nico-release-003.mjs "$NICO_OPERATION" "$secrets_dir/approval.json"

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
-import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate} from '../tools/hosting/nico-release-003.mjs';
+import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
  const sourcePackages=Object.fromEntries(lock.packages.map(p=>[p.name,{bucket:lock.bucket,object:'fixture/'+p.name+'.zip',generation:p.generation}]));
@@ -687,6 +687,13 @@ test('compatible successor review executes stages ten and eleven and reverses on
  };
  assert.equal((await run('apply')).stage,10);
  assert.equal((await run('apply')).stage,11);
+ const finished=await coordinator.read();
+ approval.finalFunctionsInventorySha256=fingerprint(finished.state.journal.inventory);
+ approval.finalBusiness=receipt(finished.state.journal,11);
+ assert.equal((await verifyCompatibleFinalInventory({request,bundle,journal:finished.state.journal,approval,authorization:args})).completed,11);
+ const bad=structuredClone(finished.state.journal);
+ bad.done.pop();
+ await assert.rejects(verifyCompatibleFinalInventory({request,bundle,journal:bad,approval,authorization:args}),/FINAL_CHECKPOINT_REQUIRED/);
  assert.equal(patches.length,2);
  assert.equal(patches[0].serviceConfig.environmentVariables[flag],'enabled');
  assert.equal(patches[1].serviceConfig.environmentVariables[flag],'enabled');
@@ -726,4 +733,35 @@ test('compatible successor review CLI operation rejects missing manual confirmat
  const transport=functionTransport('fixture',false,true);
  await assert.rejects(transport('POST','https://storage.googleapis.com/upload/storage/v1/b/'+lock.bucket+'/o?uploadType=media&name=other&ifGenerationMatch=0',{}),/UNAPPROVED_FUNCTION_REQUEST/);
  await assert.rejects(transport('PATCH','https://cloudfunctions.googleapis.com/v2/'+bundle.plan.stages[0].name+'?updateMask=serviceConfig.environmentVariables',{}),/UNAPPROVED_FUNCTION_REQUEST/);
+});
+
+test('compatible successor review Hosting evidence requires exact private generations and refuses incomplete Functions before claim',async()=>{
+ const {bundle,journal}=successorFixture(),args=successorAuthorization(bundle,journal);
+ const approval=args.approval;
+ const evidence={bound:Buffer.from(JSON.stringify({bundle,journal})),review:args.reportBytes,billing:args.billingBytes};
+ approval.compatibleHostingEvidence=Object.fromEntries(Object.entries(evidence).map(([key,bytes],i)=>[key,{generation:String(101+i),sha256:sha256(bytes)}]));
+ const request=async(method,address,body,bytes)=>{
+   assert.equal(method,'GET');assert.equal(body,undefined);
+   const u=new URL(address);
+   if(!u.pathname.includes('/o/'))return {projectNumber:lock.number,iamConfiguration:{publicAccessPrevention:'enforced',uniformBucketLevelAccess:{enabled:true}}};
+   const object=decodeURIComponent(u.pathname.split('/o/')[1]),name=object.split('/').at(-1),pin=approval.compatibleHostingEvidence[name];
+   assert.equal(object,'nico-release-control/rr006-20261210/evidence/'+journal.attemptBindingSha256+'/'+name);
+   assert.equal(u.searchParams.get('generation'),pin.generation);
+   if(bytes)return evidence[name];
+   return {bucket:lock.bucket,name:object,generation:pin.generation,size:evidence[name].length};
+ };
+ const loaded=await readCompatibleHostingEvidence(request,approval);
+ assert.deepEqual(loaded.bundle,bundle);
+ assert.deepEqual(loaded.initialJournal,journal);
+ await assert.rejects(readCompatibleHostingEvidence(async(...params)=>params[3]?Buffer.from('wrong'):request(...params),approval),/EVIDENCE_HASH_MISMATCH/);
+ for(const key of ['existingAccountsAndRealSaves','physicalDevicesAndOldPwa','backupRestoreAndOriginalData','fixedSourcesAndFunctionStages','authenticatedRankingAndTabs'])approval.evidence[key]='fixture';
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,journal);
+ const initial=await coordinator.initialize();
+ const options={coordinator,bundle,initialJournal:journal,approval,authorization:args,expectedGeneration:initial.generation,
+   operation:'release',functionRequest:()=>assert.fail('unexpected function read'),request:()=>assert.fail('unexpected Hosting request'),
+   expectedPlanHash:journal.attemptBinding.hostingPlanSha256,manual:'CONFIRM_NICO_HOSTING_RELEASE'};
+ await assert.rejects(runCompatibleHosting(options),/COMPATIBLE_FINAL_CHECKPOINT_REQUIRED/);
+ assert.deepEqual(await coordinator.read(),initial);
+ await assert.rejects(runCompatibleHosting({...options,operation:'rollback',manual:'CONFIRM_NICO_HOSTING_ROLLBACK'}),/ROLLBACK_CHECKPOINT_REQUIRED/);
+ assert.deepEqual(await coordinator.read(),initial);
 });
