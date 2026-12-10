@@ -1,0 +1,27 @@
+name: NICO automatic finance metadata evidence (offline only)
+on:
+  push:
+    branches: [safety/nico-automatic-finance-evidence-20261204]
+    paths:
+      - tools/production/nico-auto-finance-evidence.mjs
+      - tests/nico-auto-finance-evidence.test.mjs
+      - .github/workflows/nico-auto-finance-evidence.yml
+  pull_request:
+    paths:
+      - tools/production/nico-auto-finance-evidence.mjs
+      - tests/nico-auto-finance-evidence.test.mjs
+      - .github/workflows/nico-auto-finance-evidence.yml
+permissions:
+  contents: read
+jobs:
+  synthetic-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/nico-auto-finance-evidence.test.mjs
