@@ -30,6 +30,16 @@ function safeApiPath(resource){
   if(!resource.startsWith(ROOT))throw Error("Unexpected Firestore resource");
   return resource.split("/").map(encodeURIComponent).join("/");
 }
+// Optional point-in-time read only: use one exact millisecond UTC timestamp
+// across every page and descendant. Restrict to the normal one-hour window;
+// no PITR configuration change or fallback to a current-time read.
+function validReadTime(value){
+  return typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
+    Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+}
+function recentReadTime(value){
+  return validReadTime(value)&&Date.now()-Date.parse(value)>=0&&Date.now()-Date.parse(value)<3600000;
+}
 export function validateSafeCall(method,uri,body){
   const u=new URL(uri);
   if(u.origin!=="https://firestore.googleapis.com" ||
@@ -37,12 +47,14 @@ export function validateSafeCall(method,uri,body){
     u.username || u.password || u.hash)return false;
   if(method==="GET"){
     if(u.pathname.includes(":") || body!==undefined)return false;
-    if([...u.searchParams.keys()].some(k=>!["pageSize","pageToken","showMissing"].includes(k)))return false;
+    if([...u.searchParams.keys()].some(k=>!["pageSize","pageToken","showMissing","readTime"].includes(k)))return false;
+    if(u.searchParams.has("readTime")&&(u.searchParams.getAll("readTime").length!==1||!recentReadTime(u.searchParams.get("readTime"))))return false;
     return true;
   }
   if(method==="POST" && u.pathname.endsWith(":listCollectionIds") &&
     u.search==="" && body && typeof body==="object" && !Array.isArray(body) &&
-    Object.keys(body).every(k=>["pageSize","pageToken"].includes(k)))return true;
+    Object.keys(body).every(k=>["pageSize","pageToken","readTime"].includes(k))&&
+    (!Object.hasOwn(body,"readTime")||recentReadTime(body.readTime)))return true;
   return false;
 }
 function assertSafe(method,uri,body){
@@ -58,7 +70,8 @@ function pageTokenSeen(seen,token){
  * parent document (showMissing=true). No credentials or network in this helper.
  * GET/POST response format is the official Firestore REST v1 JSON wire format.
  */
-export async function collect(getJson,{maxDocuments=10000}={}){
+export async function collect(getJson,{maxDocuments=10000,readTime}={}){
+  if(readTime!==undefined&&!recentReadTime(readTime))throw Error("Invalid or expired readTime");
   if(!Number.isSafeInteger(maxDocuments) || maxDocuments<1 || maxDocuments>50000)
     throw Error("Invalid maximum documents");
   const documents=[];
@@ -75,7 +88,7 @@ export async function collect(getJson,{maxDocuments=10000}={}){
     let pageToken="";
     do{
       const url="https://firestore.googleapis.com/v1/"+safeApiPath(parent)+":listCollectionIds";
-      const payload={pageSize:100};
+      const payload={pageSize:100,...(readTime===undefined?{}:{readTime})};
       if(pageToken)payload.pageToken=pageToken;
       const page=await request("POST",url,payload);
       if(!page || !Array.isArray(page.collectionIds??[]))throw Error("Invalid collection listing");
@@ -97,6 +110,7 @@ export async function collect(getJson,{maxDocuments=10000}={}){
         const url=new URL("https://firestore.googleapis.com/v1/"+safeApiPath(parent)+"/"+encodeURIComponent(id));
         url.searchParams.set("pageSize","100");
         url.searchParams.set("showMissing","true");
+        if(readTime!==undefined)url.searchParams.set("readTime",readTime);
         if(pageToken)url.searchParams.set("pageToken",pageToken);
         const page=await request("GET",url.toString());
         if(!page || !Array.isArray(page.documents??[]))throw Error("Invalid document listing");
@@ -135,7 +149,8 @@ export async function collect(getJson,{maxDocuments=10000}={}){
   await walk(ROOT);
   if(documents.length===0)throw Error("No documents found; refusing an empty backup");
   documents.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
-  return {projectId:PROJECT,format:"firestore-rest-typed-v1",documents};
+  return {projectId:PROJECT,format:"firestore-rest-typed-v1",documents,
+    ...(readTime===undefined?{}:{readTime})};
 }
 export function fingerprint(snapshot){
   if(!snapshot || snapshot.projectId!==PROJECT ||
@@ -148,6 +163,27 @@ export function fingerprint(snapshot){
     paths.add(doc.path);
   }
   return hash(canonical(snapshot.documents.slice().sort((a,b)=>a.path.localeCompare(b.path))));
+}
+// Read-only evidence for the independent review. A difference is never
+// automatically an authorized business write. No paths/fields/amounts leave
+// this function. In particular, do not replace the existing Rules equality gate.
+export function compareBusinessWindow(before,after){
+  const beforeHash=fingerprint(before),afterHash=fingerprint(after);
+  if(!validReadTime(before.readTime)||!validReadTime(after.readTime)||
+    Date.parse(before.readTime)>=Date.parse(after.readTime))throw Error("Invalid business snapshot window");
+  const a=new Map(before.documents.map(doc=>[doc.path,canonical(doc.value)]));
+  const b=new Map(after.documents.map(doc=>[doc.path,canonical(doc.value)]));
+  let added=0,removed=0,changed=0,unchanged=0;
+  for(const [path,value] of a){
+    if(!b.has(path))removed++;
+    else if(b.get(path)!==value)changed++;
+    else unchanged++;
+  }
+  for(const path of b.keys())if(!a.has(path))added++;
+  return {state:beforeHash===afterHash?"NO_OBSERVED_DELTA":"DELTA_REQUIRES_INDEPENDENT_REVIEW",
+    beforeReadTime:before.readTime,afterReadTime:after.readTime,beforeHash,afterHash,
+    beforeDocuments:a.size,afterDocuments:b.size,added,removed,changed,unchanged,
+    releaseAuthorized:false,authorizedBusinessWritesVerified:false,productionDocumentWrites:0};
 }
 /**
  * Offline inventory report; no PII, raw document path, monetary amount or

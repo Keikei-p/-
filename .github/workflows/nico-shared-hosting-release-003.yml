@@ -4,6 +4,8 @@ on:
     paths:
       - 'tools/hosting/nico-release-003*'
       - 'tools/production/nico-release-003*'
+      - 'tools/readonly-backup/backup.mjs'
+      - 'tools/readonly-backup/backup.test.mjs'
       - 'tools/production/Verify-NicoFixedArchives003.ps1'
       - 'tools/production/Invoke-NicoRelease003.ps1'
       - 'tests/nico-release-003*'
@@ -57,6 +59,8 @@ jobs:
         run: node --test tests/nico-release-003*.test.mjs
       - name: Verify only the new compatible successor review rejection cases (NO DEPLOY)
         run: node --test --test-name-pattern='compatible successor review' tests/nico-fresh-release-attempt-binding.test.mjs
+      - name: Check read-only point-in-time backup and continuity evidence (NO DEPLOY)
+        run: node --test tools/readonly-backup/backup.test.mjs
       - name: Parse existing PowerShell release entrypoints without execution
         shell: pwsh
         run: |

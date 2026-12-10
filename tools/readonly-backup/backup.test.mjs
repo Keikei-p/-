@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {collect,canonical,fingerprint,seal,unseal,PROJECT,validateSafeCall,auditSummary} from "./backup.mjs";
+import {collect,canonical,fingerprint,seal,unseal,PROJECT,validateSafeCall,auditSummary,compareBusinessWindow} from "./backup.mjs";
 
 const root="projects/"+PROJECT+"/databases/(default)/documents";
 const valid=(path,fields={count:{integerValue:"2"}})=>({
@@ -230,4 +230,56 @@ test("invalid results counts fail closed and never count missing product rows as
   }}}});
   assert.equal(unchecked.registeredUnits.independentResultChecks,0);
   assert.equal(unchecked.registeredUnits.resultsMissingOrUnverifiable,1);
+});
+
+test("fixed readTime is sent on every paginated collection and document read",async()=>{
+ const readTime=new Date(Date.now()-60000).toISOString(),calls=[];
+ const fake=async(method,url,body)=>{
+   const u=new URL(url);calls.push({method,url,body});
+   assert.ok(validateSafeCall(method,url,body));
+   assert.equal(method==="GET"?u.searchParams.get("readTime"):body.readTime,readTime);
+   const p=decodeURIComponent(u.pathname.slice("/v1/".length));
+   if(method==="POST"){
+     if(p===root+":listCollectionIds")return body.pageToken?{collectionIds:["other"]}:{collectionIds:["records"],nextPageToken:"roots"};
+     if(p===root+"/records/missing:listCollectionIds")return {collectionIds:["nested"]};
+     return {};
+   }
+   if(p===root+"/records")return u.searchParams.has("pageToken")?{documents:[valid("records/b")]}:
+     {documents:[valid("records/a"),{name:root+"/records/missing"}],nextPageToken:"next"};
+   if(p===root+"/records/missing/nested")return {documents:[valid("records/missing/nested/c")]};
+   if(p===root+"/other")return {documents:[valid("other/d")]};
+   assert.fail("Unexpected read");
+ };
+ const snap=await collect(fake,{maxDocuments:10,readTime});
+ assert.equal(snap.readTime,readTime);
+ assert.equal(snap.documents.length,4);
+ assert.ok(calls.length>8);
+ const list="https://firestore.googleapis.com/v1/"+root+"/records?readTime="+encodeURIComponent(readTime);
+ assert.equal(validateSafeCall("GET",list+"&readTime="+encodeURIComponent(readTime)),false);
+ assert.equal(validateSafeCall("GET",list+"&transaction=token"),false);
+ assert.equal(validateSafeCall("PATCH",list),false);
+ assert.equal(validateSafeCall("POST","https://firestore.googleapis.com/v1/"+root+":listCollectionIds",{readTime,transaction:"x"}),false);
+ await assert.rejects(collect(()=>assert.fail("no requests"),{readTime:new Date(Date.now()-7200000).toISOString()}),/expired readTime/);
+ await assert.rejects(collect(()=>assert.fail("no requests"),{readTime:new Date(Date.now()+60000).toISOString()}),/expired readTime/);
+ await assert.rejects(collect(()=>assert.fail("no requests"),{readTime:"not-a-timestamp"}),/expired readTime/);
+});
+test("point-in-time differences remain unapproved, even if ordinary sales writes are plausible",()=>{
+ const doc=(path,count)=>({path,value:{fields:{totalCount:{integerValue:String(count)},privateName:{stringValue:"SECRET_NAME"}},createTime:"2026-10-01T00:00:00Z",updateTime:"2026-10-02T00:00:00Z"}});
+ const before={projectId:PROJECT,format:"firestore-rest-typed-v1",readTime:"2026-12-10T01:00:00.000Z",
+   documents:[doc("records/private-old",5),doc("products/private-product",1),doc("records/private-unchanged",2)]};
+ const after={...before,readTime:"2026-12-10T01:01:00.000Z",
+   documents:[doc("records/private-new",3),doc("records/private-old",6),doc("records/private-unchanged",2)]};
+ const copies=JSON.stringify([before,after]);
+ const report=compareBusinessWindow(before,after);
+ assert.deepEqual([report.added,report.removed,report.changed,report.unchanged],[1,1,1,1]);
+ assert.equal(report.state,"DELTA_REQUIRES_INDEPENDENT_REVIEW");
+ assert.equal(report.releaseAuthorized,false);
+ assert.equal(report.authorizedBusinessWritesVerified,false);
+ assert.equal(JSON.stringify([before,after]),copies);
+ assert.ok(!/private-old|private-product|SECRET_NAME/.test(JSON.stringify(report)));
+ const same=compareBusinessWindow(before,{...before,readTime:after.readTime});
+ assert.equal(same.state,"NO_OBSERVED_DELTA");
+ assert.equal(same.releaseAuthorized,false);
+ assert.throws(()=>compareBusinessWindow(after,before),/Invalid business snapshot window/);
+ assert.throws(()=>compareBusinessWindow(before,{...after,projectId:"other"}),/Unknown archive/);
 });

@@ -11,7 +11,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,freshReleaseSave,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
-import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
+import {collect,compareBusinessWindow,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
 
 const project=lock.project;
@@ -395,8 +395,30 @@ export function rulesTransport(token,writable=false){
   return response.json();
  };
 }
+// A separate evidence-only operation. No lock claim, rules creation, deploy,
+ // Firestore mutations or changes to the existing release gate.
+export async function inspectBusinessWindow({request,beforeReadTime,afterReadTime,maxDocuments}){
+ check(Number.isSafeInteger(maxDocuments)&&maxDocuments>=1&&maxDocuments<=10000&&
+  typeof beforeReadTime==='string'&&typeof afterReadTime==='string'&&
+  Date.parse(beforeReadTime)<Date.parse(afterReadTime),'BUSINESS_WINDOW_ARGUMENTS_REQUIRED');
+ const readOnly=(method,url,body)=>{
+  check(validateSafeCall(method,url,body),'BUSINESS_WINDOW_READ_ONLY_REQUIRED');
+  return request(method,url,body);
+ };
+ const before=await collect(readOnly,{maxDocuments,readTime:beforeReadTime});
+ const after=await collect(readOnly,{maxDocuments,readTime:afterReadTime});
+ return compareBusinessWindow(before,after);
+}
 async function main(){
  const [mode,id,planFile,journalFile]=process.argv.slice(2);
+ if(mode==='inspect-business-window'){
+  check(process.argv.length===7&&process.argv[6]==='CONFIRM_READ_ONLY_BUSINESS_WINDOW',
+   'BUSINESS_WINDOW_ARGUMENTS_REQUIRED');
+  const report=await inspectBusinessWindow({request:rulesTransport(operatorToken(),false),
+   beforeReadTime:id,afterReadTime:planFile,maxDocuments:Number(journalFile)});
+  console.log(JSON.stringify(report));
+  return;
+ }
  if(mode==='inspect-fresh-baseline'){
   const [functionsFile,hostingFile,freshJournalFile]=[id,planFile,journalFile];
   const [approvalId,reviewFile,billingFile]=process.argv.slice(6);
