@@ -542,6 +542,68 @@ function verifyBoundAttempt(bundle,journal) {
     journal.attemptBindingSha256===fingerprint(a),'FRESH_ATTEMPT_BINDING_MISMATCH');
 }
 
+// Offline successor review only. The old rr006 execution schema, binding,
+// costs and release gates remain unchanged. New source generations must be
+// verified in the authorized environment before an executable plan exists.
+const compatibleSourceHead='9f54af5cf751431895eb88428a85c908a22bc71a';
+const compatibleArchives=Object.freeze({
+  'functions-hub-owner-correction':{sha256:'91e65a11081c1c8b70c37d76638f87c6a8be013c488d514c090ed4ee6117eab9',size:39687},
+  'functions-partner-workspace':{sha256:'7fb16e32eff44b330116d4b5b61c3c4f4992706ad42320916414458d853b602a',size:43626}
+});
+const mutationFlag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
+export function reviewCompatibleSuccessor(bundle,journal,manifest,readArchive) {
+  validateJournal(bundle,journal);
+  check(journal.attemptBinding?.attempt===rr006Attempt&&journal.done.length===0&&
+    Object.keys(journal).sort().join(',')==='attemptBinding,attemptBindingSha256,done,inventory,planHash'&&
+    same(journal.inventory,bundle.plan.before),'FRESH_UNSTARTED_ATTEMPT_REQUIRED');
+  check(manifest?.sourceHead===compatibleSourceHead&&manifest.mode==='offline-compatible-source-only'&&
+    manifest.releaseAuthorized===false&&Array.isArray(manifest.packages)&&manifest.packages.length===2&&
+    typeof readArchive==='function','COMPATIBLE_SOURCE_MANIFEST_REQUIRED');
+  for(const [name,pin] of Object.entries(compatibleArchives)){
+    const rows=manifest.packages.filter(p=>p.name===name);
+    check(rows.length===1&&rows[0].zipSha256===pin.sha256&&rows[0].size===pin.size,'COMPATIBLE_ARCHIVE_MANIFEST_MISMATCH');
+    const bytes=readArchive(name);
+    check(Buffer.isBuffer(bytes)&&bytes.length===pin.size&&sha256(bytes)===pin.sha256,'COMPATIBLE_ARCHIVE_BYTES_MISMATCH');
+  }
+  const stages=bundle.plan.stages.map((stage,index)=>{
+    const name=stage.name.split('/').at(-1);
+    const target=lock.targets.find(x=>x.name===name);
+    const replacement=compatibleArchives[target?.archive];
+    const forward=structuredClone(stage.forward);
+    if(replacement){
+      delete forward.source;
+      forward.sha256=replacement.sha256;
+      forward.sourceCandidate={archive:target.archive,storageGeneration:null,sourceHead:compatibleSourceHead};
+      forward.flags[mutationFlag]='disabled';
+    }
+    return {stage:index+1,name:stage.name,kind:stage.kind,forward,
+      legacyRecoveryBeforeExposure:{...structuredClone(stage.reverse??{}),flags:structuredClone(bundle.plan.legacyFlags?.[stage.name]??{}),
+        ...(replacement?{mutationFlagBaselineRequiresLiveVerification:true}:{})}};
+  });
+  const writers=['submitPartnerWorkspaceCounts','correctHubPartnerCounts'];
+  for(const name of writers)stages.push({stage:stages.length+1,name:prefix+'/functions/'+name,kind:'flags',
+    forward:{flags:{[mutationFlag]:'enabled'}},requires:{allCompatibleFunctionsVerified:true,trafficPercent:100,
+      legacySaveAndCorrectionVerified:true,independentReview:true,approvedCost:true,sharedExclusiveJournal:true},
+    beforeFirstMutation:'PERSIST_EXPOSURE_INTENT_BEFORE_PATCH'});
+  const review={schema:'nico-compatible-successor-review-v1',project,
+    sourceHead:compatibleSourceHead,predecessorCandidate:candidate,predecessorFunctionsPlanSha256:bundle.planHash,
+    predecessorAttemptBindingSha256:journal.attemptBindingSha256,hostingPlanSha256:journal.attemptBinding.hostingPlanSha256,
+    rulesPlanHash,baselineInventorySha256:journal.attemptBinding.baselineInventorySha256,
+    compatibleArchives:structuredClone(compatibleArchives),stages,
+    recovery:{beforeExposure:'REVERSE_ONLY_VERIFIED_APPLIED_STAGES_WITH_LIVE_BASELINE',
+      afterExposure:{retainCompatibleFunctions:true,retainFinanceBoundary:true,legacySourceRollbackForbidden:true,
+        stopNewMutations:writers.map(name=>({name:prefix+'/functions/'+name,flags:{[mutationFlag]:'disabled'}})),
+        hostingFallbackRequiresReviewedOldClientCompatibility:true,noDataRestoreOrRewrite:true,
+        cachedNewPwaRecoveryRequiresProof:true}},
+    costs:{ceilingJpy:1700,historicalPerUpdateJpy:64,historicalOtherBothDirectionsJpy:350,
+      illustrativeConservativeReserveJpy:11*2*64+350,actualIncurredJpy:null,
+      billingVerified:false,approved:false},
+    requiredBeforeExecution:['GCS_GENERATIONS_AND_ARCHIVE_BYTES','LIVE_FUNCTIONS_AND_HOSTING','STORAGE_IAM_AND_RETENTION',
+      'ACTUAL_BILLING_AND_RECOVERY_COST','REAL_PWA_AND_BUSINESS','INDEPENDENT_REVIEW','NEW_ATTEMPT_BINDING_AND_RUNNER_INTEGRATION','OWNER_APPROVAL'],
+    executable:false,releaseAuthorized:false,writes:0};
+  return {review,reviewHash:fingerprint(review)};
+}
+
 function changeFor(plan,step,direction) {
   return direction === 'apply' ? step.forward : {...step.reverse,flags:plan.legacyFlags[step.name]};
 }
@@ -739,6 +801,17 @@ function getApproval(id) {
 
 async function main() {
   const [mode,arg,planFile,journalFile,previousBusinessId] = process.argv.slice(2);
+  if(mode==='review-compatible-successor'){
+    // arg=old Functions plan, planFile=old journal, journalFile=extracted source archive dir,
+    // previousBusinessId=new output file. No ADC or remote requests in this mode.
+    check(process.argv.length===7&&arg&&planFile&&journalFile&&previousBusinessId&&
+      !existsSync(previousBusinessId),'COMPATIBLE_REVIEW_OUTPUT_REQUIRED');
+    const result=reviewCompatibleSuccessor(json(arg),json(planFile),json(resolve(journalFile,'manifest.json')),
+      name=>readFileSync(resolve(journalFile,name+'.zip')));
+    writeJson(previousBusinessId,result);
+    console.log('COMPATIBLE_REVIEW_SHA256='+result.reviewHash+' WRITES=0 READY_FOR_OWNER_APPROVAL=NO');
+    return;
+  }
   check(['plan','apply','rollback','reconcile','rules-window','bind-attempt'].includes(mode), 'UNKNOWN_FUNCTION_MODE');
   if(mode==='bind-attempt') {
     // arg=attempt, planFile=existing plan, journalFile=existing fresh journal,

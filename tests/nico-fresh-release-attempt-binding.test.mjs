@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -298,4 +298,20 @@ test('rr006 refuses incompatible workspace rollback after the individual writer 
   journal:{...bound,individualWriterExposed:true}});
  await assert.rejects(coordinator.checkpoint({generation:saved.generation,claimId,journal:bound}),
   /RR006_INDIVIDUAL_WRITER_EXPOSURE_MUST_BE_PRESERVED/);
+});
+
+test('compatible successor review rejects unverified archive bytes and keeps the old execution gates closed',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const before=structuredClone(bound);
+ const manifest={sourceHead:'9f54af5cf751431895eb88428a85c908a22bc71a',mode:'offline-compatible-source-only',
+  releaseAuthorized:false,packages:[
+   {name:'functions-hub-owner-correction',zipSha256:'91e65a11081c1c8b70c37d76638f87c6a8be013c488d514c090ed4ee6117eab9',size:39687},
+   {name:'functions-partner-workspace',zipSha256:'7fb16e32eff44b330116d4b5b61c3c4f4992706ad42320916414458d853b602a',size:43626}]};
+ assert.throws(()=>reviewCompatibleSuccessor(bundle,bound,manifest,()=>Buffer.alloc(39687)),/COMPATIBLE_ARCHIVE_BYTES_MISMATCH/);
+ assert.throws(()=>reviewCompatibleSuccessor(bundle,{...bound,pending:{}},manifest,()=>assert.fail('unexpected archive read')),/FRESH_UNSTARTED_ATTEMPT_REQUIRED/);
+ assert.throws(()=>reviewCompatibleSuccessor(bundle,bound,{...manifest,releaseAuthorized:true},()=>assert.fail('unexpected archive read')),/COMPATIBLE_SOURCE_MANIFEST_REQUIRED/);
+ assert.deepEqual(bound,before);
+ await assert.rejects(executeStep({request:async()=>assert.fail('network'),bundle,journal:bound,direction:'apply',
+  manual:'CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash,approval:{}}),/FRESH_ATTEMPT_REVIEW_NOT_CONNECTED/);
 });
