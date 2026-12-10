@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -334,4 +334,47 @@ test('compatible successor review costs reserve the worst distinct recovery path
  assert.equal(after.withinCeiling,false);
  assert.throws(()=>compatibleSuccessorCostEnvelope({...args,ceiling:1701}),/COMPATIBLE_COST_ENVELOPE_INVALID/);
  assert.throws(()=>compatibleSuccessorCostEnvelope({...args,rollback:Array(9).fill(64)}),/COMPATIBLE_COST_ENVELOPE_INVALID/);
+});
+
+test('compatible successor review builds exact eleven-stage PATCH inputs and limits recovery after exposure',async()=>{
+ const {bundle,journal,identity}=fixture();
+ bundle.plan.legacyFlags=Object.fromEntries(bundle.plan.stages.map(step=>[step.name,
+   Object.fromEntries(Object.keys(step.forward.flags).map(key=>[key,null]))]));
+ bundle.planHash=fingerprint(bundle.plan);journal.planHash=bundle.planHash;
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const old=structuredClone(bundle);
+ const sources=Object.fromEntries(['functions-hub-owner-correction','functions-partner-workspace'].map((name,i)=>[name,{
+  bucket:lock.bucket,object:'nico-reviewed-release/9f54af5cf751431895eb88428a85c908a22bc71a/'+name+'.zip',generation:String(100+i)}]));
+ const steps=compatibleStagesFor(bundle,bound,sources);
+ const flag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
+ assert.equal(steps.length,11);
+ assert.deepEqual(bundle,old);
+ assert.deepEqual(steps.slice(0,5).map(step=>step.forward),bundle.plan.stages.slice(0,5).map(step=>step.forward));
+ for(const step of steps.slice(5,9)){
+  assert.equal(step.forward.flags[flag],'disabled');
+  assert.equal(step.reverse.flags[flag],null);
+  const target=lock.targets.find(x=>step.name.endsWith('/'+x.name));
+  assert.deepEqual(step.forward.source,sources[target.archive]);
+  assert.deepEqual(step.reverse.source,target.source);
+  assert.equal(step.reverse.sha256,target.rollbackSha256);
+ }
+ for(const step of steps.slice(9)){
+  const fn={name:step.name,state:'ACTIVE',environment:'GEN_2',serviceConfig:{environmentVariables:{KEEP:'yes',[flag]:'disabled'}}};
+  const forward=patchFor(step,fn,step.forward);
+  assert.equal(forward.updateMask,'serviceConfig.environmentVariables');
+  assert.deepEqual(forward.body.serviceConfig.environmentVariables,{KEEP:'yes',[flag]:'enabled'});
+  assert.deepEqual(patchFor(step,fn,step.reverse).body.serviceConfig.environmentVariables,{KEEP:'yes',[flag]:'disabled'});
+  assert.equal(step.reverse.source,undefined);
+ }
+ const progress=n=>({done:steps.slice(0,n).map(step=>({name:step.name.split('/').at(-1)})),individualWriterExposed:n>9});
+ assert.equal(compatibleRecoveryStages(steps,progress(9)).length,9);
+ assert.deepEqual(compatibleRecoveryStages(steps,progress(11)).map(step=>step.name.split('/').at(-1)),['correctHubPartnerCounts','submitPartnerWorkspaceCounts']);
+ assert.deepEqual(compatibleRecoveryStages(steps,progress(10)).map(step=>step.name.split('/').at(-1)),['submitPartnerWorkspaceCounts']);
+ assert.equal(compatibleRecoveryStages(steps,{...progress(9),individualWriterExposed:true}).length,0);
+ assert.throws(()=>compatibleRecoveryStages(steps,{...progress(11),individualWriterExposed:false}),/EXPOSURE_MARKER_REQUIRED/);
+ assert.throws(()=>compatibleRecoveryStages(steps,{...progress(10),pending:{}}),/CHECKPOINT_REQUIRED/);
+ assert.throws(()=>compatibleStagesFor(bundle,bound,{...sources,'functions-partner-workspace':{...sources['functions-partner-workspace'],object:'unreviewed.zip'}}),/SOURCE_GENERATION_REQUIRED/);
+ let reads=0;
+ await assert.rejects(prepareCompatibleFunctionsPlan(async(method)=>{assert.equal(method,'GET');reads++;return {functions:[]}},bundle,bound,sources),/FUNCTION_INVENTORY_CHANGED/);
+ assert.equal(reads,1);
 });

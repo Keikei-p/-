@@ -627,6 +627,89 @@ export function reviewCompatibleSuccessor(bundle,journal,manifest,readArchive) {
   return {review,reviewHash:fingerprint(review)};
 }
 
+// Prepare the actual per-stage PATCH inputs using the existing runner's shape.
+// Keep the predecessor immutable. This helper does not grant execution rights.
+const compatibleWriters=['submitPartnerWorkspaceCounts','correctHubPartnerCounts'];
+export function compatibleStagesFor(bundle,journal,sources){
+  validateJournal(bundle,journal);
+  check(journal.attemptBinding?.attempt===rr006Attempt&&journal.done.length===0&&
+    !journal.pending&&!journal.rules&&same(journal.inventory,bundle.plan.before),'FRESH_UNSTARTED_ATTEMPT_REQUIRED');
+  check(Object.keys(sources??{}).sort().join(',')===Object.keys(compatibleArchives).sort().join(','),
+    'COMPATIBLE_SOURCE_MAP_REQUIRED');
+  for(const [name,source] of Object.entries(sources)){
+    validateStorage(source,source.generation);
+    check(generationPattern.test(source.generation)&&
+      source.object==='nico-reviewed-release/'+compatibleSourceHead+'/'+name+'.zip',
+      'COMPATIBLE_SOURCE_GENERATION_REQUIRED');
+  }
+  check(Object.keys(bundle.plan.legacyFlags??{}).length===9,'COMPATIBLE_LEGACY_FLAGS_REQUIRED');
+  const steps=bundle.plan.stages.map(step=>{
+    const target=lock.targets.find(x=>prefix+'/functions/'+x.name===step.name);
+    const archive=compatibleArchives[target?.archive];
+    const forward=structuredClone(step.forward);
+    const reverse={...structuredClone(step.reverse??{}),flags:structuredClone(bundle.plan.legacyFlags[step.name])};
+    check(reverse.flags&&same(Object.keys(reverse.flags).sort(),Object.keys(forward.flags).sort()),'COMPATIBLE_LEGACY_FLAGS_REQUIRED');
+    if(archive){
+      forward.source=structuredClone(sources[target.archive]);
+      forward.sha256=archive.sha256;
+      forward.flags[mutationFlag]='disabled';
+      // Fixed predecessor inventory must prove this newly introduced key absent.
+      check(!Object.hasOwn(target.flags,mutationFlag),'COMPATIBLE_MUTATION_BASELINE_CHANGED');
+      reverse.flags[mutationFlag]=null;
+    }
+    return {name:step.name,kind:step.kind,forward,reverse};
+  });
+  for(const name of compatibleWriters)steps.push({name:prefix+'/functions/'+name,kind:'flags',
+    forward:{flags:{[mutationFlag]:'enabled'}},reverse:{flags:{[mutationFlag]:'disabled'}}});
+  return steps;
+}
+
+// Post-exposure rollback may ONLY close the two writers. Before exposure,
+// every applied stage has a fixed previous source and flags. Unknown intent
+// must be reconciled; neither branch silently clears a pending operation.
+export function compatibleRecoveryStages(stages,progress){
+  check(Array.isArray(stages)&&stages.length===11&&Array.isArray(progress?.done)&&
+    progress.done.length<=11&&progress.done.every((record,i)=>record.name===stages[i].name.split('/').at(-1))&&
+    !Object.hasOwn(progress,'pending')&&typeof progress.individualWriterExposed==='boolean',
+    'COMPATIBLE_RECOVERY_CHECKPOINT_REQUIRED');
+  check(progress.done.length<=9||progress.individualWriterExposed,'COMPATIBLE_EXPOSURE_MARKER_REQUIRED');
+  if(progress.individualWriterExposed){
+    check(progress.done.length>=9,'COMPATIBLE_RECOVERY_CHECKPOINT_REQUIRED');
+    return stages.slice(9,progress.done.length).reverse().map(step=>structuredClone(step));
+  }
+  return stages.slice(0,progress.done.length).reverse().map(step=>structuredClone(step));
+}
+
+// Existing transport is read-only here. Verify exact GCS object bytes and
+// generations and the predecessor's live inventory before writing a local plan.
+export async function prepareCompatibleFunctionsPlan(request,bundle,journal,sources){
+  const stages=compatibleStagesFor(bundle,journal,sources);
+  const before=await inventory(request);
+  check(same(hashInventory(before),bundle.plan.before),'FUNCTION_BASELINE_CHANGED_BEFORE_RULES');
+  await bucketPrivacy(request);
+  for(const target of lock.targets.filter(x=>compatibleArchives[x.archive])){
+    const fn=before.get(prefix+'/functions/'+target.name);
+    check(fn?.state==='ACTIVE'&&
+      !Object.hasOwn(fn.serviceConfig?.environmentVariables??{},mutationFlag),
+      'COMPATIBLE_MUTATION_BASELINE_CHANGED');
+  }
+  for(const [name,pin] of Object.entries(compatibleArchives)){
+    await verifyArchive(request,{source:sources[name],sha256:pin.sha256});
+  }
+  // Reuse the unchanged forward archives and verify every fixed rollback ZIP.
+  for(const step of stages.slice(0,9)){
+    if(step.kind!=='combined')continue;
+    if(!Object.values(sources).some(source=>sameSource(source,step.forward.source)))await verifyArchive(request,step.forward);
+    await verifyArchive(request,step.reverse);
+  }
+  check(same(hashInventory(await inventory(request)),bundle.plan.before),'FUNCTIONS_CHANGED_DURING_PLAN');
+  const plan={schema:'nico-compatible-functions-plan-v1',project,candidate,sourceHead:compatibleSourceHead,
+    predecessorFunctionsPlanSha256:bundle.planHash,predecessorAttemptBindingSha256:journal.attemptBindingSha256,
+    before:structuredClone(bundle.plan.before),sourcePackages:{...structuredClone(bundle.plan.sourcePackages),...structuredClone(sources)},
+    stages,executionAuthorized:false};
+  return {plan,planHash:fingerprint(plan),writes:0};
+}
+
 function changeFor(plan,step,direction) {
   return direction === 'apply' ? step.forward : {...step.reverse,flags:plan.legacyFlags[step.name]};
 }
@@ -824,6 +907,20 @@ function getApproval(id) {
 
 async function main() {
   const [mode,arg,planFile,journalFile,previousBusinessId] = process.argv.slice(2);
+  if(mode==='prepare-compatible-functions'){
+    // arg=predecessor plan, planFile=predecessor journal,
+    // journalFile=two verified GCS source pins, previousBusinessId=new local output.
+    check(process.argv.length===7&&arg&&planFile&&journalFile&&previousBusinessId&&
+      !existsSync(previousBusinessId),'COMPATIBLE_PLAN_OUTPUT_REQUIRED');
+    const command=process.platform==='win32'?'gcloud.cmd':'gcloud';
+    const token=execFileSync(command,['auth','application-default','print-access-token','--quiet'],
+      {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
+    check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+    const result=await prepareCompatibleFunctionsPlan(transport(token,false),json(arg),json(planFile),json(journalFile));
+    writeJson(previousBusinessId,result);
+    console.log('COMPATIBLE_FUNCTIONS_PLAN_SHA256='+result.planHash+' WRITES=0 RELEASE_AUTHORIZED=NO');
+    return;
+  }
   if(mode==='review-compatible-successor'){
     // arg=old Functions plan, planFile=old journal, journalFile=extracted source archive dir,
     // previousBusinessId=new output file. No ADC or remote requests in this mode.
