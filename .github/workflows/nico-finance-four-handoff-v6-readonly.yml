@@ -1,0 +1,119 @@
+name: Finance four-source membership handoff (NO DEPLOY)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'staging/finance-diagnostic-v6/**'
+      - 'tests/finance-four-membership-handoff-v6.test.mjs'
+      - 'tests/revenue-goal-unset-boundary.test.mjs'
+      - 'tests/finance-rules-cutover-plan-20261203.test.mjs'
+      - 'tools/production/finance-rules-cutover-plan-20261203.mjs'
+      - 'tests/surgical-finance-four-v6-20261203.test.mjs'
+      - 'tools/hosting/surgical-finance-four-v6-20261203.mjs'
+      - '.github/workflows/nico-finance-four-handoff-v6-readonly.yml'
+permissions:
+  contents: read
+concurrency:
+  group: nico-finance-four-handoff-v6-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test four-source diagnostic with mocked Auth and Firestore
+        run: node --test tests/finance-four-membership-handoff-v6.test.mjs
+      - name: Test exact single-asset release plan in mock API only
+        run: node --test tests/surgical-finance-four-v6-20261203.test.mjs
+      - name: Verify exact Rules cutover and rollback inspection without credentials
+        run: node --test tests/finance-rules-cutover-plan-20261203.test.mjs
+  public-baseline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact approved published V6 diagnostic and historic rollback bytes (anonymous GET only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import {execFileSync} from 'node:child_process';
+          import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+          import {tmpdir} from 'node:os';
+          import path from 'node:path';
+          import {pathToFileURL} from 'node:url';
+          import {createHash} from 'node:crypto';
+          const ref='19b197affaae588d9364212cafd78a5d6ab596ba';
+          const files={
+            'finance-boundary-check.html':'7fa664efb17f6d3337e9403498aa8c0857b35be5',
+            'staging/finance-diagnostic-v2/build-candidate.mjs':'40d2101329d9765a4cad8ecaaa2d14d12ba806be',
+            'staging/finance-diagnostic-v3/build-strict.mjs':'eed2ef36c3301460b02f7bd0c2f12db5bc790f9f',
+            'staging/finance-diagnostic-v4/build-session-safe.mjs':'554c9c4bdc78dd055ac8bfc5ef32c2ebabdb7f4f',
+            'staging/finance-diagnostic-v5/build-finance-alert.mjs':'0507d1af69d6b5e4911e9da92a810a17865ac4f6'
+          };
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const root=mkdtempSync(path.join(tmpdir(),'nico-finance-historic-'));
+          try{
+            for(const [file,blob] of Object.entries(files)){
+              const bytes=execFileSync('git',['show',ref+':'+file],{maxBuffer:1024*1024});
+              const actual=createHash('sha1').update('blob '+bytes.length+String.fromCharCode(0)).update(bytes).digest('hex');
+              if(actual!==blob)throw Error('HISTORIC_SOURCE_CHANGED');
+              const dest=path.join(root,file);
+              mkdirSync(path.dirname(dest),{recursive:true});
+              writeFileSync(dest,bytes);
+            }
+            const {financeAlertFour}=await import(pathToFileURL(path.join(root,'staging/finance-diagnostic-v5/build-finance-alert.mjs')));
+            const expected=Buffer.from(financeAlertFour(),'utf8');
+            const current=await fetch('https://nico-factory.web.app/finance-boundary-four.html',{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)});
+            if(current.status!==200)throw Error('LIVE_DIAGNOSTIC_HTTP_'+current.status);
+            const body=Buffer.from(await current.arrayBuffer());
+            const candidate=readFileSync('staging/finance-diagnostic-v6/finance-boundary-four.html');
+            console.log('REVIEWED_BASELINE_SHA256='+sha(expected));
+            console.log('PUBLIC_DIAGNOSTIC_SHA256='+sha(body));
+            console.log('CANDIDATE_SHA256='+sha(candidate));
+            if(sha(expected)!=='5962674f3515f8e4cb8aebb0230439e3e051b1cb3bb98a79741527102516f5b0')throw Error('HISTORIC_ROLLBACK_HASH_CHANGED');
+            if(sha(candidate)!=='bebf426882ccedf2a5e17d410277466e050ac7bfbdcba357e1911facc4f76249')throw Error('PUBLISHED_CANDIDATE_CHANGED');
+            if(!body.equals(candidate))throw Error('LIVE_PUBLISHED_V6_DIFFERS_REVIEW_REQUIRED');
+            console.log('PUBLIC_V6_BYTES_MATCH');
+            console.log('FIREBASE_WRITES=0 / DEPLOYS=0');
+          } finally {rmSync(root,{recursive:true,force:true});}
+          NODE
+
+  revenue-goal-fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FIREBASE_PROJECT_ID: demo-sales-revenue-goal-fence
+      GCLOUD_PROJECT: demo-sales-revenue-goal-fence
+      GOOGLE_APPLICATION_CREDENTIALS: ''
+      FIREBASE_SERVICE_ACCOUNT_JSON: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install existing test dependencies
+        run: npm install --prefix tests --ignore-scripts --no-audit --no-fund --package-lock=false
+      - name: Verify unset and zero goals against exact reviewed candidate Rules (demo only)
+        run: npx --yes firebase-tools emulators:exec --only firestore --project demo-sales-revenue-goal-fence "node --test tests/revenue-goal-unset-boundary.test.mjs"
+      - name: No application or Rules modifications
+        run: git diff --exit-code -- firestore.rules index.html functions functions-partner-tabs functions-partner-workspace staging/finance-diagnostic-v6
