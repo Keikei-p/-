@@ -554,7 +554,7 @@ test('compatible successor review binds the eleven-stage plan, verifies independ
  const args=successorAuthorization(bundle,journal);
  const {approval}=args;
  assert.doesNotThrow(()=>validateFreshApproval(args));
- assert.throws(()=>validateFreshApproval({...args,reviewedPr:{...auth.reviewedPr,merged:false}}),/COMPATIBLE_REVIEW_AND_MERGE_REQUIRED/);
+ assert.throws(()=>validateFreshApproval({...args,reviewedPr:{...args.reviewedPr,merged:false}}),/COMPATIBLE_REVIEW_AND_MERGE_REQUIRED/);
  assert.throws(()=>validateFreshApproval({...args,approval:{...approval,costJpy:{...approval.costJpy,incurred:199}}}),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
  const request=async()=>assert.fail('unexpected network');
  const manual='CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash;
