@@ -2313,7 +2313,7 @@ if(process.env.NICO_RR006_RECOVERY_DIR)test("rr006 packaged compatible backend s
  await recovered.submit(req("p",{date,staffId:staff,expectedVersion:2,counts:legacyEdit,privateCounts:{},workLocation:"現場"}));
  assert.equal(oldReadback(await recovered.view(req("p",{date})),expected(2,legacyEdit,undefined,"現場")),"saved");
  await owner.correctHubPartnerCounts(req("h",{date,partnerCompanyId:"partner",staffId:staff,expectedVersion:3,
-  counts:oldCounts,sbBreakdown:{"SB光":0,"SB AIR":0,"旧未分類":7},correctionReason:"復旧確認"}));
+  counts:oldCounts,sbBreakdown:{"SB光":0,"SB AIR":0,"旧未分類":7},correctionReason:"復旧後の件数確認"}));
  for(const p of [ep,sp]){
   assert.deepEqual(db.store.get(p).counts,oldCounts);
   assert.deepEqual(db.store.get(p).ownerProductCounts,{hikari:2});
