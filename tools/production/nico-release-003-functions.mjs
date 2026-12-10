@@ -576,6 +576,9 @@ const compatibleArchives=Object.freeze({
   'functions-hub-owner-correction':{sha256:'91e65a11081c1c8b70c37d76638f87c6a8be013c488d514c090ed4ee6117eab9',size:39687},
   'functions-partner-workspace':{sha256:'7fb16e32eff44b330116d4b5b61c3c4f4992706ad42320916414458d853b602a',size:43626}
 });
+export const compatibleSourcePins=Object.freeze(Object.fromEntries(Object.entries(
+  JSON.parse(readFileSync(new URL('./nico-rr006-compatible-sources.json',import.meta.url))))
+  .map(([name,source])=>[name,Object.freeze(source)])));
 const mutationFlag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
 // Reserve the maximum of mutually exclusive recovery paths, not their sum.
  // No retries or restoration of incompatible sources after exposure. This is
@@ -665,7 +668,8 @@ export function compatibleStagesFor(bundle,journal,sources){
   for(const [name,source] of Object.entries(sources)){
     validateStorage(source,source.generation);
     check(generationPattern.test(source.generation)&&
-      source.object==='nico-reviewed-release/'+compatibleSourceHead+'/'+name+'.zip',
+      source.object==='nico-reviewed-release/'+compatibleSourceHead+'/'+name+'.zip'&&
+      same(source,compatibleSourcePins[name]),
       'COMPATIBLE_SOURCE_GENERATION_REQUIRED');
   }
   check(Object.keys(bundle.plan.legacyFlags??{}).length===9,'COMPATIBLE_LEGACY_FLAGS_REQUIRED');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -343,8 +343,9 @@ test('compatible successor review builds exact eleven-stage PATCH inputs and lim
  bundle.planHash=fingerprint(bundle.plan);journal.planHash=bundle.planHash;
  const bound=bindFreshAttempt(bundle,journal,identity);
  const old=structuredClone(bundle);
- const sources=Object.fromEntries(['functions-hub-owner-correction','functions-partner-workspace'].map((name,i)=>[name,{
-  bucket:lock.bucket,object:'nico-reviewed-release/9f54af5cf751431895eb88428a85c908a22bc71a/'+name+'.zip',generation:String(100+i)}]));
+ const sources=structuredClone(compatibleSourcePins);
+ assert.equal(sources['functions-hub-owner-correction'].generation,'1796875489454641');
+ assert.equal(sources['functions-partner-workspace'].generation,'1796875497598759');
  const steps=compatibleStagesFor(bundle,bound,sources);
  const flag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
  assert.equal(steps.length,11);
@@ -374,6 +375,7 @@ test('compatible successor review builds exact eleven-stage PATCH inputs and lim
  assert.throws(()=>compatibleRecoveryStages(steps,{...progress(11),individualWriterExposed:false}),/EXPOSURE_MARKER_REQUIRED/);
  assert.throws(()=>compatibleRecoveryStages(steps,{...progress(10),pending:{}}),/CHECKPOINT_REQUIRED/);
  assert.throws(()=>compatibleStagesFor(bundle,bound,{...sources,'functions-partner-workspace':{...sources['functions-partner-workspace'],object:'unreviewed.zip'}}),/SOURCE_GENERATION_REQUIRED/);
+ assert.throws(()=>compatibleStagesFor(bundle,bound,{...sources,'functions-partner-workspace':{...sources['functions-partner-workspace'],generation:'1796875497598760'}}),/SOURCE_GENERATION_REQUIRED/);
  let reads=0;
  await assert.rejects(prepareCompatibleFunctionsPlan(async(method)=>{assert.equal(method,'GET');reads++;return {functions:[]}},bundle,bound,sources),/FUNCTION_INVENTORY_CHANGED/);
  assert.equal(reads,1);
