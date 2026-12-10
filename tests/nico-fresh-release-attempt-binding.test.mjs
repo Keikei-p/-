@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,inspectFreshFunctionsBaseline,lock,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
-import {fingerprint,sha256} from '../tools/hosting/nico-release-003.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
+import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
+import {fingerprint,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
  const sourcePackages=Object.fromEntries(lock.packages.map(p=>[p.name,{bucket:lock.bucket,object:'fixture/'+p.name+'.zip',generation:p.generation}]));
@@ -182,4 +183,47 @@ test('shared journal persists pending work and refuses stale or premature releas
  const verification=await restarted.claim('rules-verify',idle.generation);
  assert.equal(verification.state.claim.operation,'rules-verify');
  assert.deepEqual(verification.state.journal,reconciled);
+});
+
+test('rr006 release and rollback runner entry points refuse an unclaimed journal',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const noRequest=async()=>assert.fail('unexpected cloud call');
+ await assert.rejects(applyRules({bundle,journal:bound,request:noRequest,manual:'CONFIRM_NICO_RULES_APPLY '+rulesPlanHash}),
+  /FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+ await assert.rejects(rollbackRules({bundle,journal:bound,request:noRequest,manual:'CONFIRM_NICO_RULES_ROLLBACK '+rulesPlanHash}),
+  /FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+ const first=bundle.plan.stages[0].name.split('/').at(-1);
+ await assert.rejects(executeStep({bundle,journal:{...bound,done:[{name:first}]},
+  request:noRequest,direction:'rollback',manual:`CONFIRM_NICO_FUNCTION_ROLLBACK 1 ${first} ${bundle.planHash}`}),
+  /FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+ const expectedCurrent='sites/nico-factory/versions/0123456789abcdef';
+ const expectedPlanHash=bound.attemptBinding.hostingPlanSha256;
+ const request=async(method,url)=>{
+  assert.equal(method,'GET');
+  return url.endsWith('/releases?pageSize=1')?
+   {releases:[{name:'sites/nico-factory/releases/123',version:{name:expectedCurrent}}]}:
+   {name:expectedCurrent,labels:{nico_release_plan:expectedPlanHash.slice(0,63),nico_release_attempt:identity.attempt}};
+ };
+ await assert.rejects(rollbackHosting({request,expectedCurrent,expectedPlanHash,manual:'CONFIRM_NICO_HOSTING_ROLLBACK'}),
+  /FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+});
+
+test('rr006 release holds the shared claim if a mutation has an unknown result',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const request=isolatedJournalStore();
+ const coordinator=freshReleaseCoordinator(request,bundle,bound);
+ const initial=await coordinator.initialize();
+ await assert.rejects(coordinator.run('hosting-apply',initial.generation,async({journal,scope})=>{
+  assert.throws(()=>freshReleaseSave('rules-apply',journal,scope),/FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+  assert.throws(()=>freshReleaseSave('hosting-apply',structuredClone(journal),scope),/FRESH_RELEASE_OPERATION_CLAIM_REQUIRED/);
+  journal.hosting={pending:'PUBLISHING'};
+  await freshReleaseSave('hosting-apply',journal,scope)(journal);
+  throw Error('UNKNOWN_PUBLISH_RESPONSE');
+ }),/UNKNOWN_PUBLISH_RESPONSE/);
+ const observed=await coordinator.read();
+ assert.equal(observed.state.journal.hosting.pending,'PUBLISHING');
+ await assert.rejects(coordinator.claim('functions-apply',observed.generation),
+  /RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED/);
 });

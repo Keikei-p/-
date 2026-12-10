@@ -43,7 +43,15 @@ export const freshReleaseJournalObject = 'nico-release-control/rr006-20261210.js
 const freshReleaseJournalUrl = `https://storage.googleapis.com/storage/v1/b/${bucket}/o/${encodeURIComponent(freshReleaseJournalObject)}`;
 const freshReleaseJournalUpload = `https://storage.googleapis.com/upload/storage/v1/b/${bucket}/o?uploadType=media&name=${encodeURIComponent(freshReleaseJournalObject)}`;
 const generationPattern = /^[1-9][0-9]*$/;
-const coordinatedOperations = new Set(['rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','hosting-apply','hosting-rollback']);
+const coordinatedOperations = new Set(['rules-apply','rules-verify','rules-rollback','rules-reconcile',
+  'functions-apply','functions-rollback','functions-reconcile','hosting-apply','hosting-rollback']);
+const activeReleaseOperations = new WeakMap();
+export function freshReleaseSave(operation,journal,scope){
+  const active=activeReleaseOperations.get(scope);
+  check(active?.operation===operation&&active.journal===journal&&journal?.attemptBinding?.attempt===rr006Attempt,
+    'FRESH_RELEASE_OPERATION_CLAIM_REQUIRED');
+  return active.save;
+}
 const validName = value => typeof value === 'string' && value.startsWith(`${prefix}/functions/`) && lock.functionNames.includes(value);
 const sourceOf = fn => fn.buildConfig?.sourceProvenance?.resolvedStorageSource;
 const same = (a,b) => fingerprint(a) === fingerprint(b);
@@ -167,12 +175,34 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     check(latest.generation===generation&&latest.state.phase==='running'&&latest.state.claim.id===claimId,
       'RELEASE_JOURNAL_CLAIM_MISMATCH');
     check(!close||finish,'RELEASE_JOURNAL_CLOSE_REQUIRES_FINISH');
-    check(!finish||(!journal.pending&&!['CREATING','PATCH_PENDING','ROLLBACK_PENDING'].includes(journal.rules?.state)),
+    check(!finish||(!journal.pending&&!journal.hosting?.pending&&
+      !['CREATING','CREATED','PATCH_PENDING','ROLLBACK_PENDING','BASELINE_ACTIVE_REVIEW_REQUIRED'].includes(journal.rules?.state)),
       'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
     return write(generation,{...latest.state,journal,
       phase:close?'closed':finish?'idle':'running',claim:finish?null:latest.state.claim});
   };
-  return {read,initialize,claim,checkpoint};
+  const run=async(operation,expectedGeneration,execute)=>{
+    check(typeof execute==='function','RELEASE_OPERATION_INVALID');
+    let held=await claim(operation,expectedGeneration);
+    const claimId=held.state.claim.id;
+    const journal=structuredClone(held.state.journal);
+    const scope=Object.freeze({});
+    const save=async value=>{
+      check(value===journal,'RELEASE_JOURNAL_CLAIM_MISMATCH');
+      held=await checkpoint({generation:held.generation,claimId,journal:value});
+    };
+    activeReleaseOperations.set(scope,{operation,journal,save});
+    try {
+      const result=await execute({journal,scope,save});
+      check(typeof result?.state==='string'&&!/UNKNOWN|REVIEW_REQUIRED/.test(result.state),
+        'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+      await checkpoint({generation:held.generation,claimId,journal,finish:true});
+      return result;
+    } finally {
+      activeReleaseOperations.delete(scope);
+    }
+  };
+  return {read,initialize,claim,checkpoint,run};
 }
 
 export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){
@@ -480,7 +510,7 @@ function changeFor(plan,step,direction) {
   return direction === 'apply' ? step.forward : {...step.reverse,flags:plan.legacyFlags[step.name]};
 }
 
-export async function executeStep({request, bundle, journal, direction, manual, approval, previousBusiness, save, log = () => {}}) {
+export async function executeStep({request, bundle, journal, direction, manual, approval, previousBusiness, save, scope, log = () => {}}) {
   validateJournal(bundle,journal);
   check(!journal.pending,'INVALID_OR_PENDING_FUNCTION_PLAN');
   const {plan,planHash} = bundle;
@@ -503,6 +533,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
       checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
     await verifyActivationRules(request,approval.rulesCutover);
   }
+  if(journal.attemptBinding)save=freshReleaseSave('functions-'+direction,journal,scope);
   const expected = journal.inventory;
   const current = await inventory(request);
   check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
@@ -523,11 +554,11 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   check(same(hashInventory(await inventory(request)),expected), 'FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH');
   journal.pending = {direction,index:next,name,startedAt:new Date().toISOString(),prior:priorProof,
     priorSource:normalizedSource(sourceOf(prior)),configSha256:fingerprint(preservedConfig(prior,step))};
-  save(journal);
+  await save(journal);
   log(`PATCH_ATTEMPT ${direction} ${next+1} ${name}`);
   const operation = await request('PATCH',`${functionsApi}${step.name}?updateMask=${updateMask}`,body);
   journal.pending.operation = operation.name;
-  save(journal);
+  await save(journal);
   await operationDone(request,operation.name);
   return await checkpointApplied({request,bundle,journal,save});
 }
@@ -558,7 +589,7 @@ async function checkpointApplied({request,bundle,journal,save}) {
   journal.checkpointAt = new Date().toISOString();
   journal.lastResolution = {state:'APPLIED',direction,stage:next+1,operation:pending.operation};
   delete journal.pending;
-  save(journal);
+  await save(journal);
   return {state:'APPLIED',direction,name,stage:next+1,remaining:plan.stages.length-journal.done.length,
     checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(actualHashes),...proof};
 }
@@ -590,7 +621,8 @@ async function findOperation(request,pending,step) {
   if (found.size === 1) return found.values().next().value;
 }
 
-export async function reconcileStep({request,bundle,journal,save}) {
+export async function reconcileStep({request,bundle,journal,save,scope}) {
+  if(journal.attemptBinding)save=freshReleaseSave('functions-reconcile',journal,scope);
   validateJournal(bundle,journal);
   const pending = journal.pending;
   const step = bundle.plan.stages[pending?.index];
@@ -607,7 +639,7 @@ export async function reconcileStep({request,bundle,journal,save}) {
         !same(hashInventory(await inventory(request)),journal.inventory)) return unknown('FAILED_OPERATION_STATE_CHANGED');
       delete journal.pending;
       journal.lastResolution = {state:'PREVIOUS',operation:operation.name,stage:pending.index+1};
-      save(journal);
+      await save(journal);
       return journal.lastResolution;
     }
     // Keep the persisted pending record intact until all runtime proofs pass.

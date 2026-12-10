@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,freshReleaseSave,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
@@ -114,8 +114,10 @@ async function point(request,name){
 }
 
 /** Injected transport; CI uses mocks only. CLI additionally checks reviewed main. */
-export async function applyRules({request,bundle,journal,approval,manual,save,preSwitch=checkRulesWindow,scan=originalFingerprint}){
+export async function applyRules({request,bundle,journal,approval,manual,save,scope,preSwitch=checkRulesWindow,scan=originalFingerprint}){
  exactManual('apply',manual);
+ if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
+  save=freshReleaseSave('rules-apply',journal,scope);
  const candidate=exactCandidate();
  check(typeof save==='function'&&!journal.rules,'RULES_ALREADY_STARTED_RECONCILE_REQUIRED');
  const receipt=checkReceipt(approval,bundle);
@@ -129,10 +131,10 @@ export async function applyRules({request,bundle,journal,approval,manual,save,pr
  // authorizes a retry; reconcile an unknown creation manually.
  const record={state:'CREATING',rulesPlanHash,functionsPlanSha256:bundle.planHash,
   baselineRuleset:liveRuleset,baselineUpdateTime:before.updateTime,originalsSha256,maxDocuments:receipt.maxDocuments};
- journal.rules=record;save(journal);
+ journal.rules=record;await save(journal);
  const created=await request('POST',rulesetUrl,{source:{files:[{name:'firestore.rules',content:candidate}]}});
  check(validRuleset(created?.name)&&created.name!==liveRuleset,'CREATED_RULESET_UNKNOWN');
- record.appliedRuleset=created.name;record.state='CREATED';save(journal);
+ record.appliedRuleset=created.name;record.state='CREATED';await save(journal);
  await readSource(request,record.appliedRuleset,candidateRulesBlob);
  await preSwitch({request,bundle,journal,approval});
  await backupReady(request);
@@ -140,10 +142,10 @@ export async function applyRules({request,bundle,journal,approval,manual,save,pr
  check(await hostingBaseline(request)===hosting,'RULES_HOSTING_BASELINE_CHANGED');
  const final=await expectActive(request,liveRuleset,legacyRulesBlob);
  check(final.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
- record.state='PATCH_PENDING';save(journal);
+ record.state='PATCH_PENDING';await save(journal);
  await point(request,record.appliedRuleset);
  const applied=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
- record.appliedUpdateTime=applied.updateTime;record.state='AUTHENTICATED_PROOF_PENDING';save(journal);
+ record.appliedUpdateTime=applied.updateTime;record.state='AUTHENTICATED_PROOF_PENDING';await save(journal);
  // Do not report the switch successful if ordinary writes or data changed.
  check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
  const reread=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
@@ -151,7 +153,8 @@ export async function applyRules({request,bundle,journal,approval,manual,save,pr
  return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,productionDocumentWrites:0,verified:false};
 }
 
-export async function reconcileRules({request,bundle,journal,save}){
+export async function reconcileRules({request,bundle,journal,save,scope}){
+ if(journal.attemptBinding)save=freshReleaseSave('rules-reconcile',journal,scope);
  const r=journal.rules;
  if(r?.state==='CREATING'&&!r.appliedRuleset)return {state:'UNKNOWN_RULESET_CREATION_REVIEW_REQUIRED',productionDocumentWrites:0,verified:false};
  recordCheck(r,bundle);
@@ -160,15 +163,17 @@ export async function reconcileRules({request,bundle,journal,save}){
  if(active.rulesetName===liveRuleset){
   await expectActive(request,liveRuleset,legacyRulesBlob);
   // A failed attempt or an external rollback is not permission to re-apply.
-  r.state='BASELINE_ACTIVE_REVIEW_REQUIRED';save(journal);
+  r.state='BASELINE_ACTIVE_REVIEW_REQUIRED';await save(journal);
  }else if(active.rulesetName===r.appliedRuleset){
   const live=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
-  r.appliedUpdateTime=live.updateTime;r.state='AUTHENTICATED_PROOF_PENDING';save(journal);
+  r.appliedUpdateTime=live.updateTime;r.state='AUTHENTICATED_PROOF_PENDING';await save(journal);
  }else return {state:'UNKNOWN_CONCURRENT_RELEASE',productionDocumentWrites:0,verified:false};
  return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:false};
 }
 
-export async function finalizeRules({request,bundle,journal,approval,save,scan=originalFingerprint}){
+export async function finalizeRules({request,bundle,journal,approval,save,scope,scan=originalFingerprint}){
+ if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
+  save=freshReleaseSave('rules-verify',journal,scope);
  const r=journal.rules;recordCheck(r,bundle);
  check(r.state==='AUTHENTICATED_PROOF_PENDING'&&approval?.rulesCutover?.appliedRuleset===r.appliedRuleset&&
   approval.functionsPlanSha256===bundle.planHash,'RULES_PENDING_PROOF_REQUIRED');
@@ -181,12 +186,14 @@ export async function finalizeRules({request,bundle,journal,approval,save,scan=o
  const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(final.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_DURING_VERIFY');
  r.state='RULES_VERIFIED';r.proofSha256=approval.rulesCutover.authenticatedPostCutover.evidenceSha256;
- save(journal);
+ await save(journal);
  return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:true};
 }
 
-export async function rollbackRules({request,bundle,journal,approval,manual,save}){
+export async function rollbackRules({request,bundle,journal,approval,manual,save,scope}){
  exactManual('rollback',manual);
+ if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
+  save=freshReleaseSave('rules-rollback',journal,scope);
  const r=journal.rules;recordCheck(r,bundle);
  // This operator only reverses Rules BEFORE any Functions/Hosting release.
  // Later recovery requires independent proof all dependent features are closed.
@@ -211,10 +218,10 @@ export async function rollbackRules({request,bundle,journal,approval,manual,save
   rechecked.functions.length===lock.functionNames.length&&fingerprint(Object.fromEntries(rechecked.functions.map(fn=>[fn.name,fingerprint(fn)])))===fingerprint(bundle.plan.before),'RULES_ROLLBACK_FUNCTIONS_CHANGED');
  const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(final.updateTime===current.updateTime,'RULES_ROLLBACK_CONCURRENT_CHANGE');
- r.state='ROLLBACK_PENDING';save(journal);
+ r.state='ROLLBACK_PENDING';await save(journal);
  await point(request,liveRuleset);
  await expectActive(request,liveRuleset,legacyRulesBlob);
- r.state='ROLLED_BACK';save(journal);
+ r.state='ROLLED_BACK';await save(journal);
  return {state:r.state,productionDocumentWrites:0,verified:false};
 }
 
