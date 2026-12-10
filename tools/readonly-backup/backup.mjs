@@ -164,6 +164,95 @@ export function fingerprint(snapshot){
   }
   return hash(canonical(snapshot.documents.slice().sort((a,b)=>a.path.localeCompare(b.path))));
 }
+// Match only evidence supported by the existing daily-record transaction
+// in index.html. This is not actor authorization: the current client Rules
+// do not require an atomic audit match. Missing/ambiguous evidence stays open.
+const correctionFields=["memberNameSnapshot","teamId","teamNameSnapshot","workLocation",
+  "results","totalCount","totalRevenue","reportStatus"];
+const recordMutable=new Set([...correctionFields,"reportedAt","updatedByUid","updatedAt"]);
+const recordCreateFields=new Set([...recordMutable,"companyId","uid","date","createdByUid","createdAt"]);
+const correctionKeys=["companyId","recordId","recordUid","recordDate","changedByUid","changedByName","before","after","createdAt"].sort();
+const textValue=(fields,key)=>typeof fields?.[key]?.stringValue==="string"?fields[key].stringValue:null;
+const timeValue=(fields,key)=>typeof fields?.[key]?.timestampValue==="string"?fields[key].timestampValue:null;
+const exactKeys=(obj,keys)=>obj&&typeof obj==="object"&&!Array.isArray(obj)&&canonical(Object.keys(obj).sort())===canonical([...keys].sort());
+const validTime=(value)=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value)&&Number.isFinite(Date.parse(value));
+const inWindow=(time,before,after)=>validTime(time)&&Date.parse(time)>Date.parse(before.readTime)&&Date.parse(time)<=Date.parse(after.readTime);
+const sameValue=(a,b)=>a!==undefined&&b!==undefined&&canonical(a)===canonical(b);
+const fieldMap=(row)=>row?.value?.fields;
+function recordIdentity(fields){
+  const cid=textValue(fields,"companyId"),uid=textValue(fields,"uid"),date=textValue(fields,"date");
+  return cid&&uid&&date&&/^\d{4}-\d{2}-\d{2}$/.test(date)?JSON.stringify([cid,uid,date]):null;
+}
+function correctionProjection(fields){
+  if(!fields||!correctionFields.every(key=>Object.hasOwn(fields,key)))return null;
+  return Object.fromEntries(correctionFields.map(key=>[key,fields[key]]));
+}
+function sameCommit(row,stamp,before,after){
+  return inWindow(stamp,before,after)&&row?.value?.updateTime===stamp;
+}
+function candidateRecordCreate(row,identityCounts,before,after){
+  const f=fieldMap(row),identity=recordIdentity(f);
+  if(!identity||identityCounts.get(identity)!==1||!exactKeys(f,recordCreateFields))return false;
+  const [cid,uid,date]=JSON.parse(identity);
+  const stamp=timeValue(f,"createdAt"),actor=textValue(f,"createdByUid");
+  return row.path==="records/"+cid+"_"+uid+"_"+date&&!!actor&&
+    actor===textValue(f,"updatedByUid")&&stamp===row.value.createTime&&
+    stamp===timeValue(f,"updatedAt")&&stamp===timeValue(f,"reportedAt")&&sameCommit(row,stamp,before,after);
+}
+function correctionMatches(old,row,audit,before,after){
+  const a=fieldMap(old),b=fieldMap(row),c=fieldMap(audit);
+  if(!a||!b||!exactKeys(c,correctionKeys)||!recordIdentity(a)||recordIdentity(a)!==recordIdentity(b)||
+    !old.value.createTime||old.value.createTime!==row.value.createTime)return false;
+  // All fields outside the existing writer's update scope must remain exact.
+  for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
+    if(!recordMutable.has(key)&&(!Object.hasOwn(a,key)||!Object.hasOwn(b,key)||!sameValue(a[key],b[key])))return false;
+  }
+  const actor=textValue(b,"updatedByUid"),stamp=timeValue(b,"updatedAt");
+  if(!actor||!sameCommit(row,stamp,before,after)||stamp!==timeValue(b,"reportedAt")||
+    stamp!==timeValue(c,"createdAt")||audit.value.createTime!==stamp||!sameCommit(audit,stamp,before,after)||
+    textValue(c,"recordId")!==row.path.slice("records/".length)||
+    textValue(c,"companyId")!==textValue(b,"companyId")||textValue(c,"recordUid")!==textValue(b,"uid")||
+    textValue(c,"recordDate")!==textValue(b,"date")||textValue(c,"changedByUid")!==actor)return false;
+  const prev=correctionProjection(a),next=correctionProjection(b);
+  return !!prev&&!!next&&sameValue(c.before?.mapValue?.fields,prev)&&sameValue(c.after?.mapValue?.fields,next);
+}
+function classifyBusinessDelta(before,after){
+  const old=new Map(before.documents.map(row=>[row.path,row]));
+  const next=new Map(after.documents.map(row=>[row.path,row]));
+  const identities=new Map();
+  for(const row of after.documents){
+    if(!/^records\/[^/]+$/.test(row.path))continue;
+    const key=recordIdentity(fieldMap(row));if(key)identities.set(key,(identities.get(key)??0)+1);
+  }
+  const addedAudits=after.documents.filter(row=>/^recordCorrections\/[^/]+$/.test(row.path)&&!old.has(row.path));
+  const auditsByRecord=new Map();
+  for(const row of addedAudits){
+    const key=textValue(fieldMap(row),"recordId");
+    if(key){const list=auditsByRecord.get(key)??[];list.push(row);auditsByRecord.set(key,list);}
+  }
+  const matched=new Set();
+  let newRecordShapeMatches=0,correctionEvidenceMatches=0,unexplainedChanges=0,removedDocuments=0;
+  for(const row of after.documents){
+    const prev=old.get(row.path);
+    if(prev&&canonical(prev.value)===canonical(row.value))continue;
+    if(/^records\/[^/]+$/.test(row.path)){
+      if(!prev&&candidateRecordCreate(row,identities,before,after)){newRecordShapeMatches++;continue;}
+      if(prev&&identities.get(recordIdentity(fieldMap(row)))===1){
+        const audits=auditsByRecord.get(row.path.slice("records/".length))??[];
+        if(audits.length===1&&correctionMatches(prev,row,audits[0],before,after)){
+          correctionEvidenceMatches++;matched.add(audits[0].path);continue;
+        }
+      }
+    }
+    // Count audit documents after matching all records; record order is irrelevant.
+    if(!(!prev&&/^recordCorrections\/[^/]+$/.test(row.path)))unexplainedChanges++;
+  }
+  for(const row of addedAudits)if(!matched.has(row.path))unexplainedChanges++;
+  for(const row of before.documents)if(!next.has(row.path))removedDocuments++;
+  return {newRecordShapeMatches,correctionEvidenceMatches,matchedNewAuditDocuments:matched.size,
+    unexplainedChanges,removedDocuments,actorAuthorizationVerified:false,
+    scope:"self-company-record-shape-and-single-correction-evidence-only"};
+}
 // Read-only evidence for the independent review. A difference is never
 // automatically an authorized business write. No paths/fields/amounts leave
 // this function. In particular, do not replace the existing Rules equality gate.
@@ -183,6 +272,7 @@ export function compareBusinessWindow(before,after){
   return {state:beforeHash===afterHash?"NO_OBSERVED_DELTA":"DELTA_REQUIRES_INDEPENDENT_REVIEW",
     beforeReadTime:before.readTime,afterReadTime:after.readTime,beforeHash,afterHash,
     beforeDocuments:a.size,afterDocuments:b.size,added,removed,changed,unchanged,
+    classification:classifyBusinessDelta(before,after),
     releaseAuthorized:false,authorizedBusinessWritesVerified:false,productionDocumentWrites:0};
 }
 /**

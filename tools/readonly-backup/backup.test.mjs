@@ -283,3 +283,50 @@ test("point-in-time differences remain unapproved, even if ordinary sales writes
  assert.throws(()=>compareBusinessWindow(after,before),/Invalid business snapshot window/);
  assert.throws(()=>compareBusinessWindow(before,{...after,projectId:"other"}),/Unknown archive/);
 });
+
+test("business window matches exact self-company correction evidence, never authorizes an actor",()=>{
+ const s=stringValue=>({stringValue}),n=integerValue=>({integerValue:String(integerValue)}),ts=timestampValue=>({timestampValue});
+ const t0="2026-12-10T01:00:00.000Z",t1="2026-12-10T01:01:00.000Z",stamp="2026-12-10T01:00:30.000Z";
+ const id="private-company_private-person_2026-12-10",path="records/"+id,actor="private-actor";
+ const projection=count=>({memberNameSnapshot:s("PRIVATE_NAME"),teamId:s("private-team"),teamNameSnapshot:s("private-team-name"),
+   workLocation:s("private-location"),results:{mapValue:{fields:{sku:{mapValue:{fields:{count:n(count)}}}}}},
+   totalCount:n(count),totalRevenue:n(count*100),reportStatus:s("submitted")});
+ const fields=(count,time)=>({...projection(count),companyId:s("private-company"),uid:s("private-person"),date:s("2026-12-10"),
+   createdByUid:s(actor),createdAt:ts(t0),updatedByUid:s(actor),updatedAt:ts(time),reportedAt:ts(time)});
+ const row=(path,fields,createTime,updateTime)=>({path,value:{fields,createTime,updateTime}});
+ const old=row(path,fields(1,t0),t0,t0),updated=row(path,fields(2,stamp),t0,stamp);
+ const audit=row("recordCorrections/private-audit",{companyId:s("private-company"),recordId:s(id),recordUid:s("private-person"),
+   recordDate:s("2026-12-10"),changedByUid:s(actor),changedByName:s("PRIVATE_NAME"),before:{mapValue:{fields:projection(1)}},
+   after:{mapValue:{fields:projection(2)}},createdAt:ts(stamp)},stamp,stamp);
+ const snap=(documents,readTime)=>({projectId:PROJECT,format:"firestore-rest-typed-v1",readTime,documents});
+ const before=snap([old],t0);
+ const report=docs=>compareBusinessWindow(before,snap(docs,t1));
+ const good=report([audit,updated]);
+ assert.equal(good.classification.correctionEvidenceMatches,1);
+ assert.equal(good.classification.matchedNewAuditDocuments,1);
+ assert.equal(good.classification.unexplainedChanges,0);
+ assert.equal(good.classification.actorAuthorizationVerified,false);
+ assert.equal(good.authorizedBusinessWritesVerified,false);
+ assert.equal(good.releaseAuthorized,false);
+ assert.ok(!/private-person|PRIVATE_NAME|private-audit|private-actor/.test(JSON.stringify(good)));
+ const bad=structuredClone(audit);bad.value.fields.after.mapValue.fields.totalCount=n(999);
+ const differentActor=structuredClone(audit);differentActor.value.fields.changedByUid=s("other");
+ const differentStamp=structuredClone(audit);differentStamp.value.updateTime=t1;
+ const changedIdentity=structuredClone(updated);changedIdentity.value.fields.uid=s("other");
+ const changedUnknown=structuredClone(updated);changedUnknown.value.fields.unknownPrice=n(999);
+ for(const docs of [[updated],[updated,bad],[updated,differentActor],[updated,differentStamp],[changedIdentity,audit],
+   [changedUnknown,audit],[updated,audit,{...audit,path:"recordCorrections/duplicate"}]]){
+   const result=report(docs);
+   assert.equal(result.classification.correctionEvidenceMatches,0);
+   assert.ok(result.classification.unexplainedChanges>0);
+   assert.equal(result.releaseAuthorized,false);
+ }
+ assert.equal(report([]).classification.removedDocuments,1);
+ assert.equal(report([old,row("companies/private-company/partnerWorkAudits/new",{},stamp,stamp)]).classification.unexplainedChanges,1);
+ const createFields={...fields(1,stamp),uid:s("new-person"),createdAt:ts(stamp)};
+ const created=row("records/private-company_new-person_2026-12-10",createFields,stamp,stamp);
+ assert.equal(report([old,created]).classification.newRecordShapeMatches,1);
+ const duplicate={...created,path:"records/duplicate"};
+ assert.equal(report([old,created,duplicate]).classification.newRecordShapeMatches,0);
+ assert.equal(report([old,created,duplicate]).classification.unexplainedChanges,2);
+});
