@@ -7,6 +7,7 @@ on:
       - 'tools/production/Verify-NicoFixedArchives003.ps1'
       - 'tools/production/Invoke-NicoRelease003.ps1'
       - 'tests/nico-release-003*'
+      - 'tests/nico-fresh-release-attempt-binding.test.mjs'
       - '.github/workflows/nico-shared-hosting-release-003.yml'
   workflow_dispatch:
     inputs:
@@ -51,6 +52,9 @@ jobs:
         run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 23f0f2d52be3590afe3dc0433fa037a51501be99
       - name: Verify exact production overlay and mocked release failure paths
         run: node --test tests/nico-release-003*.test.mjs
+      - name: Verify only the new compatible successor review rejection cases (NO DEPLOY)
+        if: github.event_name == 'pull_request'
+        run: node --test --test-name-pattern='compatible successor review' tests/nico-fresh-release-attempt-binding.test.mjs
       - name: Parse existing PowerShell release entrypoints without execution
         shell: pwsh
         run: |
