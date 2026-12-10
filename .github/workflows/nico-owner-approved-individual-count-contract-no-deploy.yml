@@ -1,7 +1,7 @@
 name: NICO approved individual partner count contract (NO DEPLOY)
 on:
   pull_request:
-    branches: [main, integration/sales-shared-screen-eight-tabs-20261119]
+    branches: [main, integration/sales-shared-screen-eight-tabs-20261119, fix/shared-count-catalog-no-owner-on]
     paths:
       - 'functions-partner-workspace/owner-approved-individual-count-input.cjs'
       - 'tests/owner-approved-individual-count-input.test.cjs'
@@ -9,6 +9,12 @@ on:
       - 'functions-partner-workspace/submission-publication-guard.cjs'
       - 'functions-partner-workspace/index.js'
       - 'staging/partner-owner-correction-v3/canonical-entry.cjs'
+      - 'tests/partner-workspace.test.cjs'
+      - '.github/workflows/nico-owner-approved-individual-count-contract-no-deploy.yml'
+  push:
+    branches: [fix/rr006-partner-legacy-compat-20261210]
+    paths:
+      - 'functions-partner-workspace/service.cjs'
       - 'tests/partner-workspace.test.cjs'
       - '.github/workflows/nico-owner-approved-individual-count-contract-no-deploy.yml'
 permissions:
@@ -50,6 +56,6 @@ jobs:
           node --check functions-partner-workspace/submission-publication-guard.cjs
           node --check functions-partner-workspace/index.js
           node --check staging/partner-owner-correction-v3/canonical-entry.cjs
-          node --test --test-name-pattern='shared product input without Owner switches' tests/partner-workspace.test.cjs
+          node --test --test-name-pattern='shared product input without Owner switches|shared catalog legacy payload preserves individual entry' tests/partner-workspace.test.cjs
       - name: No production changes or actual input acceptance claimed
         run: echo 'PRODUCTION_DEPLOYED=false REAL_PARTNER_INPUT_PROVEN=false SERVICE_WIRING_STILL_REQUIRED=true'
