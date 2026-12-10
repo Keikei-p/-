@@ -190,14 +190,16 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   // GET-only, operation-specific reconciler. A stale or unknown observation
   // cannot replace the active claim. No release endpoint calls this directly.
   const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile})=>{
-    check(typeof readVerifiedApproval==='function'&&typeof reconcile==='function'&&
+    check(typeof readVerifiedApproval==='function'&&
       manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
       'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
     const before=await read();
     const {state}=before;
     check(before.generation===generation&&state.phase==='running'&&state.claim.id===claimId,
       'RELEASE_JOURNAL_CLAIM_MISMATCH');
-    check(['hosting-apply','hosting-rollback'].includes(state.claim.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
+    const hostingOperation=['hosting-apply','hosting-rollback'].includes(state.claim.operation);
+    const functionOperation=['functions-apply','functions-rollback'].includes(state.claim.operation);
+    check(functionOperation||hostingOperation&&typeof reconcile==='function','RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const approval=await readVerifiedApproval();
     check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
       approval.claimId===claimId&&approval.operation===state.claim.operation&&
@@ -205,14 +207,38 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       approval.independentReview==='PASS'&&hashPattern.test(approval.evidenceSha256)&&
       Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
       Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
-    const observed=await reconcile({operation:state.claim.operation,journal:structuredClone(state.journal)});
+    let observed;
+    if(functionOperation){
+      const copy=structuredClone(state.journal);
+      check(copy.pending?.direction===state.claim.operation.slice('functions-'.length),
+        'RELEASE_HANDOFF_PENDING_DIRECTION_MISMATCH');
+      // Use the existing operation/runtime verifier, not a caller-supplied
+      // verdict. The observer cannot PATCH or update the shared journal.
+      const readOnly=async(method,address,body,bytes)=>{
+        check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
+        return request(method,address,undefined,bytes);
+      };
+      const result=await reconcileFunctionCheckpoint({request:readOnly,bundle,journal:copy,save:async()=>{}});
+      check(['APPLIED','PREVIOUS'].includes(result.state),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+      observed={state:'RECONCILED',operation:state.claim.operation,previousJournalSha256:approval.journalSha256,
+        journal:copy,evidenceSha256:fingerprint({result,journal:copy,previousJournalSha256:approval.journalSha256})};
+    }else{
+      observed=await reconcile({operation:state.claim.operation,journal:structuredClone(state.journal)});
+    }
     check(observed?.state==='RECONCILED'&&observed.operation===state.claim.operation&&
       observed.previousJournalSha256===approval.journalSha256&&hashPattern.test(observed.evidenceSha256)&&
       observed.journal&&operationSettled(observed.journal),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
-    const {hosting:previousHosting,...previousOther}=state.journal;
-    const {hosting,...preserved}=observed.journal;
-    check(same(previousOther,preserved)&&hosting?.planHash===previousHosting?.planHash&&
-      hosting.publicVerificationPending===true,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
+    if(hostingOperation){
+      const {hosting:previousHosting,...previousOther}=state.journal;
+      const {hosting,...preserved}=observed.journal;
+      check(same(previousOther,preserved)&&hosting?.planHash===previousHosting?.planHash&&
+        hosting.publicVerificationPending===true,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
+    }else{
+      const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>
+        !['pending','done','inventory','checkpointAt','lastResolution'].includes(key)));
+      check(same(stable(state.journal),stable(observed.journal))&&
+        !observed.journal.pending,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
+    }
     return write(generation,{...state,phase:'idle',claim:null,journal:observed.journal,
       lastHandoff:{claimId,operation:state.claim.operation,approvalSha256:approval.evidenceSha256,
         reconciliationSha256:observed.evidenceSha256}});
@@ -835,6 +861,10 @@ async function findOperation(request,pending,step) {
 
 export async function reconcileStep({request,bundle,journal,save,scope}) {
   if(journal.attemptBinding)save=freshReleaseSave('functions-reconcile',journal,scope);
+  return reconcileFunctionCheckpoint({request,bundle,journal,save});
+}
+
+async function reconcileFunctionCheckpoint({request,bundle,journal,save}) {
   validateJournal(bundle,journal);
   const pending = journal.pending;
   const step = bundle.plan.stages[pending?.index];

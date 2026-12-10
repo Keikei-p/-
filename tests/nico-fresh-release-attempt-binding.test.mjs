@@ -446,3 +446,80 @@ test('compatible successor review reconciles a completed function update through
  assert.equal(local.done[0].proof.revision,'fixture-00002');
  assert.equal((await coordinator.read()).state.journal.pending.name,name);
 });
+
+test('compatible successor review hands off a completed Functions operation using GET and one exclusive checkpoint',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const stage=bundle.plan.stages[0],name=stage.name.split('/').at(-1);
+ const root='projects/'+lock.project+'/locations/'+lock.region;
+ const image='repo/test@sha256:'+'a'.repeat(64);
+ const build=root+'/builds/abcd';
+ const source={bucket:lock.bucket,object:'fixture/source.zip',generation:'100'};
+ const service=root+'/services/fixture';
+ const functions=lock.functionNames.map(n=>({name:n,state:'ACTIVE',environment:'GEN_2',
+   serviceConfig:{service,revision:'fixture-00001',environmentVariables:{KEEP:'yes'}},
+   buildConfig:{runtime:'nodejs22',build,source:{storageSource:source},sourceProvenance:{resolvedStorageSource:source}}}));
+ const baseline=Object.fromEntries(functions.map(fn=>[fn.name,fingerprint(fn)]));
+ bundle.plan.before=baseline;bundle.planHash=fingerprint(bundle.plan);
+ journal.planHash=bundle.planHash;journal.inventory=baseline;
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const target=functions.find(fn=>fn.name===stage.name);
+ const preserved=structuredClone(target);
+ delete preserved.serviceConfig.revision;
+ delete preserved.buildConfig.build;
+ const pending={direction:'apply',index:0,name,startedAt:new Date().toISOString(),
+  prior:{revision:'fixture-00001',image,build,trafficPercent:100},
+  priorSource:source,configSha256:fingerprint(preserved)};
+ const store=isolatedJournalStore();
+ let observer;
+ const coordinator=freshReleaseCoordinator((method,url,body,bytes)=>url.startsWith('https://storage.googleapis.com/')?store(method,url,body,bytes):observer(method,url,body,bytes),bundle,bound);
+ const initialized=await coordinator.initialize();
+ // Create a settled synthetic claim carrying pending work to exercise the
+ // reconcile runner without any network or production credentials.
+ const claimed=await coordinator.claim('functions-apply',initialized.generation);
+ const saved=await coordinator.checkpoint({generation:claimed.generation,claimId:claimed.state.claim.id,
+  journal:{...bound,pending}});
+ assert.ok(saved.state.journal.pending);
+ const nextFunctions=structuredClone(functions);
+ const updated=nextFunctions.find(fn=>fn.name===stage.name);
+ updated.updateTime=new Date().toISOString();
+ updated.serviceConfig.revision='fixture-00002';
+ Object.assign(updated.serviceConfig.environmentVariables,stage.forward.flags);
+ const operation={name:root+'/operations/fixture',done:true,
+  metadata:{target:stage.name,verb:'update',createTime:pending.startedAt}};
+ let reads=0;
+ const cloud=async(method,address)=>{
+  assert.equal(method,'GET');reads++;
+  const u=new URL(address);
+  if(u.pathname.endsWith('/operations'))return {operations:[operation]};
+  if(u.pathname.includes('/locations/-/functions'))return {functions:nextFunctions};
+  if(u.pathname.includes('/revisions/'))return {containers:[{image}]};
+  if(u.hostname==='run.googleapis.com')return {latestReadyRevision:service+'/revisions/fixture-00002',
+   trafficStatuses:[{revision:'fixture-00002',percent:100}]};
+  assert.fail('unexpected endpoint');
+ };
+
+ observer=cloud;
+ const claimId=saved.state.claim.id,generation=saved.generation;
+ const manual=`CONFIRM_NICO_RR006_HANDOFF ${bound.attemptBindingSha256} ${generation} ${claimId}`;
+ const approval={attemptBindingSha256:bound.attemptBindingSha256,generation,claimId,operation:'functions-apply',
+  journalSha256:fingerprint(saved.state.journal),previousOperatorStopped:true,independentReview:'PASS',
+  evidenceSha256:'1'.repeat(64),reviewedAt:new Date().toISOString()};
+ const args={generation,claimId,manual,readVerifiedApproval:async()=>approval,reconcile:()=>assert.fail('caller verdict must not be used')};
+ await assert.rejects(coordinator.handoff({...args,readVerifiedApproval:async()=>({...approval,previousOperatorStopped:false})}),/HANDOFF_APPROVAL_MISMATCH/);
+ assert.equal(reads,0);
+ observer=async(method,address)=>{
+   const u=new URL(address);
+   if(u.pathname.endsWith('/operations'))return {operations:[operation,{...operation,name:root+'/operations/other'}]};
+   return cloud(method,address);
+ };
+ await assert.rejects(coordinator.handoff(args),/RECONCILIATION_REQUIRED/);
+ assert.deepEqual(await coordinator.read(),saved);
+ observer=cloud;
+ const recovered=await coordinator.handoff(args);
+ assert.equal(recovered.state.phase,'idle');
+ assert.equal(recovered.state.journal.pending,undefined);
+ assert.equal(recovered.state.journal.done[0].proof.revision,'fixture-00002');
+ assert.equal(recovered.state.journal.lastResolution.state,'APPLIED');
+ await assert.rejects(coordinator.handoff(args),/CLAIM_MISMATCH/);
+ assert.equal((await coordinator.read()).generation,recovered.generation);
+});
