@@ -174,7 +174,8 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     const {generation,state}=await read();
     check(generation===expectedGeneration,'RELEASE_JOURNAL_STALE');
     check(state.phase==='idle','RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED');
-    return write(generation,{...state,phase:'running',claim:{id:randomUUID(),operation}});
+    return write(generation,{...state,phase:'running',claim:{id:randomUUID(),operation,
+      ...(isCompatiblePlan(bundle.plan)?{initialJournalSha256:fingerprint(state.journal),checkpointCount:0}:{})}});
   };
   const operationSettled=journal=>!journal.pending&&!journal.hosting?.pending&&
     !['CREATING','CREATED','PATCH_PENDING','ROLLBACK_PENDING','BASELINE_ACTIVE_REVIEW_REQUIRED'].includes(journal.rules?.state);
@@ -191,13 +192,17 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     }
     check(!close||finish,'RELEASE_JOURNAL_CLOSE_REQUIRES_FINISH');
     check(!finish||operationSettled(journal),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+    const claim=latest.state.claim;
+    const tracked=Object.hasOwn(claim,'checkpointCount');
+    if(tracked)check(Number.isSafeInteger(claim.checkpointCount)&&claim.checkpointCount>=0&&
+      hashPattern.test(claim.initialJournalSha256),'RELEASE_CLAIM_PROGRESS_INVALID');
     return write(generation,{...latest.state,journal,
-      phase:close?'closed':finish?'idle':'running',claim:finish?null:latest.state.claim});
+      phase:close?'closed':finish?'idle':'running',claim:finish?null:tracked?{...claim,checkpointCount:claim.checkpointCount+1}:claim});
   };
   // The operator must supply independently verified Owner authorization and a
   // GET-only, operation-specific reconciler. A stale or unknown observation
   // cannot replace the active claim. No release endpoint calls this directly.
-  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest})=>{
+  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest})=>{
     check(typeof readVerifiedApproval==='function'&&
       manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
       'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
@@ -208,7 +213,12 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     const hostingOperation=['hosting-apply','hosting-rollback'].includes(state.claim.operation);
     const functionOperation=['functions-apply','functions-rollback'].includes(state.claim.operation);
     const rulesOperation=isCompatiblePlan(bundle.plan)&&['rules-apply','rules-rollback'].includes(state.claim.operation);
-    check(functionOperation||hostingOperation&&typeof reconcile==='function'||
+    // All production mutation paths persist intent before the first cloud
+    // configuration write. Older claims lack a trustworthy initial marker.
+    const untouched=isCompatiblePlan(bundle.plan)&&state.claim.checkpointCount===0&&
+      state.claim.initialJournalSha256===fingerprint(state.journal)&&operationSettled(state.journal)&&
+      (functionOperation||hostingOperation||rulesOperation||state.claim.operation==='rules-verify');
+    check(untouched||functionOperation||hostingOperation&&typeof reconcile==='function'||
       rulesOperation&&typeof rulesRequest==='function','RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const approval=await readVerifiedApproval();
     check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
@@ -217,6 +227,44 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       approval.independentReview==='PASS'&&hashPattern.test(approval.evidenceSha256)&&
       Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
       Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
+    if(untouched){
+      check(typeof hostingRequest==='function','RELEASE_HANDOFF_HOSTING_READ_REQUIRED');
+      const j=state.journal;
+      check(!j.hosting?.publicVerificationPending,'RELEASE_HANDOFF_PUBLIC_PROOF_REQUIRED');
+      const getOnly=(method,address,body)=>{
+        check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
+        return request(method,address);
+      };
+      const readHosting=async()=>{
+        const value=await hostingRequest('GET','https://firebasehosting.googleapis.com/v1beta1/sites/nico-factory/releases?pageSize=1');
+        const row=value.releases?.[0],expected=j.hosting?.released??j.hosting?.rolledBackTo??'sites/nico-factory/versions/5bcb1cbd823f82c3';
+        check(value.releases?.length===1&&row?.version?.name===expected&&
+          /^sites\/nico-factory\/releases\/\d+$/.test(row.name),'RELEASE_HANDOFF_HOSTING_CHANGED');
+        return {name:row.name,version:expected};
+      };
+      const readFunctions=async()=>{
+        const live=await inventory(getOnly);
+        check([...live.values()].every(fn=>fn.state==='ACTIVE')&&same(hashInventory(live),j.inventory),
+          'RELEASE_HANDOFF_FUNCTIONS_CHANGED');
+      };
+      const readRules=async()=>{
+        const candidateActive=['AUTHENTICATED_PROOF_PENDING','RULES_VERIFIED'].includes(j.rules?.state);
+        check(!j.rules||candidateActive||j.rules.state==='ROLLED_BACK','RELEASE_HANDOFF_RULES_UNKNOWN');
+        const live=await activeRules(getOnly,candidateActive?j.rules.appliedRuleset:liveRuleset,
+          candidateActive?candidateRulesBlob:legacyRulesBlob);
+        check(!candidateActive||live.updateTime===j.rules.appliedUpdateTime,'RELEASE_HANDOFF_RULES_CHANGED');
+        return {rulesetName:live.rulesetName,updateTime:live.updateTime};
+      };
+      await readFunctions();
+      const rules=await readRules(),hosting=await readHosting();
+      await readFunctions();
+      check(same(await readRules(),rules)&&same(await readHosting(),hosting),'RELEASE_HANDOFF_LIVE_CHANGED');
+      // Same journal, no replay and no attempt reset. If any intent was saved
+      // this branch is unreachable, even if the resulting inventory is equal.
+      return write(generation,{...state,phase:'idle',claim:null,lastHandoff:{
+        claimId,operation:state.claim.operation,approvalSha256:approval.evidenceSha256,
+        reconciliationSha256:fingerprint({state:'NO_INTENT_RECORDED',journalSha256:approval.journalSha256,rules,hosting})}});
+    }
     let observed;
     if(functionOperation){
       const copy=structuredClone(state.journal);
@@ -1308,7 +1356,7 @@ async function compatibleCli(args){
   if(['functions-handoff','rules-handoff','hosting-handoff'].includes(operation)){
     check(extra&&generationPattern.test(generation),'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
     const {state}=await coordinator.read();
-    const allowed=operation==='rules-handoff'?['rules-apply','rules-rollback']:
+    const allowed=operation==='rules-handoff'?['rules-apply','rules-rollback','rules-verify']:
       operation==='hosting-handoff'?['hosting-apply','hosting-rollback']:['functions-apply','functions-rollback'];
     check(allowed.includes(state.claim?.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const {rulesTransport}=await import('./nico-release-003-rules.mjs');
@@ -1317,7 +1365,7 @@ async function compatibleCli(args){
     const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
       ...(operation==='hosting-handoff'?{reconcile:({operation,journal})=>
         reconcileInterruptedHosting({request:hostingRequest,operation,journal})}:{}),
-      rulesRequest:rulesTransport(token,false),readVerifiedApproval:async()=>getApproval(extra)});
+      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:async()=>getApproval(extra)});
     console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
     return;
   }

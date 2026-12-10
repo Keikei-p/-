@@ -886,3 +886,73 @@ test('compatible successor review recovers interrupted Hosting rollback and veri
   [hostingLock.liveIndexSha256,hostingLock.diagnosticSha256]=originalHashes;
  }
 });
+
+test('compatible successor review recovers a stopped pre-intent claim across Rules Functions and Hosting without resetting attempts',async()=>{
+ const original=successorFixture();
+ const predecessor=structuredClone(original.bundle.predecessor.bundle);
+ const records=lock.functionNames.map(name=>({name,state:'ACTIVE'}));
+ predecessor.plan.before=Object.fromEntries(records.map(fn=>[fn.name,fingerprint(fn)]));
+ predecessor.planHash=fingerprint(predecessor.plan);
+ const old=bindFreshAttempt(predecessor,{planHash:predecessor.planHash,done:[],inventory:predecessor.plan.before},
+   {attempt:'rr006-20261210',nonce:'12345678-1234-4123-8123-123456789abc',createdAt:'2026-12-01T00:00:00Z'});
+ const plan={...original.bundle.plan,before:predecessor.plan.before,
+   predecessorFunctionsPlanSha256:predecessor.planHash,predecessorAttemptBindingSha256:old.attemptBindingSha256,
+   stages:compatibleStagesFor(predecessor,old,compatibleSourcePins)};
+ const {bundle,journal}=bindCompatibleAttempt(predecessor,old,{plan,planHash:fingerprint(plan)},
+   {nonce:'32345678-1234-4123-8123-123456789abc',createdAt:'2026-12-01T00:00:00Z'});
+ const baseline='projects/'+lock.project+'/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e';
+ const oldRules=readCandidate('firestore.rules').toString();
+ // This fixture uses the real frozen legacy blob, not an invented proof.
+ const {execFileSync}=await import('node:child_process');
+ const legacy=execFileSync('git',['show','23f0f2d52be3590afe3dc0433fa037a51501be99:firestore.rules'],{encoding:'utf8'});
+ assert.notEqual(oldRules,legacy);
+ const store=isolatedJournalStore();
+ let changedFunctions=false,changedRules=false,changedHosting=false,readCalls=0;
+ const request=async(method,address,body,bytes)=>{
+  const url=new URL(address);
+  if(url.hostname==='storage.googleapis.com')return store(method,address,body,bytes);
+  assert.equal(method,'GET');readCalls++;
+  if(url.hostname==='cloudfunctions.googleapis.com')return {functions:changedFunctions?records.slice(1):records};
+  if(address.endsWith('/releases/cloud.firestore'))return {rulesetName:changedRules?'other':baseline,updateTime:'2026-12-01T00:00:00Z'};
+  if(address.endsWith(baseline))return {name:baseline,source:{files:[{name:'firestore.rules',content:legacy}]}};
+  assert.fail('unexpected '+address);
+ };
+ const hostingRequest=async(method,address)=>{
+  assert.equal(method,'GET');readCalls++;
+  return {releases:[{name:'sites/nico-factory/releases/123',version:{name:changedHosting?
+    'sites/nico-factory/versions/0123456789abcdef':hostingLock.baselineVersion}}]};
+ };
+ const coordinator=freshReleaseCoordinator(request,bundle,journal);
+ await coordinator.initialize();
+ const argsFor=stopped=>{
+  const {generation,state}=stopped,claimId=state.claim.id;
+  const approval={attemptBindingSha256:journal.attemptBindingSha256,generation,claimId,operation:state.claim.operation,
+   journalSha256:fingerprint(state.journal),previousOperatorStopped:true,independentReview:'PASS',
+   evidenceSha256:'d'.repeat(64),reviewedAt:new Date().toISOString()};
+  return {generation,claimId,manual:'CONFIRM_NICO_RR006_HANDOFF '+journal.attemptBindingSha256+' '+generation+' '+claimId,
+   readVerifiedApproval:async()=>approval,hostingRequest};
+ };
+ for(const operation of ['rules-apply','functions-apply','hosting-apply','rules-verify']){
+  const before=await coordinator.read();
+  await assert.rejects(coordinator.run(operation,before.generation,async()=>{throw Error('PRE_INTENT_STOP');}),/PRE_INTENT_STOP/);
+  const stopped=await coordinator.read(),args=argsFor(stopped);
+  assert.equal(stopped.state.claim.checkpointCount,0);
+  changedFunctions=true;await assert.rejects(coordinator.handoff(args),/FUNCTION_INVENTORY_CHANGED/);changedFunctions=false;
+  changedRules=true;await assert.rejects(coordinator.handoff(args),/LIVE_EXPECTED_RULES_NOT_VERIFIED/);changedRules=false;
+  changedHosting=true;await assert.rejects(coordinator.handoff(args),/RELEASE_HANDOFF_HOSTING_CHANGED/);changedHosting=false;
+  assert.deepEqual(await coordinator.read(),stopped);
+  const recovered=await coordinator.handoff(args);
+  assert.equal(recovered.state.phase,'idle');
+  assert.deepEqual(recovered.state.journal,stopped.state.journal);
+  await assert.rejects(coordinator.handoff(args),/RELEASE_JOURNAL_CLAIM_MISMATCH/);
+ }
+ assert.ok(readCalls>0);
+ const before=await coordinator.read();
+ await assert.rejects(coordinator.run('functions-apply',before.generation,async({journal,save})=>{
+  await save(journal);throw Error('STOP_AFTER_CHECKPOINT');
+ }),/STOP_AFTER_CHECKPOINT/);
+ const stopped=await coordinator.read();
+ assert.equal(stopped.state.claim.checkpointCount,1);
+ await assert.rejects(coordinator.handoff(argsFor(stopped)),/PENDING_DIRECTION_MISMATCH/);
+ assert.deepEqual(await coordinator.read(),stopped);
+});
