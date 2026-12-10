@@ -275,7 +275,7 @@ export async function runCompatibleHosting({coordinator,bundle,initialJournal,ap
         verifyFunctions:()=>verify(journal)}));
   }
   requireCondition(manual==='CONFIRM_NICO_HOSTING_ROLLBACK'&&approval.approvedForCompatibleRecovery===true&&
-    j.hosting?.released===expectedCurrent&&!j.hosting.pending&&j.hosting.planHash===expectedPlanHash&&
+    versionPattern.test(expectedCurrent??'')&&j.hosting?.released===expectedCurrent&&!j.hosting.pending&&j.hosting.planHash===expectedPlanHash&&
     j.hosting.rollback===lock.baselineVersion,'FRESH_HOSTING_ROLLBACK_CHECKPOINT_REQUIRED');
   return coordinator.run('hosting-rollback',expectedGeneration,({journal,scope})=>
     rollbackHosting({request,publicGet,expectedCurrent,expectedPlanHash,manual,journal,scope,log,pause}));
