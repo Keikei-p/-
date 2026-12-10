@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,checkRulesWindow,executeStep,lock,stagesFor} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,checkRulesWindow,executeStep,inspectFreshFunctionsBaseline,lock,stagesFor} from '../tools/production/nico-release-003-functions.mjs';
 import {fingerprint} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
@@ -39,4 +39,35 @@ test('binding never authorizes release and tampering stops before network',async
  const tampered=structuredClone(bound);tampered.attemptBinding.nonce='22345678-1234-4123-8123-123456789abc';
  await assert.rejects(checkRulesWindow({request,bundle,journal:tampered}),/FRESH_ATTEMPT_BINDING_MISMATCH/);
  assert.equal(calls,0);
+});
+
+test('read-only baseline checks all live Functions and rejects inventory drift',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const functions=lock.functionNames.map(name=>({name, state:'ACTIVE'}));
+ bundle.plan.before=Object.fromEntries(functions.map(fn=>[fn.name,fingerprint(fn)]));
+ bundle.planHash=fingerprint(bundle.plan);
+ journal.planHash=bundle.planHash;
+ journal.inventory=structuredClone(bundle.plan.before);
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const before=structuredClone(bound);
+ const request=async(method,url)=>{
+  assert.equal(method,'GET');
+  assert.equal(url,`https://cloudfunctions.googleapis.com/v2/projects/${lock.project}/locations/-/functions?pageSize=100`);
+  return {functions};
+ };
+ const result=await inspectFreshFunctionsBaseline({request,bundle,journal:bound});
+ assert.equal(result.functionsCount,24);
+ assert.equal(result.liveInventorySha256,fingerprint(bundle.plan.before));
+ assert.deepEqual(bound,before);
+ functions[0].state='FAILED';
+ await assert.rejects(inspectFreshFunctionsBaseline({request,bundle,journal:bound}),/FUNCTION_BASELINE_CHANGED/);
+});
+
+test('read-only baseline rejects a missing binding or pending operation before network',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const request=async()=>assert.fail('unexpected request');
+ for(const invalid of [journal,{...bound,pending:null},{...bound,rules:null}]){
+  await assert.rejects(inspectFreshFunctionsBaseline({request,bundle,journal:invalid}),/FRESH_UNSTARTED_ATTEMPT_REQUIRED/);
+ }
 });

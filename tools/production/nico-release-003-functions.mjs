@@ -152,6 +152,19 @@ export async function checkRulesWindow({request,bundle,journal,approval}) {
   return {state:'READY_FOR_REVIEWED_MANUAL_RULES_SWITCH',rulesPlanHash,functionsPlanSha256:bundle.planHash,writes:0};
 }
 
+// This check provides evidence for review. It never grants write authorization.
+export async function inspectFreshFunctionsBaseline({request,bundle,journal}) {
+  validateJournal(bundle,journal);
+  check(journal.attemptBinding &&
+    journal.done.length === 0 && !Object.hasOwn(journal,'pending') && !Object.hasOwn(journal,'rules') &&
+    same(journal.inventory,bundle.plan.before), 'FRESH_UNSTARTED_ATTEMPT_REQUIRED');
+  const live = await inventory(request);
+  const liveInventorySha256 = fingerprint(hashInventory(live));
+  check(liveInventorySha256 === journal.attemptBinding.baselineInventorySha256,
+    'FUNCTION_BASELINE_CHANGED_BEFORE_RULES');
+  return {functionsCount:live.size, liveInventorySha256};
+}
+
 export async function verifyActivationRules(request, proof) {
   const applied = proof?.appliedRuleset;
   const scope = proof?.authenticatedPostCutover;

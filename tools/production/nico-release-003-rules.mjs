@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkRulesWindow,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {checkRulesWindow,inspectFreshFunctionsBaseline,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
@@ -23,10 +23,10 @@ const rulesetUrl=root+'projects/'+project+'/rulesets';
 const validRuleset=x=>typeof x==='string'&&/^projects\/sales-management-cc116\/rulesets\/[A-Za-z0-9_-]{1,200}$/.test(x);
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const gitBlob=x=>createHash('sha1').update('blob '+Buffer.byteLength(x)+'\0').update(x).digest('hex');
-const source=readCandidate('firestore.rules').toString('utf8');
 const confirmation=(mode,plan)=>'CONFIRM_NICO_RULES_'+mode.toUpperCase()+' '+plan;
 const hashPlan=()=>createHash('sha256').update(JSON.stringify({project,releaseName,baselineRuleset:liveRuleset,baselineBlob:legacyRulesBlob,candidateBlob:candidateRulesBlob})).digest('hex');
 function exactCandidate(){
+ const source=readCandidate('firestore.rules').toString('utf8');
  check(gitBlob(source)===candidateRulesBlob&&hashPlan()===rulesPlanHash,'RULES_CANDIDATE_OR_PLAN_MISMATCH');
  return source;
 }
@@ -68,6 +68,35 @@ async function hostingBaseline(request){
 async function backupReady(request){
  const b=summarizeBackups(await request('GET',backupUrl));
  check(b.recentReadyWithin48hAndExpiryBuffer>0,'FRESH_READY_BACKUP_REQUIRED');
+ return b;
+}
+
+export async function inspectFreshAttemptBaseline({request,bundle,journal,hostingBundle}){
+ const hostingPlanSha256=journal.attemptBinding?.hostingPlanSha256;
+ const hostingRelease=hostingBundle?.plan?.live?.name;
+ check(hex(hostingPlanSha256)&&hostingBundle?.planHash===hostingPlanSha256&&
+  fingerprint(hostingBundle.plan)===hostingPlanSha256&&hostingBundle.plan.candidate===lock.candidate&&
+  hostingBundle.plan.live.version==='sites/nico-factory/versions/5bcb1cbd823f82c3'&&
+  /^sites\/nico-factory\/releases\/\d+$/.test(hostingRelease??''),'FIXED_HOSTING_EVIDENCE_REQUIRED');
+ const before=await inspectFreshFunctionsBaseline({request,bundle,journal});
+ const rules=await expectActive(request,liveRuleset,legacyRulesBlob);
+ check(await hostingBaseline(request)===hostingRelease,'RULES_HOSTING_BASELINE_CHANGED');
+ const backup=await backupReady(request);
+ const after=await inspectFreshFunctionsBaseline({request,bundle,journal});
+ check(before.liveInventorySha256===after.liveInventorySha256,'FUNCTION_BASELINE_CHANGED_DURING_CHECK');
+ check(await hostingBaseline(request)===hostingRelease,'RULES_HOSTING_BASELINE_CHANGED');
+ const finalRules=await readActive(request);
+ check(finalRules.rulesetName===rules.rulesetName&&finalRules.updateTime===rules.updateTime,
+  'RULES_RELEASE_CHANGED_DURING_CHECK');
+ return {
+  state:'BASELINE_VERIFIED_READ_ONLY',
+  attemptBindingSha256:journal.attemptBindingSha256,
+  rulesPlanHash, functionsPlanSha256:bundle.planHash, hostingPlanSha256,
+  rulesReleaseUpdateTime:rules.updateTime,
+  hostingRelease, ...after,
+  recentReadyBackups:backup.recentReadyWithin48hAndExpiryBuffer,
+  observedAt:new Date().toISOString(),releaseAuthorized:false,writes:0
+ };
 }
 async function originalFingerprint(request,receipt){
  // Never return document bodies or identifiers to logs or GitHub.
@@ -320,12 +349,22 @@ function transport(token,writable){
 }
 async function main(){
  const [mode,id,planFile,journalFile]=process.argv.slice(2);
+ if(mode==='inspect-fresh-baseline'){
+  const [functionsFile,hostingFile,freshJournalFile]=[id,planFile,journalFile];
+  check(process.argv.length===6&&functionsFile&&hostingFile&&freshJournalFile,
+   'FRESH_ATTEMPT_PLANS_AND_JOURNAL_REQUIRED');
+  const journal=readJson(freshJournalFile);
+  check(journal.attemptBindingSha256==='3fcd407be1851259b026f0b7bd5deac46813129ea1532ef7e6290a0c54bd7ecb',
+   'RR006_JOURNAL_BINDING_REQUIRED');
+  const request=transport(operatorToken(),false);
+  console.log(JSON.stringify(await inspectFreshAttemptBaseline({request,
+   bundle:readJson(functionsFile),hostingBundle:readJson(hostingFile),journal})));
+  return;
+ }
  check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');
  const approval=mode==='reconcile'?undefined:ownerApproval(id);
  if(mode!=='reconcile')approvedCheckout(approval,planFile);
- const token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
-  {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
- check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ const token=operatorToken();
  const file=journalFile+'.lock',fd=openSync(file,'wx',0o600);
  try{
   writeFileSync(fd,JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));
@@ -334,6 +373,15 @@ async function main(){
   const result=await ({apply:applyRules,reconcile:reconcileRules,verify:finalizeRules,rollback:rollbackRules}[mode])(options);
   console.log(JSON.stringify(result));
  }finally{closeSync(fd);unlinkSync(file);}
+}
+function operatorToken(){
+ let token;
+ try{
+  token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
+   {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
+ }catch{throw Error('OPERATOR_ADC_REQUIRED');}
+ check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ return token;
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  main().catch(error=>{console.error('STOP '+(/^[A-Z0-9_]+$/.test(error.message)?error.message:'RULES_OPERATION_UNVERIFIED')+'; inspect existing journal; no blind retry');process.exitCode=1;});

@@ -1,5 +1,11 @@
 # NICO RELEASE-READY-005 運用手順
 
+### rr006の切替直前照合（読み取り専用）
+
+`node tools/production/nico-release-003-rules.mjs inspect-fresh-baseline <functions-plan.json> <hosting-plan.json> <rr006-journal.json>`
+
+rr006の固定bindingを持つ未開始ジャーナルを使用する。稼働中の全Functions、Firestore Rules、Hostingリリース識別子、48時間以内かつ有効期限まで24時間超のREADYバックアップを照合する。出力は確認時刻付きの証跡で、`releaseAuthorized:false` のまま。既存の正式承認、独立監査、営業継続と原票保全の実証、実行者の排他は引き続き公開前に必要。ジャーナルと本番構成への書き込みは行わない。
+
 事業コードは [#831](https://github.com/Keikei-p/-/pull/831) の `243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72` に固定。Rulesは [#833](https://github.com/Keikei-p/-/pull/833) の既存実装・既存検証と同じ候補blob `9eca5c49957d370bbf092b9783dfa0e97f1a735a`。公開Workflow・ランナーの独立レビューは #834、認証・端末・業務・承認の受入は [#832](https://github.com/Keikei-p/-/issues/832) に集約する。
 
 ## 読み取り計画
