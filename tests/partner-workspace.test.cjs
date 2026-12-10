@@ -2298,7 +2298,7 @@ if(process.env.NICO_RR006_RECOVERY_DIR)test("rr006 packaged compatible backend s
  const ownerModule=require(path.join(root,"functions-hub-owner-correction","service.cjs"));
  const workspace=workspaceModule.makeWorkspace(config),owner=ownerModule.makeWorkspace(config);
  const originalFinance=clone([db.store.get("products/money"),db.store.get("records/old"),db.store.get("products/hikari")]);
- const expected=(version,counts,individual,location)=>({date,staffId,companyName:"協力店",categories:KEYS,
+ const expected=(version,counts,individual,location)=>({date,staffId:staff,companyName:"協力店",categories:KEYS,
   expectedVersion:version,counts,privateCounts:{},previousPrivateCounts:{},workLocation:location,
   ...(individual===undefined?{}:{ownerProductCounts:individual})});
  await workspace.submit(req("p",{date,staffId:staff,expectedVersion:1,counts:zero(),ownerProductCounts:{hikari:2},workLocation:"現場"}));
