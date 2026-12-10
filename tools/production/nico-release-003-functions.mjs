@@ -80,7 +80,7 @@ function paidCostPlan(approval, count, freshAttempt = false) {
   return cost?.mode === 'paid-no-free-minutes' && cost.approvedCeiling === 1700 &&
     approval.releaseReadiness?.attempt === (freshAttempt ? rr006Attempt : 'rr005-retry-20261205') &&
     /^\d+$/.test(approval.releaseReadiness?.diagnosticCommentId ?? '') &&
-    count === 9 &&
+    (count === 9 || freshAttempt && count === 11 && cost.recoveryMode === 'compatible-retained-after-exposure') &&
     (freshAttempt ? [cost.incurred,cost.remainingWithRollback,cost.otherForward,cost.otherRollback].every(Number.isSafeInteger) &&
       cost.otherForward >= 175 && cost.otherRollback >= 175 : cost.remainingWithRollback === 1502 &&
       cost.otherForward === 175 && cost.otherRollback === 175) &&
@@ -109,7 +109,10 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
     free(item).every(value=>Number.isInteger(value)&&value>=0&&value<=60) &&
     [item.forward,item.rollback].every((value,direction)=>Number.isFinite(value)&&value>=floor(free(item)[direction]))) &&
     [cost.otherForward,cost.otherRollback].every(value=>Number.isFinite(value)&&value>=0) &&
-    cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback) <= cost.remainingWithRollback &&
+    (freshAttempt&&count===11?compatibleSuccessorCostEnvelope({
+      forward:cost.stages.map(x=>x.forward),rollback:cost.stages.map(x=>x.rollback),
+      otherForward:cost.otherForward,otherRollback:cost.otherRollback,incurred:cost.incurred
+    }).reserve:cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback)) <= cost.remainingWithRollback &&
     hashPattern.test(cost.billingEvidenceSha256) && Date.now()-Date.parse(cost.asOf) >= 0 &&
     Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
   const usedFree = cost.stages.flatMap(free).reduce((total,value)=>total+value,0);
@@ -181,6 +184,11 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       'RELEASE_JOURNAL_CLAIM_MISMATCH');
     check(latest.state.journal.individualWriterExposed!==true||journal.individualWriterExposed===true,
       'RR006_INDIVIDUAL_WRITER_EXPOSURE_MUST_BE_PRESERVED');
+    if(isCompatiblePlan(bundle.plan)){
+      const before=latest.state.journal.attemptedStages;
+      check(same(before,journal.attemptedStages.slice(0,before.length))&&
+        journal.attemptedStages.length<=before.length+1,'COMPATIBLE_ATTEMPT_HISTORY_MUST_BE_PRESERVED');
+    }
     check(!close||finish,'RELEASE_JOURNAL_CLOSE_REQUIRES_FINISH');
     check(!finish||operationSettled(journal),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
     return write(generation,{...latest.state,journal,
@@ -292,6 +300,15 @@ export function validateFreshApproval({approval,bundle,journal,reportBytes,billi
   catch{throw Error('FRESH_ATTEMPT_REVIEW_INVALID');}
   const required=['deploymentExclusivity','singleWorkingJournal','mixedVersionCompatibility',
     'businessWritePreservation','configurationOnlyRollback','costEvidence'];
+  if(isCompatiblePlan(bundle.plan)){
+    required.push('compatibleArchiveGenerations','postExposureRecovery','noDoubleCounting','cachedNewPwaRecovery','singleAttemptBudget');
+    check(reviewedPr.merged===true&&/^[a-f0-9]{40}$/.test(reviewedPr.merge_commit_sha??'')&&
+      approval.rulesCutover.reviewedMainSha===reviewedPr.merge_commit_sha&&
+      approval.approvedForCompatibleRecovery===true&&
+      report.compatibleSourceHead===compatibleSourceHead&&
+      report.predecessorAttemptBindingSha256===bundle.plan.predecessorAttemptBindingSha256,
+      'COMPATIBLE_REVIEW_AND_MERGE_REQUIRED');
+  }
   check(report?.schema==='nico-rr006-independent-review-v1'&&report.reviewId==='PREP-019'&&
     report.reviewer==='Muse'&&report.independentOfImplementation===true&&report.result==='PASS'&&
     Array.isArray(report.blockingFindings)&&report.blockingFindings.length===0&&
@@ -307,7 +324,7 @@ export function validateFreshApproval({approval,bundle,journal,reportBytes,billi
 
 const stageCheck = ['tabPolicyRead','ownerTabRead','ownerTabAuthorization',
   'optionalReportsDailyHistoryGoals','jointRankingProductPersonTeam','ownerCountListParity','sharedCountReadParity',
-  'regularSaveReadback','correctionReaggregation'];
+  'regularSaveReadback','correctionReaggregation','individualSaveReadback','individualCorrectionReaggregation'];
 
 export function checkBusiness(receipt, expected) {
   const required = ['existingLogin','selfRead','partnerCountRead','financeBoundary',stageCheck[expected.stage-1]];
@@ -529,12 +546,31 @@ async function runtimeProof(request, record, pending, step, change) {
   return proof;
 }
 
+const isCompatiblePlan=plan=>plan?.schema==='nico-compatible-functions-plan-v1';
 function validateJournal(bundle,journal) {
   const {plan,planHash} = bundle;
-  check(planHash === fingerprint(plan) && plan.schema === 'rules-first-combined-v1' && plan.project === project && plan.candidate === candidate &&
-    same(plan.stages,stagesFor(plan.sourcePackages)) && journal.planHash === planHash &&
-    Array.isArray(journal.done) && journal.done.every((record,index)=>record.name===plan.stages[index]?.name.split('/').at(-1)),
-  'INVALID_FUNCTION_PLAN');
+  check(planHash === fingerprint(plan) && plan.project === project && plan.candidate === candidate &&
+    journal.planHash === planHash && Array.isArray(journal.done) &&
+    journal.done.every((record,index)=>record.name===plan.stages[index]?.name.split('/').at(-1)),
+    'INVALID_FUNCTION_PLAN');
+  if(isCompatiblePlan(plan)){
+    const predecessor=bundle.predecessor;
+    check(predecessor?.bundle?.plan?.schema==='rules-first-combined-v1','COMPATIBLE_PREDECESSOR_REQUIRED');
+    const expected=buildCompatiblePlan(predecessor.bundle,predecessor.journal,compatibleSourcePins);
+    check(same(plan,expected),'COMPATIBLE_PLAN_CHANGED');
+    check(journal.attemptBinding&&journal.attemptBinding.predecessorAttemptBindingSha256===plan.predecessorAttemptBindingSha256&&
+      typeof journal.individualWriterExposed==='boolean'&&Array.isArray(journal.attemptedStages)&&
+      journal.attemptedStages.every(x=>['apply','rollback'].includes(x.direction)&&Number.isInteger(x.stage)&&x.stage>=1&&x.stage<=11)&&
+      new Set(journal.attemptedStages.map(x=>x.direction+':'+x.stage)).size===journal.attemptedStages.length&&
+      journal.done.every((_,i)=>journal.attemptedStages.some(x=>x.direction==='apply'&&x.stage===i+1))&&
+      (journal.done.length<=9||journal.individualWriterExposed===true)&&
+      (!journal.pending||journal.attemptedStages.some(x=>x.direction===journal.pending.direction&&x.stage===journal.pending.index+1)),
+      'COMPATIBLE_JOURNAL_INVALID');
+    check(!journal.attemptedStages.some(x=>x.direction==='apply'&&x.stage>=10)||journal.individualWriterExposed===true,
+      'COMPATIBLE_EXPOSURE_MARKER_REQUIRED');
+  }else{
+    check(plan.schema==='rules-first-combined-v1'&&same(plan.stages,stagesFor(plan.sourcePackages)),'INVALID_FUNCTION_PLAN');
+  }
   verifyBoundAttempt(bundle,journal);
 }
 
@@ -733,18 +769,52 @@ export async function prepareCompatibleFunctionsPlan(request,bundle,journal,sour
     await verifyArchive(request,step.reverse);
   }
   check(same(hashInventory(await inventory(request)),bundle.plan.before),'FUNCTIONS_CHANGED_DURING_PLAN');
-  const plan={schema:'nico-compatible-functions-plan-v1',project,candidate,sourceHead:compatibleSourceHead,
+  const plan=buildCompatiblePlan(bundle,journal,sources);
+  return {plan,planHash:fingerprint(plan),writes:0};
+}
+function buildCompatiblePlan(bundle,journal,sources){
+  const stages=compatibleStagesFor(bundle,journal,sources);
+  return {schema:'nico-compatible-functions-plan-v1',project,candidate,sourceHead:compatibleSourceHead,
     predecessorFunctionsPlanSha256:bundle.planHash,predecessorAttemptBindingSha256:journal.attemptBindingSha256,
     before:structuredClone(bundle.plan.before),sourcePackages:{...structuredClone(bundle.plan.sourcePackages),...structuredClone(sources)},
     stages,executionAuthorized:false};
-  return {plan,planHash:fingerprint(plan),writes:0};
+}
+
+// Bind the independently prepared plan to a new journal without modifying the
+// predecessor. The same shared coordinator object prevents parallel old/new runs.
+export function bindCompatibleAttempt(predecessor,predecessorJournal,prepared,{nonce,createdAt}){
+  const plan=buildCompatiblePlan(predecessor,predecessorJournal,compatibleSourcePins);
+  check(prepared?.planHash===fingerprint(plan)&&same(prepared.plan,plan),'COMPATIBLE_PLAN_CHANGED');
+  const original=predecessorJournal.attemptBinding;
+  check(nonce!==original.nonce,'COMPATIBLE_NEW_NONCE_REQUIRED');
+  const binding={...structuredClone(original),nonce,createdAt,functionsPlanSha256:prepared.planHash,
+    predecessorAttemptBindingSha256:predecessorJournal.attemptBindingSha256};
+  const bundle={plan,planHash:prepared.planHash,predecessor:{bundle:structuredClone(predecessor),journal:structuredClone(predecessorJournal)}};
+  const journal={planHash:bundle.planHash,done:[],inventory:structuredClone(plan.before),
+    attemptedStages:[],individualWriterExposed:false,attemptBinding:binding,attemptBindingSha256:fingerprint(binding)};
+  validateJournal(bundle,journal);
+  return {bundle,journal};
 }
 
 function changeFor(plan,step,direction) {
-  return direction === 'apply' ? step.forward : {...step.reverse,flags:plan.legacyFlags[step.name]};
+  return direction === 'apply' ? step.forward : isCompatiblePlan(plan)?step.reverse:{...step.reverse,flags:plan.legacyFlags[step.name]};
 }
 
-export async function executeStep({request, bundle, journal, direction, manual, approval, previousBusiness, save, scope, log = () => {}}) {
+async function verifyCompatibleActivation(request,plan,journal,current){
+  check(journal.done.length===9||journal.done.length===10,'COMPATIBLE_ACTIVATION_ORDER_REQUIRED');
+  for(const [index,step] of plan.stages.slice(5,9).entries()){
+    const fn=current.get(step.name);
+    const flags={...step.forward.flags};
+    if(journal.done.length===10&&step.name.endsWith('/submitPartnerWorkspaceCounts'))flags[mutationFlag]='enabled';
+    check(sameSource(sourceOf(fn),step.forward.source)&&
+      Object.entries(flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
+      'COMPATIBLE_ACTIVATION_SOURCE_OR_FLAGS_UNVERIFIED');
+    const record=journal.done.findLast(x=>x.name===step.name.split('/').at(-1));
+    check(record?.proof&&same(await runningProof(request,fn),record.proof),'COMPATIBLE_ACTIVATION_RUNTIME_UNVERIFIED');
+  }
+}
+
+export async function executeStep({request, bundle, journal, direction, manual, approval, authorization, previousBusiness, save, scope, log = () => {}}) {
   validateJournal(bundle,journal);
   check(!journal.pending,'INVALID_OR_PENDING_FUNCTION_PLAN');
   const {plan,planHash} = bundle;
@@ -756,20 +826,41 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   const name = step.name.split('/').at(-1);
   check(manual === `CONFIRM_NICO_${forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK'} ${next+1} ${name} ${planHash}`,
     'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
-  if(!forward&&journal.attemptBinding&&legacyWorkspaceRecoveryTargets.has(name)){
+  const compatible=isCompatiblePlan(plan);
+  if(compatible){
+    save=freshReleaseSave('functions-'+direction,journal,scope);
+    validateFreshApproval({...authorization,approval,bundle,journal});
+    check(!journal.attemptedStages.some(x=>x.direction===direction&&x.stage===next+1),
+      'COMPATIBLE_STAGE_ALREADY_ATTEMPTED');
+    if(forward){
+      check(!journal.attemptedStages.some(x=>x.direction==='rollback'),'COMPATIBLE_RECOVERY_ALREADY_STARTED');
+    }else{
+      check(compatibleRecoveryStages(plan.stages,journal)[0]?.name===step.name&&
+        (!journal.individualWriterExposed||next>=9),'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
+      check(!journal.hosting?.released||journal.hosting.publicVerificationPending!==true,
+        'COMPATIBLE_HOSTING_RECOVERY_REQUIRED');
+    }
+  }
+  if(!compatible&&!forward&&journal.attemptBinding&&legacyWorkspaceRecoveryTargets.has(name)){
     const individualWriterExposed=journal.individualWriterExposed===true||
       journal.done.some(item=>item.name==='submitPartnerWorkspaceCounts');
     check(!individualWriterExposed,'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
   }
   if (forward) {
-    check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
-    functionsApproval(approval,planHash,plan.stages.length);
+    if(!compatible){
+      check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
+      functionsApproval(approval,planHash,plan.stages.length);
+    }
     check(journal.rules?.state==='RULES_VERIFIED' && journal.rules.rulesPlanHash===rulesPlanHash &&
       journal.rules.functionsPlanSha256===planHash && journal.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset &&
       journal.rules.proofSha256===approval.rulesCutover?.authenticatedPostCutover?.evidenceSha256 &&
       hashPattern.test(journal.rules.proofSha256), 'RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
     if (next > 0) checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
       checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+    if(compatible&&next===9){
+      check(['legacySaveAfterCompatibility','legacyCorrectionAfterCompatibility','compatibleReadersAndRankings']
+        .every(key=>previousBusiness?.checks?.[key]==='PASS'),'COMPATIBLE_LEGACY_BUSINESS_PROOF_REQUIRED');
+    }
     await verifyActivationRules(request,approval.rulesCutover);
   }
   if(journal.attemptBinding)save=freshReleaseSave('functions-'+direction,journal,scope);
@@ -777,6 +868,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   const current = await inventory(request);
   check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
   const prior = current.get(step.name);
+  if(compatible&&forward&&next>=9)await verifyCompatibleActivation(request,plan,journal,current);
   const reverse = changeFor(plan,step,'rollback');
   const expectedFlags = forward ? reverse.flags : step.forward.flags;
   check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
@@ -795,7 +887,10 @@ export async function executeStep({request, bundle, journal, direction, manual, 
     priorSource:normalizedSource(sourceOf(prior)),configSha256:fingerprint(preservedConfig(prior,step))};
   // An ambiguous update may already have enabled the writer. Preserve the
   // marker before PATCH so recovery never assumes new-format data is absent.
-  if(forward&&journal.attemptBinding&&name==='submitPartnerWorkspaceCounts')journal.individualWriterExposed=true;
+  if(compatible){
+    journal.attemptedStages.push({direction,stage:next+1});
+    if(forward&&next>=9)journal.individualWriterExposed=true;
+  }else if(forward&&journal.attemptBinding&&name==='submitPartnerWorkspaceCounts')journal.individualWriterExposed=true;
   await save(journal);
   log(`PATCH_ATTEMPT ${direction} ${next+1} ${name}`);
   const operation = await request('PATCH',`${functionsApi}${step.name}?updateMask=${updateMask}`,body);

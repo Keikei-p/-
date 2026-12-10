@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -524,4 +524,61 @@ test('compatible successor review hands off a completed Functions operation usin
  assert.equal(recovered.state.journal.lastResolution.state,'APPLIED');
  await assert.rejects(coordinator.handoff(args),/CLAIM_MISMATCH/);
  assert.equal((await coordinator.read()).generation,recovered.generation);
+});
+
+function successorFixture(){
+ const {bundle,journal,identity}=fixture();
+ bundle.plan.legacyFlags=Object.fromEntries(bundle.plan.stages.map(step=>[step.name,
+  Object.fromEntries(Object.keys(step.forward.flags).map(key=>[key,null]))]));
+ bundle.planHash=fingerprint(bundle.plan);journal.planHash=bundle.planHash;
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const plan={schema:'nico-compatible-functions-plan-v1',project:lock.project,candidate:lock.candidate,
+  sourceHead:'9f54af5cf751431895eb88428a85c908a22bc71a',
+  predecessorFunctionsPlanSha256:bundle.planHash,predecessorAttemptBindingSha256:bound.attemptBindingSha256,
+  before:structuredClone(bundle.plan.before),sourcePackages:{...bundle.plan.sourcePackages,...compatibleSourcePins},
+  stages:compatibleStagesFor(bundle,bound,compatibleSourcePins),executionAuthorized:false};
+ const prepared={plan,planHash:fingerprint(plan),writes:0};
+ const result=bindCompatibleAttempt(bundle,bound,prepared,{nonce:'32345678-1234-4123-8123-123456789abc',createdAt:identity.createdAt});
+ return {...result,predecessor:bundle,bound,prepared};
+}
+
+test('compatible successor review binds the eleven-stage plan, verifies independent recovery approval and refuses unclaimed writes',async()=>{
+ const a=successorFixture();
+ const {bundle,journal}=a;
+ assert.equal(bundle.plan.stages.length,11);
+ assert.notEqual(journal.attemptBindingSha256,a.bound.attemptBindingSha256);
+ assert.deepEqual(journal.attemptedStages,[]);
+ assert.equal(journal.individualWriterExposed,false);
+ assert.throws(()=>bindCompatibleAttempt(a.predecessor,a.bound,{...a.prepared,planHash:'0'.repeat(64)},
+  {nonce:'32345678-1234-4123-8123-123456789abc',createdAt:a.bound.attemptBinding.createdAt}),/COMPATIBLE_PLAN_CHANGED/);
+ const auth=approvalFixture();
+ const approval=auth.approval;
+ approval.functionsPlanSha256=bundle.planHash;
+ approval.approvedForCompatibleRecovery=true;
+ approval.costJpy.recoveryMode='compatible-retained-after-exposure';
+ approval.costJpy.stages=Array.from({length:11},(_,i)=>({stage:i+1,forward:64,rollback:64,forwardFreeMinutes:0,rollbackFreeMinutes:0}));
+ approval.releaseReadiness.freshAttemptReview.attemptBindingSha256=journal.attemptBindingSha256;
+ auth.reviewedPr.merged=true;auth.reviewedPr.merge_commit_sha='4'.repeat(40);
+ approval.rulesCutover.reviewedMainSha=auth.reviewedPr.merge_commit_sha;
+ const report=JSON.parse(auth.reportBytes);
+ Object.assign(report,{functionsPlanSha256:bundle.planHash,attemptBindingSha256:journal.attemptBindingSha256,
+  costPlanSha256:fingerprint(approval.costJpy),compatibleSourceHead:bundle.plan.sourceHead,
+  predecessorAttemptBindingSha256:bundle.plan.predecessorAttemptBindingSha256});
+ for(const key of ['compatibleArchiveGenerations','postExposureRecovery','noDoubleCounting','cachedNewPwaRecovery','singleAttemptBudget'])report.checks[key]='PASS';
+ const reportBytes=Buffer.from(JSON.stringify(report));
+ approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(reportBytes);
+ const args={bundle,journal,approval,reviewedPr:auth.reviewedPr,billingBytes:auth.billingBytes,reportBytes};
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ assert.throws(()=>validateFreshApproval({...args,reviewedPr:{...auth.reviewedPr,merged:false}}),/COMPATIBLE_REVIEW_AND_MERGE_REQUIRED/);
+ assert.throws(()=>validateFreshApproval({...args,approval:{...approval,costJpy:{...approval.costJpy,incurred:199}}}),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
+ const request=async()=>assert.fail('unexpected network');
+ const manual='CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash;
+ await assert.rejects(executeStep({request,bundle,journal,approval,authorization:args,direction:'apply',manual}),/CLAIM_REQUIRED/);
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,journal);
+ const initial=await coordinator.initialize();
+ await assert.rejects(coordinator.run('functions-apply',initial.generation,({journal,scope})=>
+  executeStep({request,bundle,journal,approval,authorization:args,direction:'apply',manual,scope})),/RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED/);
+ const after=await coordinator.read();
+ assert.equal(after.state.phase,'running');
+ assert.deepEqual(after.state.journal.attemptedStages,[]);
 });
