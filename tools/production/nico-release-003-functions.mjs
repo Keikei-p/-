@@ -551,6 +551,25 @@ const compatibleArchives=Object.freeze({
   'functions-partner-workspace':{sha256:'7fb16e32eff44b330116d4b5b61c3c4f4992706ad42320916414458d853b602a',size:43626}
 });
 const mutationFlag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
+// Reserve the maximum of mutually exclusive recovery paths, not their sum.
+ // No retries or restoration of incompatible sources after exposure. This is
+ // an offline estimate, never authority to deploy or to change the cost gate.
+export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,otherRollback,incurred,ceiling=1700}){
+  check(Array.isArray(forward)&&forward.length===11&&Array.isArray(rollback)&&rollback.length===11&&
+    [...forward,...rollback,otherForward,otherRollback,incurred].every(x=>Number.isSafeInteger(x)&&x>=0)&&
+    ceiling===1700,'COMPATIBLE_COST_ENVELOPE_INVALID');
+  const sum=values=>values.reduce((a,b)=>a+b,0);
+  const other=otherForward+otherRollback;
+  const beforeExposure=sum(forward.slice(0,9))+sum(rollback.slice(0,9))+other;
+  const afterExposure=sum(forward)+sum(rollback.slice(9))+other;
+  const reserve=Math.max(beforeExposure,afterExposure);
+  check(Number.isSafeInteger(reserve)&&Number.isSafeInteger(incurred+reserve),'COMPATIBLE_COST_ENVELOPE_OVERFLOW');
+  return {beforeExposure,afterExposure,reserve,incurred,ceiling,total:incurred+reserve,
+    withinCeiling:incurred+reserve<=ceiling,
+    assumptions:{noBlindRetries:true,retainCompatibleBackendAfterExposure:true,additionalRepairRequiresNewBudgetReview:true},
+    releaseAuthorized:false};
+}
+
 export function reviewCompatibleSuccessor(bundle,journal,manifest,readArchive) {
   validateJournal(bundle,journal);
   check(journal.attemptBinding?.attempt===rr006Attempt&&journal.done.length===0&&
@@ -596,8 +615,12 @@ export function reviewCompatibleSuccessor(bundle,journal,manifest,readArchive) {
         hostingFallbackRequiresReviewedOldClientCompatibility:true,noDataRestoreOrRewrite:true,
         cachedNewPwaRecoveryRequiresProof:true}},
     costs:{ceilingJpy:1700,historicalPerUpdateJpy:64,historicalOtherBothDirectionsJpy:350,
-      illustrativeConservativeReserveJpy:11*2*64+350,actualIncurredJpy:null,
-      billingVerified:false,approved:false},
+      illustrativeConservativeReserveJpy:11*2*64+350,
+      conditionalRecoveryEnvelope:compatibleSuccessorCostEnvelope({
+        forward:Array(11).fill(64),rollback:Array(11).fill(64),otherForward:175,otherRollback:175,incurred:198}),
+      historicalIncurredLimitOnly:true,actualIncurredJpy:null,
+      billingVerified:false,approved:false,
+      conditionalEnvelopeRequiresIndependentRecoveryProofAndExecutableBudgetGate:true},
     requiredBeforeExecution:['GCS_GENERATIONS_AND_ARCHIVE_BYTES','LIVE_FUNCTIONS_AND_HOSTING','STORAGE_IAM_AND_RETENTION',
       'ACTUAL_BILLING_AND_RECOVERY_COST','REAL_PWA_AND_BUSINESS','INDEPENDENT_REVIEW','NEW_ATTEMPT_BINDING_AND_RUNNER_INTEGRATION','OWNER_APPROVAL'],
     executable:false,releaseAuthorized:false,writes:0};

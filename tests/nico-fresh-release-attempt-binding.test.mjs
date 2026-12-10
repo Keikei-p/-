@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -314,4 +314,24 @@ test('compatible successor review rejects unverified archive bytes and keeps the
  assert.deepEqual(bound,before);
  await assert.rejects(executeStep({request:async()=>assert.fail('network'),bundle,journal:bound,direction:'apply',
   manual:'CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash,approval:{}}),/FRESH_ATTEMPT_REVIEW_NOT_CONNECTED/);
+});
+
+test('compatible successor review costs reserve the worst distinct recovery path without authorizing a release',()=>{
+ const args={forward:Array(11).fill(64),rollback:Array(11).fill(64),
+   otherForward:175,otherRollback:175,incurred:198};
+ const cost=compatibleSuccessorCostEnvelope(args);
+ assert.equal(cost.beforeExposure,1502);
+ assert.equal(cost.afterExposure,1182);
+ assert.equal(cost.reserve,1502);
+ assert.equal(cost.total,1700);
+ assert.equal(cost.withinCeiling,true);
+ assert.equal(cost.releaseAuthorized,false);
+ assert.equal(compatibleSuccessorCostEnvelope({...args,incurred:199}).withinCeiling,false);
+ const expensive=compatibleSuccessorCostEnvelope({...args,forward:Array(11).fill(68),rollback:Array(11).fill(68)});
+ assert.equal(expensive.withinCeiling,false);
+ const after=compatibleSuccessorCostEnvelope({...args,rollback:[...Array(9).fill(64),400,400]});
+ assert.equal(after.reserve,1854);
+ assert.equal(after.withinCeiling,false);
+ assert.throws(()=>compatibleSuccessorCostEnvelope({...args,ceiling:1701}),/COMPATIBLE_COST_ENVELOPE_INVALID/);
+ assert.throws(()=>compatibleSuccessorCostEnvelope({...args,rollback:Array(9).fill(64)}),/COMPATIBLE_COST_ENVELOPE_INVALID/);
 });
