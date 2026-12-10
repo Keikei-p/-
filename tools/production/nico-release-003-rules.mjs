@@ -1,7 +1,7 @@
 /**
  * Manual Rules-only release. Reuses the reviewed #834 gate and exact #831
  * candidate. No Firestore document writes. Do not run without approved
- * compatibility, real-account evidence, exclusive window and cost proof.
+ * compatibility, real-account evidence, original-data proof and cost proof.
  * A switch is pending authenticated verification, never automatically PASS.
  */
 import {execFileSync} from 'node:child_process';
@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,freshReleaseSave,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {checkRulesWindow,freshReleaseCoordinator,freshReleaseJournalReadUrl,freshReleaseSave,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,naturalRulesWindow,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {collect,compareBusinessWindow,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
@@ -51,10 +51,13 @@ async function expectActive(request,name,blob){
  return b;
 }
 function checkReceipt(approval,bundle){
- const receipt=approval?.rulesCutover?.originals;
+ const proof=approval?.rulesCutover;
+ const receipt=proof?.originals;
+ const approvedWindow=proof?.preservationMode===naturalRulesWindow||
+  proof?.preservationMode===undefined&&receipt?.exclusiveBusinessWriteWindow===true;
  check(approval?.functionsPlanSha256===bundle?.planHash&&receipt?.mode==='authenticated-readonly'&&
   hex(receipt.restoreEvidenceSha256)&&receipt.isolatedFieldsAndIdsRestored===true&&
-  receipt.exclusiveBusinessWriteWindow===true&&receipt.maxDocuments>0&&Number.isSafeInteger(receipt.maxDocuments)&&receipt.maxDocuments<=10000&&
+  approvedWindow&&receipt.maxDocuments>0&&Number.isSafeInteger(receipt.maxDocuments)&&receipt.maxDocuments<=10000&&
   Number.isFinite(Date.parse(receipt.reviewedAt))&&Date.parse(receipt.reviewedAt)<=Date.now()&&Date.now()-Date.parse(receipt.reviewedAt)<=24*3600000,
   'RULES_ORIGINAL_DATA_RESTORE_REVIEW_REQUIRED');
  return receipt;
@@ -98,14 +101,20 @@ export async function inspectFreshAttemptBaseline({request,bundle,journal,hostin
   observedAt:new Date().toISOString(),releaseAuthorized:false,writes:0
  };
 }
-async function originalFingerprint(request,receipt){
+async function originalFingerprint(request,receipt,readTime){
  // Never return document bodies or identifiers to logs or GitHub.
- return snapshotHash(await collect(request,{maxDocuments:receipt.maxDocuments}));
+ return snapshotHash(await collect(request,{maxDocuments:receipt.maxDocuments,readTime}));
+}
+function bracketsRulesPatch(before,applied,after){
+ const start=Date.parse(before),switched=Date.parse(applied),end=Date.parse(after);
+ return start<switched&&switched<end&&end-start<=60_000;
 }
 function recordCheck(record,bundle){
  check(record?.rulesPlanHash===rulesPlanHash&&record?.functionsPlanSha256===bundle.planHash&&
   record.baselineRuleset===liveRuleset&&validRuleset(record.appliedRuleset)&&record.appliedRuleset!==liveRuleset&&
-  hex(record.originalsSha256)&&Number.isSafeInteger(record.maxDocuments)&&record.maxDocuments>0&&record.maxDocuments<=10000,
+  (record.preservationMode===naturalRulesWindow||
+   record.preservationMode===undefined&&hex(record.originalsSha256))&&
+  Number.isSafeInteger(record.maxDocuments)&&record.maxDocuments>0&&record.maxDocuments<=10000,
   'RULES_JOURNAL_UNVERIFIED');
 }
 function exactManual(mode,manual){check(manual===confirmation(mode,rulesPlanHash),'MANUAL_RULES_CONFIRMATION_REQUIRED');}
@@ -114,7 +123,7 @@ async function point(request,name){
 }
 
 /** Injected transport; CI uses mocks only. CLI additionally checks reviewed main. */
-export async function applyRules({request,bundle,journal,approval,authorization,manual,save,scope,preSwitch=checkRulesWindow,scan=originalFingerprint}){
+export async function applyRules({request,bundle,journal,approval,authorization,manual,save,scope,preSwitch=checkRulesWindow,scan=originalFingerprint,now=Date.now}){
  exactManual('apply',manual);
  if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
   save=freshReleaseSave('rules-apply',journal,scope);
@@ -125,12 +134,14 @@ export async function applyRules({request,bundle,journal,approval,authorization,
  const hosting=await hostingBaseline(request);
  await backupReady(request);
  const before=await expectActive(request,liveRuleset,legacyRulesBlob);
- const originalsSha256=await scan(request,receipt);
- check(hex(originalsSha256),'ORIGINALS_FINGERPRINT_REQUIRED');
+ const natural=approval.rulesCutover.preservationMode===naturalRulesWindow;
+ const originalsSha256=natural?undefined:await scan(request,receipt);
+ check(natural||hex(originalsSha256),'ORIGINALS_FINGERPRINT_REQUIRED');
  // Persist the intent before creating a ruleset. A lost POST response never
  // authorizes a retry; reconcile an unknown creation manually.
  const record={state:'CREATING',rulesPlanHash,functionsPlanSha256:bundle.planHash,
-  baselineRuleset:liveRuleset,baselineUpdateTime:before.updateTime,originalsSha256,maxDocuments:receipt.maxDocuments};
+  baselineRuleset:liveRuleset,baselineUpdateTime:before.updateTime,maxDocuments:receipt.maxDocuments,
+  ...(natural?{preservationMode:naturalRulesWindow}:{originalsSha256})};
  journal.rules=record;await save(journal);
  const created=await request('POST',rulesetUrl,{source:{files:[{name:'firestore.rules',content:candidate}]}});
  check(validRuleset(created?.name)&&created.name!==liveRuleset,'CREATED_RULESET_UNKNOWN');
@@ -138,19 +149,51 @@ export async function applyRules({request,bundle,journal,approval,authorization,
  await readSource(request,record.appliedRuleset,candidateRulesBlob);
  await preSwitch({request,bundle,journal,approval,authorization});
  await backupReady(request);
- check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
+ if(!natural)check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
  check(await hostingBaseline(request)===hosting,'RULES_HOSTING_BASELINE_CHANGED');
  const final=await expectActive(request,liveRuleset,legacyRulesBlob);
  check(final.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
+ if(natural)record.beforeReadTime=new Date(now()).toISOString();
  record.state='PATCH_PENDING';await save(journal);
- await point(request,record.appliedRuleset);
+ if(natural){
+  const elapsed=now()-Date.parse(record.beforeReadTime);
+  if(elapsed<0||elapsed>=60_000){
+   const unchanged=await expectActive(request,liveRuleset,legacyRulesBlob);
+   check(unchanged.updateTime===before.updateTime,'RULES_RELEASE_CHANGED_BEFORE_PATCH');
+   record.state='RULES_NOT_SWITCHED';await save(journal);
+   return {state:record.state,rulesPlanHash,productionDocumentWrites:0,verified:false};
+  }
+ }
+ const patched=await point(request,record.appliedRuleset);
+ const afterReadTime=natural?new Date(now()).toISOString():undefined;
  const applied=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
- record.appliedUpdateTime=applied.updateTime;record.state='AUTHENTICATED_PROOF_PENDING';await save(journal);
- // Do not report the switch successful if ordinary writes or data changed.
- check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ record.appliedUpdateTime=applied.updateTime;
+ if(natural){
+  // The timestamps bound the control-plane PATCH, not scans or Rules propagation.
+  // A write inside the window is deliberately not classified as authorized.
+  if(patched?.name===releaseName&&patched.rulesetName===record.appliedRuleset&&
+   patched.updateTime===applied.updateTime&&bracketsRulesPatch(record.beforeReadTime,applied.updateTime,afterReadTime)){
+   const [beforeHash,afterHash]=await Promise.all([
+    scan(request,receipt,record.beforeReadTime),scan(request,receipt,afterReadTime)
+   ]);
+   if(hex(beforeHash)&&beforeHash===afterHash)record.preservation={
+    beforeReadTime:record.beforeReadTime,afterReadTime,originalsSha256:beforeHash,
+    appliedRuleset:record.appliedRuleset,appliedUpdateTime:applied.updateTime,
+    functionsPlanSha256:bundle.planHash,attemptBindingSha256:journal.attemptBindingSha256,
+    restoreEvidenceSha256:receipt.restoreEvidenceSha256
+   };
+  }
+  record.state=record.preservation?'AUTHENTICATED_PROOF_PENDING':'RULES_PRESERVATION_FAILED';
+  await save(journal);
+ }else{
+  record.state='AUTHENTICATED_PROOF_PENDING';await save(journal);
+  check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ }
  const reread=await expectActive(request,record.appliedRuleset,candidateRulesBlob);
  check(reread.updateTime===record.appliedUpdateTime,'RULES_RELEASE_CHANGED_AFTER_PATCH');
- return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,productionDocumentWrites:0,verified:false};
+ return {state:record.state,appliedRuleset:record.appliedRuleset,rulesPlanHash,
+  ...(record.preservation?{preservation:record.preservation,preservationSha256:fingerprint(record.preservation)}:{}),
+  productionDocumentWrites:0,verified:false};
 }
 
 // Recover an interrupted, known Rules transition without another POST/PATCH.
@@ -160,7 +203,7 @@ export async function reconcileInterruptedRules({request,bundle,journal,operatio
  const r=journal.rules;
  const forward=operation==='rules-apply';
  const reverse=operation==='rules-rollback';
- if(!(forward&&['PATCH_PENDING','AUTHENTICATED_PROOF_PENDING'].includes(r?.state)||
+ if(!(forward&&['PATCH_PENDING','AUTHENTICATED_PROOF_PENDING','RULES_PRESERVATION_FAILED'].includes(r?.state)||
    reverse&&r?.state==='ROLLBACK_PENDING'))return {state:'UNKNOWN'};
  recordCheck(r,bundle);
  check(journal.done.length===0&&!journal.pending&&!journal.hosting&&!journal.individualWriterExposed&&
@@ -183,7 +226,9 @@ export async function reconcileInterruptedRules({request,bundle,journal,operatio
  check(await hostingBaseline(readOnly)===hosting,'RULES_HANDOFF_HOSTING_CHANGED');
  const final=await readActive(readOnly);
  if(final.rulesetName!==expected||final.updateTime!==observed.updateTime)return {state:'UNKNOWN'};
- const rules={...r,state:forward?'AUTHENTICATED_PROOF_PENDING':'ROLLED_BACK',
+ const pendingState=r.preservationMode===naturalRulesWindow&&!r.preservation
+  ?'RULES_PRESERVATION_FAILED':'AUTHENTICATED_PROOF_PENDING';
+ const rules={...r,state:forward?pendingState:'ROLLED_BACK',
   ...(forward?{appliedUpdateTime:observed.updateTime}:{})};
  return {state:'RECONCILED',operation,previousJournalSha256:fingerprint(journal),
   evidenceSha256:fingerprint({operation,expected,updateTime:observed.updateTime,hosting,inventory:journal.inventory}),
@@ -203,7 +248,9 @@ export async function reconcileRules({request,bundle,journal,save,scope}){
   r.state='BASELINE_ACTIVE_REVIEW_REQUIRED';await save(journal);
  }else if(active.rulesetName===r.appliedRuleset){
   const live=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
-  r.appliedUpdateTime=live.updateTime;r.state='AUTHENTICATED_PROOF_PENDING';await save(journal);
+  r.appliedUpdateTime=live.updateTime;
+  r.state=r.preservationMode===naturalRulesWindow&&!r.preservation?'RULES_PRESERVATION_FAILED':'AUTHENTICATED_PROOF_PENDING';
+  await save(journal);
  }else return {state:'UNKNOWN_CONCURRENT_RELEASE',productionDocumentWrites:0,verified:false};
  return {state:r.state,appliedRuleset:r.appliedRuleset,productionDocumentWrites:0,verified:false};
 }
@@ -216,10 +263,17 @@ export async function finalizeRules({request,bundle,journal,approval,save,scope,
   approval.functionsPlanSha256===bundle.planHash,'RULES_PENDING_PROOF_REQUIRED');
  const receipt=checkReceipt(approval,bundle);
  check(receipt.maxDocuments===r.maxDocuments,'RULES_SCAN_LIMIT_CHANGED');
- await verifyActivationRules(request,approval.rulesCutover);
+ await verifyActivationRules(request,approval.rulesCutover,r);
  const current=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(current.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_BEFORE_VERIFY');
- check(await scan(request,receipt)===r.originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
+ if(r.preservationMode===naturalRulesWindow){
+  const p=r.preservation;
+  check(p?.appliedRuleset===r.appliedRuleset&&p.appliedUpdateTime===r.appliedUpdateTime&&
+   p.functionsPlanSha256===bundle.planHash&&p.attemptBindingSha256===journal.attemptBindingSha256&&
+   p.restoreEvidenceSha256===receipt.restoreEvidenceSha256&&
+   p.beforeReadTime===r.beforeReadTime&&bracketsRulesPatch(p.beforeReadTime,p.appliedUpdateTime,p.afterReadTime),
+   'RULES_PRESERVATION_CHECKPOINT_MISMATCH');
+ }else check(await scan(request,receipt)===r.originalsSha256,'ORIGINALS_CHANGED_AFTER_RULES');
  const final=await expectActive(request,r.appliedRuleset,candidateRulesBlob);
  check(final.updateTime===r.appliedUpdateTime,'RULES_RELEASE_CHANGED_DURING_VERIFY');
  r.state='RULES_VERIFIED';r.proofSha256=approval.rulesCutover.authenticatedPostCutover.evidenceSha256;
@@ -237,7 +291,8 @@ export async function rollbackRules({request,bundle,journal,approval,manual,save
  check(!journal.pending&&journal.done.length===0&&fingerprint(journal.inventory)===fingerprint(bundle.plan.before)&&
   approval?.functionsPlanSha256===bundle.planHash&&approval?.rulesCutover?.approvedForRulesRollback===true&&
   approval.rulesCutover.appliedRuleset===r.appliedRuleset&&approval.rulesCutover.rulesPlanHash===rulesPlanHash&&
-  approval.rulesCutover.exclusiveWindow===true&&hex(approval.rulesCutover.rollbackReviewSha256),
+  (r.preservationMode===naturalRulesWindow?approval.rulesCutover.preservationMode===naturalRulesWindow:
+   approval.rulesCutover.exclusiveWindow===true)&&hex(approval.rulesCutover.rollbackReviewSha256),
   'RULES_ROLLBACK_DEPENDENCY_REVIEW_REQUIRED');
  // checkRulesWindow expects OLD active Rules; check the actual Functions
  // independently through the same existing readonly inventory endpoint.

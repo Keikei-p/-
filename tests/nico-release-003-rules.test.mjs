@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {applyRules,reconcileRules,finalizeRules,rollbackRules,verifyIndependentReview} from '../tools/production/nico-release-003-rules.mjs';
-import {liveRuleset,rulesPlanHash,lock,candidateRulesBlob} from '../tools/production/nico-release-003-functions.mjs';
+import {liveRuleset,rulesPlanHash,lock,candidateRulesBlob,naturalRulesWindow} from '../tools/production/nico-release-003-functions.mjs';
 import {readCandidate,fingerprint} from '../tools/hosting/nico-release-003.mjs';
 import {execFileSync} from 'node:child_process';
 const applied='projects/sales-management-cc116/rulesets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -11,7 +11,7 @@ const root='https://firebaserules.googleapis.com/v1/';
 const old=execFileSync('git',['show','23f0f2d52be3590afe3dc0433fa037a51501be99:firestore.rules'],{encoding:'utf8'});
 const next=readCandidate('firestore.rules').toString();
 const ok=(...names)=>Object.fromEntries(names.map(n=>[n,'PASS']));
-function fixture(){
+function fixture({patchTime}={}){
  let active=liveRuleset,version='2026-12-03T00:00:00Z',fault='',data='a'.repeat(64),scanCalls=0;
  const writes=[],saves=[];
  const funcs=lock.functionNames.map(name=>({name,state:'ACTIVE'}));
@@ -33,9 +33,9 @@ function fixture(){
   }
   if(method==='PATCH'){
    assert.equal(url,root+release);assert.equal(body.updateMask,'rulesetName');
-   writes.push({method,url,body});active=body.release.rulesetName;version=new Date(Date.now()-1000).toISOString();
+   writes.push({method,url,body});active=body.release.rulesetName;version=patchTime??new Date(Date.now()-1000).toISOString();
    if(fault==='lostPatch')throw Error('LOST_PATCH');
-   return {};
+   return {name:release,rulesetName:active,updateTime:version};
   }
   assert.equal(method,'GET');
   if(url===root+release)return {name:release,rulesetName:active,updateTime:version};
@@ -56,6 +56,69 @@ function fixture(){
  };
  return {options,writes,saves,journal,approval,post,setFault:v=>fault=v,setActive:v=>active=v,setData:v=>data=v};
 }
+function naturalWindowFixture({changed=false,elapsed=2000}={}){
+ const start=Date.now()-120_000;
+ const beforeReadTime=new Date(start).toISOString(),afterReadTime=new Date(start+elapsed).toISOString();
+ const f=fixture({patchTime:new Date(start+1000).toISOString()});
+ const reads=[];
+ const {request}=f.options;
+ const clock=[start,start+10,start+elapsed];
+ delete f.approval.rulesCutover.exclusiveWindow;
+ delete f.approval.rulesCutover.originals.exclusiveBusinessWriteWindow;
+ f.approval.rulesCutover.preservationMode=naturalRulesWindow;
+ delete f.options.scan;
+ f.options.now=()=>clock.shift();
+ f.options.request=async(method,address,body)=>{
+  const url=new URL(address);
+  if(url.hostname!=='firestore.googleapis.com'||url.pathname.endsWith('/backups'))return request(method,address,body);
+  const readTime=method==='POST'?body.readTime:url.searchParams.get('readTime');
+  assert.ok([beforeReadTime,afterReadTime].includes(readTime));
+  reads.push(readTime);
+  if(method==='POST')return {collectionIds:url.pathname.endsWith('/documents:listCollectionIds')?['records']:[]};
+  const documentTime=changed&&readTime===afterReadTime?afterReadTime:beforeReadTime;
+  return {documents:[{name:'projects/'+lock.project+'/databases/(default)/documents/records/example',
+   createTime:beforeReadTime,updateTime:documentTime,fields:{count:{integerValue:documentTime===beforeReadTime?'1':'2'}}}]};
+ };
+ return {...f,reads,beforeReadTime,afterReadTime};
+}
+test('natural quiet switch uses only two pinned inventories and finalizes after ordinary input resumes',async()=>{
+ const f=naturalWindowFixture();
+ const result=await applyRules(f.options);
+ assert.equal(result.state,'AUTHENTICATED_PROOF_PENDING');
+ assert.deepEqual(new Set(f.reads),new Set([f.beforeReadTime,f.afterReadTime]));
+ assert.equal(f.reads.length,6);
+ assert.equal(f.saves.find(x=>x.rules.state==='PATCH_PENDING').rules.beforeReadTime,f.beforeReadTime);
+ assert.equal(result.preservationSha256,fingerprint(f.journal.rules.preservation));
+ f.post();
+ await assert.rejects(finalizeRules(f.options),/VERIFIED_RULES_CUTOVER/);
+ f.approval.rulesCutover.authenticatedPostCutover.preservationSha256=result.preservationSha256;
+ assert.equal((await finalizeRules(f.options)).verified,true);
+ assert.equal(f.reads.length,6,'post-cutover verification must not re-read current documents');
+});
+test('a concurrent write or an out-of-bounds patch blocks activation and remains eligible for configuration rollback',async()=>{
+ for(const options of [{changed:true},{elapsed:61_000}]){
+  const f=naturalWindowFixture(options);
+  const result=await applyRules(f.options);
+  assert.equal(result.state,'RULES_PRESERVATION_FAILED');
+  assert.equal(f.journal.rules.preservation,undefined);
+  if(options.elapsed)assert.equal(f.reads.length,0);
+  f.post();
+  await assert.rejects(finalizeRules(f.options),/RULES_PENDING_PROOF_REQUIRED/);
+  Object.assign(f.approval.rulesCutover,{approvedForRulesRollback:true,rollbackReviewSha256:'b'.repeat(64)});
+  const rollback=await rollbackRules({...f.options,manual:'CONFIRM_NICO_RULES_ROLLBACK '+rulesPlanHash});
+  assert.equal(rollback.state,'ROLLED_BACK');
+  assert.equal(f.writes.at(-1).body.release.rulesetName,liveRuleset);
+ }
+});
+test('an expired pre-PATCH interval leaves the legacy Rules active',async()=>{
+ const f=naturalWindowFixture();
+ const times=[Date.parse(f.beforeReadTime),Date.parse(f.beforeReadTime)+60_000];
+ f.options.now=()=>times.shift();
+ const result=await applyRules(f.options);
+ assert.equal(result.state,'RULES_NOT_SWITCHED');
+ assert.deepEqual(f.writes.map(x=>x.method),['POST']);
+ assert.equal(f.reads.length,0);
+});
 test('manual rules switch persists intent, preserves original data and requires real post-cutover receipt',async()=>{
  const f=fixture(),out=await applyRules(f.options);
  assert.equal(out.state,'AUTHENTICATED_PROOF_PENDING');assert.equal(out.verified,false);

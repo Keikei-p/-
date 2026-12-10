@@ -18,6 +18,16 @@ rr006の個別商材実績の書込みFunctionを更新する直前に、候補�
 
 事業コードは [#831](https://github.com/Keikei-p/-/pull/831) の `243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72` に固定。Rulesは [#833](https://github.com/Keikei-p/-/pull/833) の既存実装・既存検証と同じ候補blob `9eca5c49957d370bbf092b9783dfa0e97f1a735a`。公開Workflow・ランナーの独立レビューは #834、認証・端末・業務・承認の受入は [#832](https://github.com/Keikei-p/-/issues/832) に集約する。
 
+### 固定11段階計画で通常入力を止めずに行うRules切替
+
+既存の `compatible rules-apply` で自然に入力の少ない時間を選ぶ。通常入力を遮断する設定変更や停止指示は不要。Owner承認の `rulesCutover.preservationMode` とPREP-019監査原本の `rulesPreservationMode` に `natural-quiet-window-v1` を指定する。この経路では `exclusiveWindow` と `originals.exclusiveBusinessWriteWindow` は要求しない。作業ジャーナルの管理操作排他、固定計画、本人・旧端末の互換性、直近バックアップと隔離復元証跡、税込1,700円枠内の費用・復旧費用の照合は従来どおり。
+
+共有ジャーナルに切替意図を保存する直前と、RulesのPATCH応答直後の二時点を取る。60秒以内の区間に、応答と現行リリースで一致したサーバーの更新時刻が含まれる場合だけ、両時点の全ドキュメントをFirestoreの `readTime` 固定で照合する。ID・内容・作成／更新時刻の全件指紋が一致した場合に保全証跡を保存する。754件・差分0の既存実測は自然な無入力時間が観測された事前証跡として再利用する。今回のPATCHとの照合は実際の切替時刻で行う。二時点間だけで完結した一時的な操作や変更主体は判定できない。
+
+Rulesが伝播した後の本人確認は引き続き必須。既存の認証済み証跡項目に加え、`authenticatedPostCutover.preservationSha256` に切替結果の同名値を記録する。本人確認中に通常の保存や訂正が行われても、切替時の保全証跡は失効しない。FunctionsとHostingの各入口で、現行Rulesの更新時刻と確定済み保全証跡の結合を確認する。
+
+切替を挟む全件差分、時刻の不一致、60秒超過、または保全記録前のPATCH応答喪失は公開継続不可。切替済みなら `RULES_PRESERVATION_FAILED` から、必要に応じて既存の `compatible rules-handoff` を経て、独立レビューと手動確認付きの設定ロールバックを使用する。Firestoreの業務データは戻さない。切替前に期限を超えた場合は旧Rulesが現行のままであることを確認して終了する。新試行や再適用を自動で行わない。
+
 ## 読み取り計画
 
 認証済み職場PCのPowerShell 7.2以上、Node.js 22、Git・gh・gcloud ADCを使う。前回の現物照合済み `archive-evidence.json` を再利用できる。固定候補や現行構成・オブジェクトに変更がある場合は再審査する。認証情報、UID、会社・原票ID、個人情報や金額は証跡に含めない。

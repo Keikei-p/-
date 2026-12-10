@@ -17,6 +17,7 @@ export const liveRuleset = `projects/${project}/rulesets/dc07784a-18e7-494f-86a8
 export const legacyRulesBlob = '6d3f165791188394d473417414e34208cd56bae6';
 export const candidateRulesBlob = '9eca5c49957d370bbf092b9783dfa0e97f1a735a';
 export const rulesPlanHash = '78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee';
+export const naturalRulesWindow = 'natural-quiet-window-v1';
 const mask = {flags:'serviceConfig.environmentVariables',
   combined:'buildConfig.source,serviceConfig.environmentVariables'};
 const publication = {NICO_PARTNER_TAB_PUBLICATION_ENABLED:'enabled'};
@@ -248,7 +249,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
           'RELEASE_HANDOFF_FUNCTIONS_CHANGED');
       };
       const readRules=async()=>{
-        const candidateActive=['AUTHENTICATED_PROOF_PENDING','RULES_VERIFIED'].includes(j.rules?.state);
+        const candidateActive=['AUTHENTICATED_PROOF_PENDING','RULES_PRESERVATION_FAILED','RULES_VERIFIED'].includes(j.rules?.state);
         check(!j.rules||candidateActive||j.rules.state==='ROLLED_BACK','RELEASE_HANDOFF_RULES_UNKNOWN');
         const live=await activeRules(getOnly,candidateActive?j.rules.appliedRuleset:liveRuleset,
           candidateActive?candidateRulesBlob:legacyRulesBlob);
@@ -301,8 +302,10 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       const {rules:previousRules,...previousOther}=state.journal;
       const {rules,...preserved}=observed.journal;
       const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>!['state','appliedUpdateTime'].includes(key)));
+      const pendingState=previousRules.preservationMode===naturalRulesWindow&&!previousRules.preservation
+        ?'RULES_PRESERVATION_FAILED':'AUTHENTICATED_PROOF_PENDING';
       check(same(previousOther,preserved)&&same(stable(previousRules),stable(rules))&&
-        rules.state===(state.claim.operation==='rules-apply'?'AUTHENTICATED_PROOF_PENDING':'ROLLED_BACK'),
+        rules.state===(state.claim.operation==='rules-apply'?pendingState:'ROLLED_BACK'),
         'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
     }else{
       const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>
@@ -404,6 +407,8 @@ export function validateFreshApproval({approval,bundle,journal,reportBytes,billi
     report.candidate===candidate&&report.candidateRulesBlob===candidateRulesBlob&&
     report.functionsPlanSha256===bundle.planHash&&report.rulesPlanHash===binding.rulesPlanHash&&
     report.hostingPlanSha256===binding.hostingPlanSha256&&
+    (approval.rulesCutover.preservationMode!==naturalRulesWindow||
+      isCompatiblePlan(bundle.plan)&&report.rulesPreservationMode===naturalRulesWindow)&&
     report.costPlanSha256===fingerprint(approval.costJpy)&&
     Number.isFinite(Date.parse(report.reviewedAt))&&Date.parse(report.reviewedAt)<=Date.now()&&
     required.every(key=>report.checks?.[key]==='PASS'),'FRESH_ATTEMPT_REVIEW_INVALID');
@@ -456,8 +461,11 @@ export async function checkRulesWindow({request,bundle,journal,approval,authoriz
     functionsApproval(approval,bundle.planHash,bundle.plan.stages.length);
   }
   const proof = approval.rulesCutover;
+  const approvedWindow = proof?.preservationMode === naturalRulesWindow
+    ? isCompatiblePlan(bundle.plan)
+    : proof?.preservationMode === undefined && proof?.exclusiveWindow === true;
   check(!journal.pending && journal.done.length === 0 && proof?.phase === 'compatibility-verified' &&
-    proof.approvedForRules === true && proof.exclusiveWindow === true && compatibilityVerified(proof),
+    proof.approvedForRules === true && approvedWindow && compatibilityVerified(proof),
   'RULES_WINDOW_INDEPENDENT_COMPATIBILITY_EVIDENCE_REQUIRED');
   check(same(hashInventory(await inventory(request)),bundle.plan.before), 'FUNCTION_BASELINE_CHANGED_BEFORE_RULES');
   await activeRules(request,liveRuleset,legacyRulesBlob);
@@ -478,13 +486,22 @@ export async function inspectFreshFunctionsBaseline({request,bundle,journal}) {
   return {functionsCount:live.size, liveInventorySha256};
 }
 
-export async function verifyActivationRules(request, proof) {
+export async function verifyActivationRules(request, proof, record) {
   const applied = proof?.appliedRuleset;
   const scope = proof?.authenticatedPostCutover;
+  const preservation = record?.preservation;
+  const approvedWindow = proof?.preservationMode === naturalRulesWindow
+    ? record?.preservationMode === naturalRulesWindow &&
+      typeof preservation?.originalsSha256 === 'string' && hashPattern.test(preservation.originalsSha256) &&
+      preservation.appliedRuleset === applied && preservation.appliedUpdateTime === record.appliedUpdateTime &&
+      Date.parse(scope?.observedAt) >= Date.parse(preservation.afterReadTime) &&
+      scope?.preservationSha256 === fingerprint(preservation)
+    : proof?.preservationMode === undefined && record?.preservationMode === undefined &&
+      proof?.exclusiveWindow === true;
   const resolved = (key,unavailable)=>scope?.[key] === 'PASS' ||
     scope?.[key] === unavailable && proof?.independentAbsenceDecision?.[key]?.accepted === true &&
     hashPattern.test(proof.independentAbsenceDecision[key].evidenceSha256);
-  check(proof?.phase === 'rules-verified' && proof.approvedForRules === true && proof.exclusiveWindow === true && compatibilityVerified(proof) && applied !== liveRuleset &&
+  check(proof?.phase === 'rules-verified' && proof.approvedForRules === true && approvedWindow && compatibilityVerified(proof) && applied !== liveRuleset &&
     /^projects\/sales-management-cc116\/rulesets\/[a-f0-9-]{36}$/.test(applied) &&
     scope?.mode === 'authenticated-production' &&
     ['ownerAccess','partnerDenial','independentUid','originalsPreserved'].every(key=>scope?.[key] === 'PASS') &&
@@ -492,6 +509,8 @@ export async function verifyActivationRules(request, proof) {
     hashPattern.test(scope.evidenceSha256) && Number.isFinite(Date.parse(scope.observedAt)) && Date.parse(scope.observedAt) <= Date.now(),
   'VERIFIED_RULES_CUTOVER_AND_AUTHENTICATED_EVIDENCE_REQUIRED');
   const before = await activeRules(request,applied,candidateRulesBlob);
+  check(!record?.appliedUpdateTime || record.appliedUpdateTime === before.updateTime,
+    'RULES_RELEASE_CHANGED_SINCE_CHECKPOINT');
   check(Date.parse(scope.observedAt) >= Date.parse(before.updateTime),'RULES_ACCOUNT_EVIDENCE_PREDATES_CUTOVER');
 }
 
@@ -952,7 +971,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
       check(['legacySaveAfterCompatibility','legacyCorrectionAfterCompatibility','compatibleReadersAndRankings']
         .every(key=>previousBusiness?.checks?.[key]==='PASS'),'COMPATIBLE_LEGACY_BUSINESS_PROOF_REQUIRED');
     }
-    await verifyActivationRules(request,approval.rulesCutover);
+    await verifyActivationRules(request,approval.rulesCutover,journal.rules);
   }
   if(journal.attemptBinding)save=freshReleaseSave('functions-'+direction,journal,scope);
   const expected = journal.inventory;
@@ -972,7 +991,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   }
   const {updateMask,body} = patchFor(step,prior,change);
   const priorProof = await runningProof(request,prior);
-  if (forward) await verifyActivationRules(request,approval.rulesCutover);
+  if (forward) await verifyActivationRules(request,approval.rulesCutover,journal.rules);
   check(same(hashInventory(await inventory(request)),expected), 'FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH');
   journal.pending = {direction,index:next,name,startedAt:new Date().toISOString(),prior:priorProof,
     priorSource:normalizedSource(sourceOf(prior)),configSha256:fingerprint(preservedConfig(prior,step))};
@@ -1146,7 +1165,7 @@ export async function verifyCompatibleFinalInventory({request,bundle,journal,app
   const final=journal.done.at(-1);
   checkBusiness(approval.finalBusiness,{planHash:bundle.planHash,stage:11,revision:final.proof.revision,
     checkpointAt:journal.checkpointAt,inventorySha256:approval.finalFunctionsInventorySha256});
-  await verifyActivationRules(request,approval.rulesCutover);
+  await verifyActivationRules(request,approval.rulesCutover,journal.rules);
   check(same(hashInventory(await inventory(request)),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
   return {state:'FINAL_FUNCTIONS_VERIFIED',completed:11,writes:0};
 }
@@ -1283,7 +1302,7 @@ export async function runCompatibleOperation({coordinator,bundle,initialJournal,
       await checkRulesWindow({request:rulesRequest,bundle,journal,approval,authorization});
     }else if(operation==='rules-verify'){
       check(journal.rules?.state==='AUTHENTICATED_PROOF_PENDING','RULES_PENDING_PROOF_REQUIRED');
-      await verifyActivationRules(rulesRequest,approval.rulesCutover);
+      await verifyActivationRules(rulesRequest,approval.rulesCutover,journal.rules);
     }else{
       check(!journal.individualWriterExposed&&journal.done.length===0&&
         approval.rulesCutover?.approvedForRulesRollback===true&&
@@ -1332,6 +1351,7 @@ async function compatibleCli(args){
     const {generation,state}=await coordinator.read();
     console.log(JSON.stringify({generation,phase:state.phase,operation:state.claim?.operation??null,claimId:state.claim?.id??null,
       completed:state.journal.done.length,total:11,rules:state.journal.rules?.state??'NOT_STARTED',
+      rulesPreservationSha256:state.journal.rules?.preservation?fingerprint(state.journal.rules.preservation):undefined,
       hosting:state.journal.hosting??null,pending:state.journal.pending?.name??null,
       attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),writes:0}));
     return;
@@ -1376,6 +1396,7 @@ async function compatibleCli(args){
     hostingBundle:operation==='initialize'?json(extra):undefined,
     previousBusiness:operation==='functions-apply'&&extra?getApproval(extra):undefined});
   console.log(JSON.stringify(result));
+  if(['RULES_PRESERVATION_FAILED','RULES_NOT_SWITCHED'].includes(result.state))process.exitCode=1;
 }
 
 async function main() {

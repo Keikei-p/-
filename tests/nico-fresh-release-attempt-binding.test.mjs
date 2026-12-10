@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules,reconcileInterruptedRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting,lock as hostingLock} from '../tools/hosting/nico-release-003.mjs';
 
@@ -598,13 +598,22 @@ test('compatible successor review executes stages ten and eleven and reverses on
  const ruleUpdate='2026-12-01T00:00:00Z';
  const now=()=>new Date().toISOString();
  const good=keys=>Object.fromEntries(keys.map(k=>[k,'PASS']));
- Object.assign(approval.rulesCutover,{phase:'rules-verified',approvedForRules:true,exclusiveWindow:true,
+ Object.assign(approval.rulesCutover,{phase:'rules-verified',approvedForRules:true,preservationMode:naturalRulesWindow,
    baselineRuleset:'projects/'+lock.project+'/rulesets/dc07784a-18e7-494f-86a8-7326e2988c9e',
    appliedRuleset,compatibility:{mode:'authenticated-production',officialOrigin:'https://nico-factory.web.app',
     noNewPublicAccess:true,evidenceSha256:'b'.repeat(64),...good(['officialRegularSave','officialRegularCorrection',
     'officialPartnerCountRoute','existingLogin','oldPwa','physicalDevices','backupRestore','independentReview'])},
    authenticatedPostCutover:{mode:'authenticated-production',observedAt:now(),evidenceSha256:'c'.repeat(64),
     ...good(['ownerAccess','partnerDenial','independentUid','originalsPreserved','existingRevenueGoalGet','activeSecondary'])}});
+ assert.throws(()=>validateFreshApproval(args),/FRESH_ATTEMPT_REVIEW_INVALID/);
+ const report=JSON.parse(args.reportBytes);
+ report.rulesPreservationMode=naturalRulesWindow;
+ args.reportBytes=Buffer.from(JSON.stringify(report));
+ approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(args.reportBytes);
+ const preservation={appliedRuleset,appliedUpdateTime:ruleUpdate,originalsSha256:'e'.repeat(64),
+   beforeReadTime:'2026-11-30T23:59:59.000Z',afterReadTime:'2026-12-01T00:00:01.000Z',
+   functionsPlanSha256:bundle.planHash,attemptBindingSha256:journal.attemptBindingSha256};
+ approval.rulesCutover.authenticatedPostCutover.preservationSha256=fingerprint(preservation);
  const source={bucket:lock.bucket,object:'fixture/original.zip',generation:'100'};
  const build=root+'/builds/abcd';
  const image='repo/test@sha256:'+'a'.repeat(64);
@@ -667,6 +676,7 @@ test('compatible successor review executes stages ten and eleven and reverses on
    next.attemptedStages.push({direction:'apply',stage:i+1});
    next.inventory=hashes();next.checkpointAt=now();
    next.rules={state:'RULES_VERIFIED',rulesPlanHash,functionsPlanSha256:bundle.planHash,appliedRuleset,
+     appliedUpdateTime:ruleUpdate,preservationMode:naturalRulesWindow,preservation,
      proofSha256:approval.rulesCutover.authenticatedPostCutover.evidenceSha256};
    state=await coordinator.checkpoint({generation:claim.generation,claimId:claim.state.claim.id,journal:next,finish:true});
  }
@@ -694,6 +704,9 @@ test('compatible successor review executes stages ten and eleven and reverses on
  const bad=structuredClone(finished.state.journal);
  bad.done.pop();
  await assert.rejects(verifyCompatibleFinalInventory({request,bundle,journal:bad,approval,authorization:args}),/FINAL_CHECKPOINT_REQUIRED/);
+ const wrongPreservation=structuredClone(finished.state.journal);
+ wrongPreservation.rules.preservation.originalsSha256='f'.repeat(64);
+ await assert.rejects(verifyCompatibleFinalInventory({request,bundle,journal:wrongPreservation,approval,authorization:args}),/VERIFIED_RULES_CUTOVER/);
  assert.equal(patches.length,2);
  assert.equal(patches[0].serviceConfig.environmentVariables[flag],'enabled');
  assert.equal(patches[1].serviceConfig.environmentVariables[flag],'enabled');
@@ -766,7 +779,8 @@ test('compatible successor review Hosting evidence requires exact private genera
  assert.deepEqual(await coordinator.read(),initial);
 });
 
-test('compatible successor review interrupted Rules handoff never replays PATCH or bypasses original-data verification',async()=>{
+for(const natural of [false,true]){
+test('compatible successor review interrupted Rules handoff never replays PATCH ('+(natural?'natural window':'exclusive window')+')',async()=>{
  const {bundle,journal}=successorFixture();
  // Use a fixture with the same 24-inventory contract and derive a genuine
  // compatible binding from its predecessor rather than changing a bound plan.
@@ -790,7 +804,8 @@ test('compatible successor review interrupted Rules handoff never replays PATCH 
  const time='2026-12-10T01:00:00Z';
  await assert.rejects(coordinator.run('rules-apply',initial.generation,async({journal,save})=>{
    journal.rules={state:'PATCH_PENDING',rulesPlanHash,functionsPlanSha256:bound.bundle.planHash,
-     baselineRuleset:baseline,appliedRuleset:applied,originalsSha256:'a'.repeat(64),maxDocuments:1000};
+     baselineRuleset:baseline,appliedRuleset:applied,maxDocuments:1000,
+     ...(natural?{preservationMode:naturalRulesWindow,beforeReadTime:'2026-12-10T00:59:59.000Z'}:{originalsSha256:'a'.repeat(64)})};
    await save(journal);throw Error('INTERRUPTED');
  }),/INTERRUPTED/);
  const stopped=await coordinator.read(),generation=stopped.generation,claimId=stopped.state.claim.id;
@@ -813,12 +828,14 @@ test('compatible successor review interrupted Rules handoff never replays PATCH 
  live=applied;
  const recovered=await coordinator.handoff(args);
  assert.equal(recovered.state.phase,'idle');
- assert.equal(recovered.state.journal.rules.state,'AUTHENTICATED_PROOF_PENDING');
+ assert.equal(recovered.state.journal.rules.state,natural?'RULES_PRESERVATION_FAILED':'AUTHENTICATED_PROOF_PENDING');
  assert.equal(recovered.state.journal.rules.proofSha256,undefined);
- assert.equal(recovered.state.journal.rules.originalsSha256,'a'.repeat(64));
+ assert.equal(recovered.state.journal.rules.originalsSha256,natural?undefined:'a'.repeat(64));
+ assert.equal(recovered.state.journal.rules.preservation,undefined);
  assert.ok(reads>0);
  await assert.rejects(coordinator.handoff(args),/CLAIM_MISMATCH/);
 });
+}
 
 test('compatible successor review recovers interrupted Hosting rollback and verifies public baseline without replaying releases',async()=>{
  const {bundle,journal}=successorFixture(),auth=successorAuthorization(bundle,journal);
