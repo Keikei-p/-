@@ -253,6 +253,148 @@ function classifyBusinessDelta(before,after){
     unexplainedChanges,removedDocuments,actorAuthorizationVerified:false,
     scope:"self-company-record-shape-and-single-correction-evidence-only"};
 }
+// Independent, conservative reconciliation of the three documents written by
+// the fixed workspace service. Legacy quick reports and unknown audit schemas
+// are never inferred or combined with the staff-entry ledger.
+const partnerCategories=["NURO","SBMNP","YMMNP","YM純新規","SB光・AIR","ウォーター","つばさ・HTB","太陽光・蓄電池AP","U-NEXT"];
+const partnerIdPattern=/^[A-Za-z0-9_-]{1,128}$/;
+const partnerEntryPath=/^companies\/([^/]+)\/partnerWorkEntries\/([^/]+)$/;
+const partnerAuditPath=/^companies\/([^/]+)\/partnerWorkAudits\/([^/]+)$/;
+const partnerSummaryPath=/^companies\/([^/]+)\/partnerWorkCountDays\/([^/]+)\/reports\/([^/]+)$/;
+const numberValue=v=>{
+  const n=v?.integerValue!==undefined&&/^\d+$/.test(v.integerValue)?Number(v.integerValue):v?.doubleValue;
+  return Number.isSafeInteger(n)&&n>=0?n:null;
+};
+function countMap(field,limit,required){
+  const map=field?.mapValue?.fields??(field?.mapValue?{}:null);
+  if(!map||typeof map!=="object"||Array.isArray(map)||Object.keys(map).length>1000||
+    required&&!exactKeys(map,required))return null;
+  const result=new Map();
+  for(const [key,value] of Object.entries(map)){
+    const n=numberValue(value);
+    if(n===null||n>limit||["__proto__","prototype","constructor"].includes(key))return null;
+    result.set(key,n);
+  }
+  return result;
+}
+const mapTotal=map=>[...map.values()].reduce((sum,n)=>sum+n,0);
+const equalCounts=(a,b)=>!!a&&!!b&&[...new Set([...a.keys(),...b.keys()])].every(k=>(a.get(k)??0)===(b.get(k)??0));
+function partnerLedgers(f,aggregate=false){
+  if(!f)return null;
+  const legacy=countMap(f.counts,aggregate?2000000:9999,partnerCategories);
+  const individualPresent=Object.hasOwn(f,"ownerProductCounts")||Object.hasOwn(f,"ownerProductTotalCount");
+  const individual=individualPresent?countMap(f.ownerProductCounts,aggregate?Number.MAX_SAFE_INTEGER:9999):new Map();
+  if(!legacy||!individual||mapTotal(legacy)!==numberValue(f.totalCount)||
+    individualPresent&&mapTotal(individual)!==numberValue(f.ownerProductTotalCount)||
+    [...individual.keys()].some(id=>!(/^[A-Za-z0-9_:-]{1,200}$/.test(id))||
+      id.startsWith("legacyPartnerSku:")||id.startsWith("partnerPrivate:")))return null;
+  // The private ledger is deliberately separate from the shared daily total.
+  const privatePresent=Object.hasOwn(f,"privateCounts")||Object.hasOwn(f,"privateTotalCount");
+  const privateCounts=privatePresent?countMap(f.privateCounts,9999):new Map();
+  if(!privateCounts||privatePresent&&mapTotal(privateCounts)!==numberValue(f.privateTotalCount))return null;
+  const splitPresent=Object.hasOwn(f,"sbBreakdown");
+  const split=splitPresent?countMap(f.sbBreakdown,aggregate?2000000:9999,["SB光","SB AIR","旧未分類"]):
+    new Map([["SB光",0],["SB AIR",0],["旧未分類",legacy.get("SB光・AIR")]]);
+  if(!split||mapTotal(split)!==legacy.get("SB光・AIR"))return null;
+  return {legacy,individual,privateCounts,split};
+}
+function partnerIdentity(row){
+  const f=fieldMap(row),p=partnerEntryPath.exec(row.path);
+  const cid=textValue(f,"companyId"),hub=textValue(f,"hubCompanyId"),staff=textValue(f,"staffId"),date=textValue(f,"date");
+  if(!p||![cid,hub,staff].every(id=>partnerIdPattern.test(id??""))||cid===hub||
+    !/^\d{4}-\d{2}-\d{2}$/.test(date??"")||p[1]!==cid||p[2]!==date+"__"+staff)return null;
+  return {cid,hub,staff,date,summary:"companies/"+hub+"/partnerWorkCountDays/"+date+"/reports/"+cid};
+}
+function matchesDailySummary(snapshot,path){
+  const p=partnerSummaryPath.exec(path),summary=snapshot.get(path),f=fieldMap(summary);
+  if(!p||!f||textValue(f,"source")!=="staff-entries-v1"||
+    textValue(f,"hubCompanyId")!==p[1]||textValue(f,"date")!==p[2]||textValue(f,"partnerCompanyId")!==p[3])return false;
+  const actual=partnerLedgers(f,true);
+  if(!actual)return false;
+  const totals={legacy:new Map(),individual:new Map(),split:new Map()};
+  let entries=0;
+  for(const row of snapshot.values()){
+    const entry=partnerEntryPath.exec(row.path);
+    if(!entry||entry[1]!==p[3])continue;
+    const fields=fieldMap(row);
+    if(textValue(fields,"date")!==p[2]&&!entry[2].startsWith(p[2]+"__"))continue;
+    const identity=partnerIdentity(row),ledger=partnerLedgers(fields);
+    if(!identity||identity.summary!==path||!ledger||++entries>200)return false;
+    for(const key of Object.keys(totals))for(const [id,n] of ledger[key]){
+      const value=(totals[key].get(id)??0)+n;
+      if(!Number.isSafeInteger(value))return false;
+      totals[key].set(id,value);
+    }
+  }
+  return entries>0&&Object.keys(totals).every(key=>equalCounts(totals[key],actual[key]));
+}
+function partnerTransactionMatches(old,row,audit,summary,before,after){
+  const id=partnerIdentity(row),f=fieldMap(row),a=fieldMap(audit),prior=fieldMap(old);
+  if(!id||!a||!summary||!partnerLedgers(f)||old&&!partnerLedgers(prior))return false;
+  const version=numberValue(f.version),previousVersion=old?numberValue(prior.version):0;
+  const stamp=timeValue(f,"updatedAt"),actor=textValue(f,"updatedByUid");
+  if(previousVersion===null||version!==previousVersion+1||version>999||!actor||
+    !sameCommit(row,stamp,before,after)||!sameCommit(audit,stamp,before,after)||
+    !sameCommit(summary,stamp,before,after)||timeValue(fieldMap(summary),"updatedAt")!==stamp||
+    audit.value.createTime!==stamp||timeValue(a,"createdAt")!==stamp||
+    audit.path!=="companies/"+id.cid+"/partnerWorkAudits/"+id.date+"__"+id.staff+"__v"+version||
+    (old?old.value.createTime!==row.value.createTime:row.value.createTime!==stamp))return false;
+  // Only the newer full audit schema is matched. Older Owner audit formats
+  // and multiple version changes remain unresolved rather than guessed.
+  const fields=["companyId","hubCompanyId","staffId","date","counts","totalCount","version",
+    "privateCounts","privateTotalCount","staffNameSnapshot","teamIdSnapshot","workLocation","updatedByUid","updatedAt"];
+  if(!fields.every(key=>sameValue(f[key],a[key])))return false;
+  if(!equalCounts(countMap(a.previousCounts,9999,partnerCategories),old?partnerLedgers(prior).legacy:new Map())||
+    !equalCounts(countMap(a.previousPrivateCounts,9999),old?partnerLedgers(prior).privateCounts:new Map()))return false;
+  const current=partnerLedgers(f),previous=old?partnerLedgers(prior):null;
+  const individualTracked=Object.hasOwn(f,"ownerProductCounts")||Object.hasOwn(prior??{},"ownerProductCounts");
+  if(individualTracked&&(!sameValue(a.ownerProductCounts,f.ownerProductCounts)||
+    !sameValue(a.ownerProductTotalCount,f.ownerProductTotalCount)||
+    !equalCounts(countMap(a.previousOwnerProductCounts,9999),previous?.individual??new Map())))return false;
+  if(Object.hasOwn(f,"sbBreakdown")||Object.hasOwn(prior??{},"sbBreakdown")){
+    if(!equalCounts(countMap(a.sbBreakdown,9999),current.split)||
+      !equalCounts(countMap(a.previousSbBreakdown,9999),previous?.split??new Map()))return false;
+  }
+  if(old){
+    const mutable=new Set(["counts","totalCount","privateCounts","privateTotalCount","ownerProductCounts","ownerProductTotalCount",
+      "sbBreakdown","version","updatedByUid","updatedAt","workLocation"]);
+    for(const key of new Set([...Object.keys(prior),...Object.keys(f)]))
+      if(!mutable.has(key)&&!sameValue(prior[key],f[key]))return false;
+    if(Object.hasOwn(prior,"ownerProductCounts")&&!Object.hasOwn(f,"ownerProductCounts"))return false;
+  }
+  return true;
+}
+function classifyPartnerDelta(before,after){
+  const old=new Map(before.documents.map(row=>[row.path,row])),next=new Map(after.documents.map(row=>[row.path,row]));
+  const changed=row=>!old.has(row.path)||canonical(old.get(row.path).value)!==canonical(row.value);
+  const entries=after.documents.filter(row=>partnerEntryPath.test(row.path)&&changed(row));
+  const matched=new Set(),groups=new Map();
+  for(const row of entries){
+    const id=partnerIdentity(row);
+    if(id){const list=groups.get(id.summary)??[];list.push(row);groups.set(id.summary,list);}
+  }
+  let matchedTransactions=0,aggregateMismatches=0;
+  for(const [path,rows] of groups){
+    const summary=next.get(path);
+    if(!summary||!changed(summary)||!matchesDailySummary(next,path)||
+      (old.has(path)?!matchesDailySummary(old,path):rows.some(row=>old.has(row.path)))){
+      aggregateMismatches++;continue;
+    }
+    // Multiple operations in one group need a complete version chain.
+    if(rows.length!==1)continue;
+    const row=rows[0],id=partnerIdentity(row),version=numberValue(fieldMap(row).version);
+    const auditPath="companies/"+id.cid+"/partnerWorkAudits/"+id.date+"__"+id.staff+"__v"+version;
+    const audit=next.get(auditPath);
+    if(!audit||old.has(auditPath)||!partnerTransactionMatches(old.get(row.path),row,audit,summary,before,after))continue;
+    matchedTransactions++;matched.add(row.path);matched.add(auditPath);matched.add(path);
+  }
+  const relevant=path=>partnerEntryPath.test(path)||partnerAuditPath.test(path)||partnerSummaryPath.test(path);
+  const unexplainedChanges=after.documents.filter(row=>relevant(row.path)&&changed(row)&&!matched.has(row.path)).length;
+  const removedDocuments=before.documents.filter(row=>relevant(row.path)&&!next.has(row.path)).length;
+  return {matchedTransactions,matchedDocuments:matched.size,aggregateMismatches,unexplainedChanges,removedDocuments,
+    scope:"single-workspace-transaction-and-separate-ledger-sums-only",actorAuthorizationVerified:false,
+    crossLedgerSemanticOverlapVerified:false,rankingOutputVerified:false};
+}
 // Read-only evidence for the independent review. A difference is never
 // automatically an authorized business write. No paths/fields/amounts leave
 // this function. In particular, do not replace the existing Rules equality gate.
@@ -273,6 +415,7 @@ export function compareBusinessWindow(before,after){
     beforeReadTime:before.readTime,afterReadTime:after.readTime,beforeHash,afterHash,
     beforeDocuments:a.size,afterDocuments:b.size,added,removed,changed,unchanged,
     classification:classifyBusinessDelta(before,after),
+    partnerClassification:classifyPartnerDelta(before,after),
     releaseAuthorized:false,authorizedBusinessWritesVerified:false,productionDocumentWrites:0};
 }
 /**

@@ -330,3 +330,51 @@ test("business window matches exact self-company correction evidence, never auth
  assert.equal(report([old,created,duplicate]).classification.newRecordShapeMatches,0);
  assert.equal(report([old,created,duplicate]).classification.unexplainedChanges,2);
 });
+
+test("partner window reconciles versioned staff entries, new audit and separate daily ledgers without granting release",()=>{
+ const s=stringValue=>({stringValue}),n=integerValue=>({integerValue:String(integerValue)}),ts=timestampValue=>({timestampValue});
+ const map=counts=>({mapValue:{fields:Object.fromEntries(Object.entries(counts).map(([k,v])=>[k,n(v)]))}});
+ const categories=["NURO","SBMNP","YMMNP","YM純新規","SB光・AIR","ウォーター","つばさ・HTB","太陽光・蓄電池AP","U-NEXT"];
+ const counts=v=>map(Object.fromEntries(categories.map(k=>[k,k==="NURO"?v:0])));
+ const a="2026-12-10T01:00:00.000Z",b="2026-12-10T01:01:00.000Z",stamp="2026-12-10T01:00:30.000Z";
+ const date="2026-12-10",cid="private-partner",hub="private-hub",staff="private-staff";
+ const entry="companies/"+cid+"/partnerWorkEntries/"+date+"__"+staff;
+ const daily="companies/"+hub+"/partnerWorkCountDays/"+date+"/reports/"+cid;
+ const auditPath="companies/"+cid+"/partnerWorkAudits/"+date+"__"+staff+"__v2";
+ const row=(path,fields,createTime=a,updateTime=a)=>({path,value:{fields,createTime,updateTime}});
+ const staffFields=(v,version,time)=>({companyId:s(cid),hubCompanyId:s(hub),staffId:s(staff),date:s(date),
+  counts:counts(v),totalCount:n(v),version:n(version),privateCounts:map({custom:3}),privateTotalCount:n(3),
+  ownerProductCounts:map({individual:4}),ownerProductTotalCount:n(4),staffNameSnapshot:s("PRIVATE_PERSON"),
+  teamIdSnapshot:s("private-team"),workLocation:s("private-site"),updatedByUid:s("private-actor"),updatedAt:ts(time),createdAt:ts(a)});
+ const summaryFields=(v,time)=>({source:s("staff-entries-v1"),hubCompanyId:s(hub),partnerCompanyId:s(cid),date:s(date),
+  counts:counts(v),totalCount:n(v),ownerProductCounts:map({individual:4}),ownerProductTotalCount:n(4),
+  partnerName:s("PRIVATE_COMPANY"),updatedAt:ts(time),createdAt:ts(a)});
+ const old=row(entry,staffFields(2,1,a)),oldDaily=row(daily,summaryFields(2,a));
+ const updated=row(entry,staffFields(5,2,stamp),a,stamp),newDaily=row(daily,summaryFields(5,stamp),a,stamp);
+ const audit=row(auditPath,{...updated.value.fields,createdAt:ts(stamp),previousCounts:counts(2),
+  previousPrivateCounts:map({custom:3}),previousOwnerProductCounts:map({individual:4})},stamp,stamp);
+ const snap=(documents,readTime)=>({projectId:PROJECT,format:"firestore-rest-typed-v1",documents,readTime});
+ const before=snap([old,oldDaily],a),report=docs=>compareBusinessWindow(before,snap(docs,b));
+ const good=report([updated,newDaily,audit]);
+ assert.equal(good.partnerClassification.matchedTransactions,1);
+ assert.equal(good.partnerClassification.matchedDocuments,3);
+ assert.equal(good.partnerClassification.unexplainedChanges,0);
+ assert.equal(good.partnerClassification.crossLedgerSemanticOverlapVerified,false);
+ assert.equal(good.partnerClassification.rankingOutputVerified,false);
+ assert.equal(good.releaseAuthorized,false);
+ assert.ok(!/PRIVATE_PERSON|private-staff|private-hub|private-actor/.test(JSON.stringify(good)));
+ const double=structuredClone(newDaily);double.value.fields.counts=counts(10);double.value.fields.totalCount=n(10);
+ const individualLost=structuredClone(newDaily);delete individualLost.value.fields.ownerProductCounts;delete individualLost.value.fields.ownerProductTotalCount;
+ const badAudit=structuredClone(audit);badAudit.value.fields.previousCounts=counts(1);
+ const skipped=structuredClone(updated);skipped.value.fields.version=n(3);
+ const moved=structuredClone(updated);moved.value.fields.teamIdSnapshot=s("other");
+ for(const docs of [[updated,double,audit],[updated,individualLost,audit],[updated,newDaily,badAudit],
+  [updated,newDaily],[skipped,newDaily,audit],[moved,newDaily,audit]]){
+  const result=report(docs);
+  assert.equal(result.partnerClassification.matchedTransactions,0);
+  assert.ok(result.partnerClassification.unexplainedChanges>0);
+  assert.equal(result.releaseAuthorized,false);
+ }
+ assert.equal(report([updated,double,audit]).partnerClassification.aggregateMismatches,1);
+ assert.equal(report([newDaily,audit]).partnerClassification.removedDocuments,1);
+});
