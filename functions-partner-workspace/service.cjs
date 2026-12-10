@@ -17,7 +17,7 @@ const validCompanyName=x=>typeof x==="string"&&x.trim().length>0&&
 const clean=x=>typeof x==="string"?x.trim():"";
 function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>false,sharedRankingEnabled=()=>false,
  submissionPublicationEnabled=()=>false,ownerCorrectionReadEnabled=()=>false,
- ownerCorrectionWriteEnabled=()=>false,individualCountInputEnabled=()=>false,requireOwnerProductSelection=true,now=()=>Date.now()}={}){
+ ownerCorrectionWriteEnabled=()=>false,individualCountInputEnabled=()=>false,individualCountMutationEnabled=individualCountInputEnabled,requireOwnerProductSelection=true,now=()=>Date.now()}={}){
  if(!db||!getAuth||!FieldValue||!Timestamp||!HttpsError)throw Error("missing_partner_workspace_dependency");
  const fail=(code="permission-denied")=>{throw new HttpsError(code,"権限・入力内容を確認できません。");};
  const verifySubmissionPublication=createPartnerSubmissionPublicationGuard({db,requireOwnerProductSelection});
@@ -56,6 +56,8 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
  // Separate new individual counts from the immutable legacy category sums.
  // Default OFF; the existing callable entry binds a separate explicit release gate.
  const individualOn=()=>submissionPublicationEnabled()===true&&individualCountInputEnabled()===true;
+ // Keep compatible reads and legacy edits available while new-format writes are closed.
+ const individualMutationOn=()=>individualOn()&&individualCountMutationEnabled()===true;
  const hasIndividualLedger=x=>Object.hasOwn(x,"ownerProductCounts")||
   Object.hasOwn(x,"ownerProductTotalCount");
  const readIndividualLedger=(x,aggregate=false)=>{
@@ -86,6 +88,19 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   if(!Number.isSafeInteger(total)||total!==daily.total-prior.total+next.total||
      Object.keys(counts).length>1000)fail("data-loss");
   return {counts,total};
+ };
+ // Legacy clients edit only the category ledger they can represent. The
+ // shared-catalog route must retain both saved individual ledgers and their
+ // audit snapshots; strict Owner-selected and disabled routes stay closed.
+ const preservedLegacyIndividual=(old,daily,individualRequest)=>{
+  if(individualRequest||!hasIndividualLedger(old))return null;
+  if(requireOwnerProductSelection!==false||!individualOn())fail("failed-precondition");
+  if(!hasIndividualLedger(daily))fail("data-loss");
+  const prior=readIndividualLedger(old);
+  // Validate that the daily ledger can account for this staff row. No change
+  // to its individual values, even if the legacy request contains zero counts.
+  mergeIndividualDaily(readIndividualLedger(daily,true),prior,prior);
+  return prior;
  };
  // Append-only history. Never change old sales, count documents or team snapshots.
  const appendTeamMove=(data,from,to,day)=>{
@@ -1117,7 +1132,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
      ownerCorrectionWriteEnabled()!==true)fail("unavailable");
   const a=await actor(request),d=request?.data||{};
   const individualRequest=Object.hasOwn(d,"ownerProductCounts");
-  if(individualRequest&&!individualOn())fail("failed-precondition");
+  if(individualRequest&&!individualMutationOn())fail("failed-precondition");
   const keys=individualRequest?"correctionReason|counts|date|expectedVersion|ownerProductCounts|partnerCompanyId|sbBreakdown|staffId":
    "correctionReason|counts|date|expectedVersion|partnerCompanyId|sbBreakdown|staffId";
   if(!d||typeof d!=="object"||Array.isArray(d)||
@@ -1147,8 +1162,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
         old.teamIdSnapshot!==undefined)
     fail("failed-precondition");
    if(old.version!==d.expectedVersion)fail("aborted");
-   // Legacy-only requests must not silently ignore new individual counts.
-   if(hasIndividualLedger(old)&&!individualRequest)fail("failed-precondition");
+   const preservedIndividual=preservedLegacyIndividual(old,daily,individualRequest);
    if(daily.source!=="staff-entries-v1"||daily.hubCompanyId!==hub.cid||
       daily.partnerCompanyId!==d.partnerCompanyId||daily.date!==date||
       !validCompanyName(daily.partnerName))fail("failed-precondition");
@@ -1210,7 +1224,9 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
     previousCounts:prior,previousPrivateCounts:savedPrivate.counts,
     ...(split.tracked?{previousSbBreakdown:split.before,sbBreakdown:split.after}:{}),
     ...(individual?{ownerProductCounts:individual.counts,ownerProductTotalCount:individual.total,
-     previousOwnerProductCounts:individualPrior.counts}:{}),
+     previousOwnerProductCounts:individualPrior.counts}:preservedIndividual?{
+     ownerProductCounts:preservedIndividual.counts,ownerProductTotalCount:preservedIndividual.total,
+     previousOwnerProductCounts:preservedIndividual.counts}:{}),
     correctionReason:d.correctionReason,correctedByOwnerUid:a.uid,
     correctionKind:"hub_owner_existing_count_v3",createdAt:stamp});
    return {saved:true,scope:"hub-owner-existing-only",
@@ -1227,7 +1243,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
   const individualRequest=Object.hasOwn(d,"ownerProductCounts");
   // This staged save/read connection is intentionally not enabled in index.js.
   // Do not acknowledge an unsupported payload as saved.
-  if(individualRequest&&!individualOn())fail("failed-precondition");
+  if(individualRequest&&!individualMutationOn())fail("failed-precondition");
   const hasPrivateCounts=Object.prototype.hasOwnProperty.call(d,"privateCounts");
   const requestedPrivate=hasPrivateCounts?validatePrivateCounts(d.privateCounts).counts:null;
   // A count-only API must never silently accept and discard CB-tier entries.
@@ -1281,7 +1297,7 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
    // within this SAME authenticated count transaction. This permits ON-only
    // edits without deleting OFF history or altering the old company sum.
    let effectiveCounts=counts,effectiveTotal=total,individualResult,individualPrior,individualDaily;
-   if(hasIndividualLedger(old)&&!individualRequest)fail("failed-precondition");
+   const preservedIndividual=preservedLegacyIndividual(old,existing,individualRequest);
    if(submissionPublicationEnabled()===true){
     // Private counts belong to the retired input scheme. Owner approval may
     // publish historic counts but cannot authorize writes through that scheme.
@@ -1383,7 +1399,9 @@ function makeWorkspace({db,getAuth,FieldValue,Timestamp,HttpsError,enabled=()=>f
    const audit=collection(s.cid,"partnerWorkAudits").doc(date+"__"+staffId+"__v"+nextVersion);
    tx.create(audit,{...row,previousCounts:prior,previousPrivateCounts:previousPrivate,
      ...(split.tracked?{previousSbBreakdown:split.before,sbBreakdown:split.after}:{}),
-     ...(individualPrior?{previousOwnerProductCounts:individualPrior.counts}:{}),
+     ...(individualPrior?{previousOwnerProductCounts:individualPrior.counts}:preservedIndividual?{
+      ownerProductCounts:preservedIndividual.counts,ownerProductTotalCount:preservedIndividual.total,
+      previousOwnerProductCounts:preservedIndividual.counts}:{}),
      createdAt:nowStamp});
    return {saved:true,staffId,date,version:nextVersion,totalCount:total,
      privateTotalCount:privateValidated.total,...visibleIndividual};

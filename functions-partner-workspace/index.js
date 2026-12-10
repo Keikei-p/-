@@ -18,6 +18,7 @@ const service=makeWorkspace({
  // are explicitly enabled after the canonical joint ranking is ready.
  requireOwnerProductSelection:false,
  individualCountInputEnabled:()=>process.env.NICO_PARTNER_INDIVIDUAL_COUNT_INPUT_ENABLED==="enabled",
+ individualCountMutationEnabled:()=>process.env.NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED==="enabled",
  // Independent gates; neither list nor correction is enabled by the workspace.
  ownerCorrectionReadEnabled:()=>process.env.NICO_PARTNER_OWNER_CORRECTION_READ_ENABLED==="enabled",
  ownerCorrectionWriteEnabled:()=>process.env.NICO_PARTNER_OWNER_CORRECTION_V3_ENABLED==="enabled"
