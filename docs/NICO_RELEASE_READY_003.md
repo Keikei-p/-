@@ -6,6 +6,8 @@
 
 rr006の固定bindingを持つ未開始ジャーナルを使用する。稼働中の全Functions、Firestore Rules、Hostingリリース識別子、48時間以内かつ有効期限まで24時間超のREADYバックアップを照合する。出力は確認時刻付きの証跡で、`releaseAuthorized:false` のまま。既存の正式承認、独立監査、営業継続と原票保全の実証、実行者の排他は引き続き公開前に必要。ジャーナルと本番構成への書き込みは行わない。
 
+実証跡が揃ったら、同じコマンドの末尾に `<Owner承認コメントID> <PREP-019監査原本> <請求根拠原本>` を渡して同時に照合できる。承認コメントは既存のIssue #832から取得する。承認の `releaseReadiness.freshAttemptReview` は `attemptBindingSha256`、`pr`、`reviewedHead`、`reportSha256`、`ownerAccepted` を持つ。監査原本は差分head、試行binding、候補・Rules blob・3計画、費用計画の正規化指紋を同一の審査対象として記録する。請求根拠と監査原本は実バイトを照合する。照合成功時も切替停止条件は引き続き適用される。
+
 事業コードは [#831](https://github.com/Keikei-p/-/pull/831) の `243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72` に固定。Rulesは [#833](https://github.com/Keikei-p/-/pull/833) の既存実装・既存検証と同じ候補blob `9eca5c49957d370bbf092b9783dfa0e97f1a735a`。公開Workflow・ランナーの独立レビューは #834、認証・端末・業務・承認の受入は [#832](https://github.com/Keikei-p/-/issues/832) に集約する。
 
 ## 読み取り計画

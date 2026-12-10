@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,checkRulesWindow,executeStep,inspectFreshFunctionsBaseline,lock,stagesFor} from '../tools/production/nico-release-003-functions.mjs';
-import {fingerprint} from '../tools/hosting/nico-release-003.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,inspectFreshFunctionsBaseline,lock,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
+import {fingerprint,sha256} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
  const sourcePackages=Object.fromEntries(lock.packages.map(p=>[p.name,{bucket:lock.bucket,object:'fixture/'+p.name+'.zip',generation:p.generation}]));
@@ -70,4 +70,57 @@ test('read-only baseline rejects a missing binding or pending operation before n
  for(const invalid of [journal,{...bound,pending:null},{...bound,rules:null}]){
   await assert.rejects(inspectFreshFunctionsBaseline({request,bundle,journal:invalid}),/FRESH_UNSTARTED_ATTEMPT_REQUIRED/);
  }
+});
+
+function approvalFixture(){
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const {hostingPlanSha256,rulesPlanHash}=bound.attemptBinding;
+ const attemptBindingSha256=bound.attemptBindingSha256;
+ const billingBytes=Buffer.from('illustrative billing evidence');
+ const reviewedAt=new Date().toISOString();
+ const reference='1'.repeat(64);
+ const reviewedHead='2'.repeat(40);
+ const costJpy={mode:'paid-no-free-minutes',approvedCeiling:1700,incurred:198,
+  remainingWithRollback:1502,otherForward:175,otherRollback:175,usdJpy:160.9,taxRate:0.1,
+  asOf:reviewedAt,billingEvidenceSha256:sha256(billingBytes),fxEvidenceSha256:reference,taxEvidenceSha256:reference,
+  stages:bundle.plan.stages.map((_,i)=>({stage:i+1,forward:64,rollback:64,forwardFreeMinutes:0,rollbackFreeMinutes:0}))};
+ const checks=Object.fromEntries(['deploymentExclusivity','singleWorkingJournal','mixedVersionCompatibility',
+  'businessWritePreservation','configurationOnlyRollback','costEvidence'].map(key=>[key,'PASS']));
+ const report={schema:'nico-rr006-independent-review-v1',reviewId:'PREP-019',reviewer:'Muse',
+  independentOfImplementation:true,result:'PASS',blockingFindings:[],repository:'Keikei-p/-',project:lock.project,pr:849,
+  reviewedHead,attemptBindingSha256,candidate:lock.candidate,candidateRulesBlob,functionsPlanSha256:bundle.planHash,
+  rulesPlanHash,hostingPlanSha256,costPlanSha256:fingerprint(costJpy),reviewedAt,checks};
+ const reportBytes=Buffer.from(JSON.stringify(report));
+ const approval={candidate:lock.candidate,functionsPlanSha256:bundle.planHash,hostingPlanSha256,costJpy,
+  approvedForFunctionSources:true,approvedForFunctionFlags:true,approvedForCombinedUpdates:true,approvedForHosting:true,
+  recurringCostAdded:false,rulesCutover:{rulesPlanHash,candidateRulesBlob,approvedForRules:true},
+  releaseReadiness:{attempt:identity.attempt,diagnosticCommentId:'1234',freshAttemptReview:{
+   pr:849,reviewedHead,attemptBindingSha256,reportSha256:sha256(reportBytes),ownerAccepted:true}},
+  evidence:Object.fromEntries(['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview']
+   .map(key=>[key,'fixture']))};
+ const repo={full_name:'Keikei-p/-'};
+ return {bundle,journal:bound,approval,reportBytes,billingBytes,
+  reviewedPr:{number:849,base:{ref:'main',repo},head:{sha:reviewedHead,repo}}};
+}
+
+test('fresh approval validates exact rr006 plan, billing bytes and audit without authorizing deployment',async()=>{
+ const args=approvalFixture();
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ await assert.rejects(checkRulesWindow({...args,request:async()=>assert.fail('unexpected request')}),
+  /FRESH_ATTEMPT_REVIEW_NOT_CONNECTED/);
+});
+
+test('fresh approval refuses a different attempt, modified evidence, or a one-yen overrun',()=>{
+ let a=approvalFixture();
+ a.approval.releaseReadiness.attempt='rr005-retry-20261205';
+ assert.throws(()=>validateFreshApproval(a),/FRESH_ATTEMPT_APPROVAL_MISMATCH/);
+ a=approvalFixture();
+ a.reviewedPr.head.sha='3'.repeat(40);
+ assert.throws(()=>validateFreshApproval(a),/FRESH_ATTEMPT_REVIEWED_HEAD_CHANGED/);
+ a=approvalFixture();
+ assert.throws(()=>validateFreshApproval({...a,reportBytes:Buffer.from('{}')}),/FRESH_REVIEW_HASH_MISMATCH/);
+ assert.throws(()=>validateFreshApproval({...a,billingBytes:Buffer.from('other quote')}),/FRESH_BILLING_EVIDENCE_HASH_MISMATCH/);
+ a.approval.costJpy.incurred++;
+ assert.throws(()=>validateFreshApproval(a),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
 });

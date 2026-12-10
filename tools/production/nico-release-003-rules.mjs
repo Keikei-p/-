@@ -6,10 +6,10 @@
  */
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync} from 'node:fs';
+import {readFileSync,writeFileSync,renameSync,existsSync,openSync,closeSync,unlinkSync,statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {checkRulesWindow,inspectFreshFunctionsBaseline,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
+import {checkRulesWindow,inspectFreshFunctionsBaseline,validateFreshApproval,verifyActivationRules,liveRuleset,legacyRulesBlob,candidateRulesBlob,rulesPlanHash,lock} from './nico-release-003-functions.mjs';
 import {readCandidate,fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {collect,fingerprint as snapshotHash,validateSafeCall} from '../readonly-backup/backup.mjs';
 import {summarizeBackups} from './inspect-firestore-backups-readonly.mjs';
@@ -351,14 +351,29 @@ async function main(){
  const [mode,id,planFile,journalFile]=process.argv.slice(2);
  if(mode==='inspect-fresh-baseline'){
   const [functionsFile,hostingFile,freshJournalFile]=[id,planFile,journalFile];
-  check(process.argv.length===6&&functionsFile&&hostingFile&&freshJournalFile,
+  const [approvalId,reviewFile,billingFile]=process.argv.slice(6);
+  const withApproval=process.argv.length===9;
+  check((process.argv.length===6||withApproval)&&functionsFile&&hostingFile&&freshJournalFile,
    'FRESH_ATTEMPT_PLANS_AND_JOURNAL_REQUIRED');
   const journal=readJson(freshJournalFile);
   check(journal.attemptBindingSha256==='3fcd407be1851259b026f0b7bd5deac46813129ea1532ef7e6290a0c54bd7ecb',
    'RR006_JOURNAL_BINDING_REQUIRED');
+  const bundle=readJson(functionsFile);
+  const hostingBundle=readJson(hostingFile);
+  if(withApproval){
+   const readEvidence=path=>{
+    const info=statSync(path);
+    check(info.isFile()&&info.size>0&&info.size<=1024*1024,'FRESH_EVIDENCE_FILE_REQUIRED');
+    return readFileSync(path);
+   };
+   const reviewedPr=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/pulls/849'],
+    {encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+   validateFreshApproval({approval:ownerApproval(approvalId),bundle,journal,
+    reportBytes:readEvidence(reviewFile),billingBytes:readEvidence(billingFile),reviewedPr});
+  }
   const request=transport(operatorToken(),false);
-  console.log(JSON.stringify(await inspectFreshAttemptBaseline({request,
-   bundle:readJson(functionsFile),hostingBundle:readJson(hostingFile),journal})));
+  const result=await inspectFreshAttemptBaseline({request,bundle,hostingBundle,journal});
+  console.log(JSON.stringify({...result,approvalEvidenceVerified:withApproval}));
   return;
  }
  check(['apply','reconcile','verify','rollback'].includes(mode)&&planFile&&journalFile&&existsSync(planFile)&&existsSync(journalFile),'RULES_MODE_OR_PLAN_REQUIRED');

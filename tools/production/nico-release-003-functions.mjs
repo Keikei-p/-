@@ -38,6 +38,7 @@ const flagSteps = [
   ['correctHubPartnerCounts',{...individual,HUB_OWNER_COUNT_CORRECTION_V3_ENABLED:'enabled'}],
 ];
 const hashPattern = /^[a-f0-9]{64}$/;
+const rr006Attempt = 'rr006-20261210';
 const validName = value => typeof value === 'string' && value.startsWith(`${prefix}/functions/`) && lock.functionNames.includes(value);
 const sourceOf = fn => fn.buildConfig?.sourceProvenance?.resolvedStorageSource;
 const same = (a,b) => fingerprint(a) === fingerprint(b);
@@ -58,19 +59,21 @@ export function stagesFor(sourcePackages) {
   });
 }
 
-function paidCostPlan(approval, count) {
+function paidCostPlan(approval, count, freshAttempt = false) {
   const cost = approval?.costJpy;
   return cost?.mode === 'paid-no-free-minutes' && cost.approvedCeiling === 1700 &&
-    approval.releaseReadiness?.attempt === 'rr005-retry-20261205' &&
+    approval.releaseReadiness?.attempt === (freshAttempt ? rr006Attempt : 'rr005-retry-20261205') &&
     /^\d+$/.test(approval.releaseReadiness?.diagnosticCommentId ?? '') &&
-    count === 9 && cost.remainingWithRollback === 1502 &&
-    cost.otherForward === 175 && cost.otherRollback === 175 &&
+    count === 9 &&
+    (freshAttempt ? [cost.incurred,cost.remainingWithRollback,cost.otherForward,cost.otherRollback].every(Number.isSafeInteger) &&
+      cost.otherForward >= 175 && cost.otherRollback >= 175 : cost.remainingWithRollback === 1502 &&
+      cost.otherForward === 175 && cost.otherRollback === 175) &&
     cost.freeTier === undefined && Array.isArray(cost.stages) && cost.stages.length === count &&
-    cost.stages.every(item => item?.forward === 64 && item.rollback === 64 &&
+    cost.stages.every(item => (freshAttempt ? Number.isSafeInteger(item?.forward) && Number.isSafeInteger(item.rollback) : item?.forward === 64 && item.rollback === 64) &&
       item.forwardFreeMinutes === 0 && item.rollbackFreeMinutes === 0);
 }
 
-export function functionsApproval(approval, planHash, count) {
+function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
   const evidence = ['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview'];
   const cost = approval?.costJpy;
   check(approval?.candidate === candidate && approval.functionsPlanSha256 === planHash &&
@@ -78,7 +81,8 @@ export function functionsApproval(approval, planHash, count) {
     approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
     [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
     cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling &&
-    (cost.mode === undefined && cost.approvedCeiling <= 500 || paidCostPlan(approval, count)),
+    (freshAttempt ? paidCostPlan(approval,count,true) :
+      cost.mode === undefined && cost.approvedCeiling <= 500 || paidCostPlan(approval,count)),
     'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
   // Use zero complimentary minutes unless a fresh account-level allocation covers the plan.
   const floor = minutes => Math.ceil((60-minutes) * 0.006 * cost.usdJpy * (1+cost.taxRate));
@@ -97,6 +101,48 @@ export function functionsApproval(approval, planHash, count) {
     Number.isInteger(cost.freeTier.confirmedAvailable) && cost.freeTier.confirmedAvailable >= usedFree &&
     cost.freeTier.confirmedAvailable <= 2500 && cost.freeTier.exclusiveBudgetWindow === true &&
     hashPattern.test(cost.freeTier.evidenceSha256), 'ACCOUNT_FREE_MINUTES_NOT_VERIFIED');
+}
+
+export function functionsApproval(approval, planHash, count) {
+  validateFunctionsApproval(approval,planHash,count,false);
+}
+
+export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){
+  validateJournal(bundle,journal);
+  const binding=journal.attemptBinding;
+  const review=approval?.releaseReadiness?.freshAttemptReview;
+  check(binding?.attempt===rr006Attempt&&
+    approval?.releaseReadiness?.attempt===rr006Attempt&&review?.attemptBindingSha256===journal.attemptBindingSha256&&
+    approval.hostingPlanSha256===binding.hostingPlanSha256&&
+    approval.rulesCutover?.rulesPlanHash===binding.rulesPlanHash&&
+    approval.rulesCutover.candidateRulesBlob===candidateRulesBlob&&
+    approval.rulesCutover.approvedForRules===true&&approval.approvedForHosting===true&&
+    review.ownerAccepted===true&&review.pr===849&&/^[a-f0-9]{40}$/.test(review.reviewedHead??'')&&
+    hashPattern.test(review.reportSha256),'FRESH_ATTEMPT_APPROVAL_MISMATCH');
+  check(reviewedPr?.number===849&&reviewedPr.base?.ref==='main'&&
+    reviewedPr.base.repo?.full_name==='Keikei-p/-'&&reviewedPr.head?.repo?.full_name==='Keikei-p/-'&&
+    reviewedPr.head.sha===review.reviewedHead,'FRESH_ATTEMPT_REVIEWED_HEAD_CHANGED');
+  validateFunctionsApproval(approval,bundle.planHash,bundle.plan.stages.length,true);
+  check(Buffer.isBuffer(billingBytes)&&billingBytes.length>0&&billingBytes.length<=1024*1024&&
+    sha256(billingBytes)===approval.costJpy.billingEvidenceSha256,'FRESH_BILLING_EVIDENCE_HASH_MISMATCH');
+  check(Buffer.isBuffer(reportBytes)&&reportBytes.length>0&&reportBytes.length<=1024*1024&&
+    sha256(reportBytes)===review.reportSha256,'FRESH_REVIEW_HASH_MISMATCH');
+  let report;
+  try{report=JSON.parse(reportBytes.toString('utf8').replace(/^\uFEFF/,''));}
+  catch{throw Error('FRESH_ATTEMPT_REVIEW_INVALID');}
+  const required=['deploymentExclusivity','singleWorkingJournal','mixedVersionCompatibility',
+    'businessWritePreservation','configurationOnlyRollback','costEvidence'];
+  check(report?.schema==='nico-rr006-independent-review-v1'&&report.reviewId==='PREP-019'&&
+    report.reviewer==='Muse'&&report.independentOfImplementation===true&&report.result==='PASS'&&
+    Array.isArray(report.blockingFindings)&&report.blockingFindings.length===0&&
+    report.repository==='Keikei-p/-'&&report.project===project&&report.pr===review.pr&&
+    report.reviewedHead===review.reviewedHead&&report.attemptBindingSha256===journal.attemptBindingSha256&&
+    report.candidate===candidate&&report.candidateRulesBlob===candidateRulesBlob&&
+    report.functionsPlanSha256===bundle.planHash&&report.rulesPlanHash===binding.rulesPlanHash&&
+    report.hostingPlanSha256===binding.hostingPlanSha256&&
+    report.costPlanSha256===fingerprint(approval.costJpy)&&
+    Number.isFinite(Date.parse(report.reviewedAt))&&Date.parse(report.reviewedAt)<=Date.now()&&
+    required.every(key=>report.checks?.[key]==='PASS'),'FRESH_ATTEMPT_REVIEW_INVALID');
 }
 
 const stageCheck = ['tabPolicyRead','ownerTabRead','ownerTabAuthorization',
