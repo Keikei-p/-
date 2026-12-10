@@ -1,6 +1,6 @@
 import {execFileSync} from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
-import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync} from 'node:fs';
+import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync, unlinkSync, statSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
@@ -361,10 +361,13 @@ async function activeRules(request,name,expectedBlob) {
   return before;
 }
 
-export async function checkRulesWindow({request,bundle,journal,approval}) {
+export async function checkRulesWindow({request,bundle,journal,approval,authorization}) {
   validateJournal(bundle,journal);
-  check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
-  functionsApproval(approval,bundle.planHash,bundle.plan.stages.length);
+  if(isCompatiblePlan(bundle.plan))validateFreshApproval({...authorization,approval,bundle,journal});
+  else{
+    check(!journal.attemptBinding,'FRESH_ATTEMPT_REVIEW_NOT_CONNECTED');
+    functionsApproval(approval,bundle.planHash,bundle.plan.stages.length);
+  }
   const proof = approval.rulesCutover;
   check(!journal.pending && journal.done.length === 0 && proof?.phase === 'compatibility-verified' &&
     proof.approvedForRules === true && proof.exclusiveWindow === true && compatibilityVerified(proof),
@@ -1002,13 +1005,20 @@ async function reconcileFunctionCheckpoint({request,bundle,journal,save}) {
   } catch { return unknown('CLOUD_CHECKPOINT_UNVERIFIED'); }
 }
 
-function transport(token, writable) {
+export function functionTransport(token, writable=false, journalWritable=false) {
   const origins = new Set([new URL(functionsApi).origin,new URL(runApi).origin,new URL(buildApi).origin,new URL(rulesApi).origin,
     'https://storage.googleapis.com','https://cloudresourcemanager.googleapis.com']);
   return async (method,address,body,bytes) => {
     const url = new URL(address);
-    check(origins.has(url.origin) && (method === 'GET' || (writable && method === 'PATCH' && url.origin === new URL(functionsApi).origin &&
-      validName(url.pathname.slice(4)) && Object.values(mask).includes(url.searchParams.get('updateMask')))), 'UNAPPROVED_FUNCTION_REQUEST');
+    const generation=url.searchParams.get('ifGenerationMatch');
+    const journalWrite=journalWritable&&method==='POST'&&
+      (generation==='0'||generationPattern.test(generation??''))&&
+      address===freshReleaseJournalUpload+'&ifGenerationMatch='+generation&&
+      body?.schema==='nico-rr006-working-journal-v1'&&hashPattern.test(body.binding??'');
+    check(!url.username&&!url.password&&!url.hash&&origins.has(url.origin) &&
+      (method === 'GET' || journalWrite || (writable && method === 'PATCH' && url.origin === new URL(functionsApi).origin &&
+      validName(url.pathname.slice(4)) && body?.name===url.pathname.slice(4)&&
+      Object.values(mask).includes(url.searchParams.get('updateMask')))), 'UNAPPROVED_FUNCTION_REQUEST');
     const headers = {Authorization:`Bearer ${token}`,'x-goog-user-project':project};
     if (body !== undefined) headers['Content-Type']='application/json';
     const response = await fetch(url,{method,headers,redirect:'error',signal:AbortSignal.timeout(60000),
@@ -1020,7 +1030,7 @@ function transport(token, writable) {
 
 export async function verifyFinalInventory(token, expected, receipt, approval) {
   check(hashPattern.test(expected), 'FINAL_FUNCTION_CHECKPOINT_REQUIRED');
-  const request = transport(token,false);
+  const request = functionTransport(token,false);
   const records = await inventory(request);
   check(fingerprint(hashInventory(records)) === expected, 'FINAL_FUNCTION_CHECKPOINT_CHANGED');
   for (const [target,flags] of flagSteps) {
@@ -1046,8 +1056,160 @@ function getApproval(id) {
   return JSON.parse(comment.body.trim());
 }
 
+function readEvidenceFile(path){
+  const info=statSync(path);
+  check(info.isFile()&&info.size>0&&info.size<=1024*1024,'FRESH_EVIDENCE_FILE_REQUIRED');
+  return readFileSync(path);
+}
+
+function approvedCompatibleCheckout(approval){
+  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+  const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  const head=git('rev-parse','HEAD');
+  check(resolve(git('rev-parse','--show-toplevel'))===resolve(fileURLToPath(new URL('../../',import.meta.url)))&&
+    git('status','--porcelain','--untracked-files=no')===''&&git('branch','--show-current')==='main'&&
+    head===git('rev-parse','origin/main')&&approval.rulesCutover?.reviewedMainSha===head&&
+    ['https://github.com/Keikei-p/-.git','https://github.com/Keikei-p/-','git@github.com:Keikei-p/-.git'].includes(git('remote','get-url','origin')),
+    'REVIEWED_CLEAN_MAIN_REQUIRED');
+  check(gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head,'REVIEWED_MAIN_MOVED');
+  const pr=gh('repos/Keikei-p/-/pulls/849');
+  check(pr.merged===true&&pr.merge_commit_sha===head&&
+    git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+pr.head.sha).tree?.sha,
+    'COMPATIBLE_REVIEWED_TREE_REQUIRED');
+  const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
+  check(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+  const latest=new Map();
+  for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latest.set(row.user?.login,row);
+  check(![...latest.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===pr.head.sha),
+    'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+  return pr;
+}
+function operatorToken(){
+  const command=process.platform==='win32'?'gcloud.cmd':'gcloud';
+  const token=execFileSync(command,['auth','application-default','print-access-token','--quiet'],
+    {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
+  check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+  return token;
+}
+
+// A single CLI for the existing coordinator, not a new release system.
+// All production operations retain the approved main/Owner/audit gates.
+// The Hosting workflow remains the sole Hosting release entrypoint.
+export async function runCompatibleOperation({coordinator,bundle,initialJournal,operation,approval,authorization,
+  expectedGeneration,manual,previousBusiness,request,rulesRequest,hostingBundle}){
+  validateJournal(bundle,initialJournal);
+  check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
+  const isRules=operation.startsWith('rules-');
+  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback'].includes(operation),
+    'COMPATIBLE_OPERATION_UNAVAILABLE');
+  validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
+  if(operation==='initialize'){
+    check(manual==='CONFIRM_NICO_COMPATIBLE_INITIALIZE '+initialJournal.attemptBindingSha256,
+      'COMPATIBLE_INITIALIZE_CONFIRMATION_REQUIRED');
+    const {inspectFreshAttemptBaseline}=await import('./nico-release-003-rules.mjs');
+    await inspectFreshAttemptBaseline({request:rulesRequest,bundle,journal:initialJournal,hostingBundle});
+    const predecessor=bundle.predecessor;
+    const current=await prepareCompatibleFunctionsPlan(request,predecessor.bundle,predecessor.journal,compatibleSourcePins);
+    check(current.planHash===bundle.planHash,'COMPATIBLE_PLAN_CHANGED');
+    const result=await coordinator.initialize();
+    return {state:'JOURNAL_INITIALIZED',generation:result.generation,productionDocumentWrites:0};
+  }
+  const observed=await coordinator.read(),journal=observed.state.journal;
+  check(observed.generation===expectedGeneration&&observed.state.phase==='idle','RELEASE_JOURNAL_STALE_OR_BUSY');
+  validateFreshApproval({...authorization,approval,bundle,journal});
+  if(isRules){
+    const {applyRules,finalizeRules,rollbackRules}=await import('./nico-release-003-rules.mjs');
+    check(manual==='CONFIRM_NICO_RULES_'+operation.slice(6).toUpperCase()+' '+rulesPlanHash,
+      'MANUAL_RULES_CONFIRMATION_REQUIRED');
+    if(operation==='rules-apply'){
+      check(!journal.rules,'RULES_ALREADY_STARTED_RECONCILE_REQUIRED');
+      await checkRulesWindow({request:rulesRequest,bundle,journal,approval,authorization});
+    }else if(operation==='rules-verify'){
+      check(journal.rules?.state==='AUTHENTICATED_PROOF_PENDING','RULES_PENDING_PROOF_REQUIRED');
+      await verifyActivationRules(rulesRequest,approval.rulesCutover);
+    }else{
+      check(!journal.individualWriterExposed&&journal.done.length===0&&
+        approval.rulesCutover?.approvedForRulesRollback===true&&
+        same(journal.inventory,bundle.plan.before),'RULES_ROLLBACK_DEPENDENCY_REVIEW_REQUIRED');
+    }
+    return coordinator.run(operation,expectedGeneration,({journal,scope})=>
+      ({'rules-apply':applyRules,'rules-verify':finalizeRules,'rules-rollback':rollbackRules}[operation])(
+        {request:rulesRequest,bundle,journal,approval,authorization,manual,scope}));
+  }
+  const direction=operation.slice('functions-'.length),forward=direction==='apply';
+  const index=journal.done.length-Number(!forward),step=bundle.plan.stages[index];
+  check(step&&manual==='CONFIRM_NICO_'+(forward?'FUNCTION_STAGE':'FUNCTION_ROLLBACK')+' '+(index+1)+' '+step.name.split('/').at(-1)+' '+bundle.planHash,
+    'EXACT_FUNCTION_MANUAL_CONFIRMATION_REQUIRED');
+  check(!journal.pending&&!journal.attemptedStages.some(x=>x.direction===direction&&x.stage===index+1),'COMPATIBLE_STAGE_ALREADY_ATTEMPTED');
+  if(forward){
+    check(journal.rules?.state==='RULES_VERIFIED','RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
+    if(index>0)checkBusiness(previousBusiness,{planHash:bundle.planHash,stage:index,revision:journal.done[index-1].proof.revision,
+      checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+  }else{
+    check(compatibleRecoveryStages(bundle.plan.stages,journal)[0]?.name===step.name&&
+      (!journal.individualWriterExposed||index>=9),'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
+  }
+  return coordinator.run(operation,expectedGeneration,({journal,scope})=>
+    executeStep({request,bundle,journal,scope,direction,approval,authorization,previousBusiness,manual}));
+}
+
+async function compatibleCli(args){
+  const [operation,...rest]=args;
+  if(operation==='bind'){
+    const [predecessorFile,predecessorJournalFile,preparedFile,out]=rest;
+    check(rest.length===4&&rest.every(Boolean)&&!existsSync(out),'COMPATIBLE_BIND_OUTPUT_REQUIRED');
+    const result=bindCompatibleAttempt(json(predecessorFile),json(predecessorJournalFile),json(preparedFile),
+      {nonce:randomUUID(),createdAt:new Date().toISOString()});
+    writeJson(out,result);
+    console.log('COMPATIBLE_BINDING_SHA256='+result.journal.attemptBindingSha256+' WRITES=0 RELEASE_AUTHORIZED=NO');
+    return;
+  }
+  const [boundFile,approvalId,reviewFile,billingFile,generation,extra]=rest;
+  check(boundFile&&existsSync(boundFile),'COMPATIBLE_BOUND_FILE_REQUIRED');
+  const {bundle,journal:initialJournal}=json(boundFile);
+  validateJournal(bundle,initialJournal);
+  check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
+  if(operation==='status'){
+    check(rest.length===1,'COMPATIBLE_STATUS_ARGUMENTS');
+    const coordinator=freshReleaseCoordinator(functionTransport(operatorToken()),bundle,initialJournal);
+    const {generation,state}=await coordinator.read();
+    console.log(JSON.stringify({generation,phase:state.phase,operation:state.claim?.operation??null,
+      completed:state.journal.done.length,total:11,rules:state.journal.rules?.state??'NOT_STARTED',
+      hosting:state.journal.hosting??null,pending:state.journal.pending?.name??null,
+      attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),writes:0}));
+    return;
+  }
+  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff'].includes(operation)&&
+    rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
+  const approval=getApproval(approvalId);
+  const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
+    reviewedPr:approvedCompatibleCheckout(approval)};
+  validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
+  const token=operatorToken();
+  const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
+  const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
+  const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
+  if(operation==='functions-handoff'){
+    check(extra&&generationPattern.test(generation),'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
+    const {state}=await coordinator.read();
+    check(['functions-apply','functions-rollback'].includes(state.claim?.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
+    const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
+      readVerifiedApproval:async()=>getApproval(extra)});
+    console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
+    return;
+  }
+  const {rulesTransport}=await import('./nico-release-003-rules.mjs');
+  const rulesRequest=rulesTransport(token,['rules-apply','rules-rollback'].includes(operation));
+  const result=await runCompatibleOperation({coordinator,bundle,initialJournal,operation,approval,authorization,
+    expectedGeneration:generation,manual,request,rulesRequest,
+    hostingBundle:operation==='initialize'?json(extra):undefined,
+    previousBusiness:operation==='functions-apply'&&extra?getApproval(extra):undefined});
+  console.log(JSON.stringify(result));
+}
+
 async function main() {
   const [mode,arg,planFile,journalFile,previousBusinessId] = process.argv.slice(2);
+  if(mode==='compatible'){await compatibleCli(process.argv.slice(3));return;}
   if(mode==='prepare-compatible-functions'){
     // arg=predecessor plan, planFile=predecessor journal,
     // journalFile=two verified GCS source pins, previousBusinessId=new local output.
@@ -1057,7 +1219,7 @@ async function main() {
     const token=execFileSync(command,['auth','application-default','print-access-token','--quiet'],
       {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
     check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
-    const result=await prepareCompatibleFunctionsPlan(transport(token,false),json(arg),json(planFile),json(journalFile));
+    const result=await prepareCompatibleFunctionsPlan(functionTransport(token,false),json(arg),json(planFile),json(journalFile));
     writeJson(previousBusinessId,result);
     console.log('COMPATIBLE_FUNCTIONS_PLAN_SHA256='+result.planHash+' WRITES=0 RELEASE_AUTHORIZED=NO');
     return;
@@ -1088,7 +1250,7 @@ async function main() {
   const token = execFileSync(command,['auth','application-default','print-access-token','--quiet'],
     {encoding:'utf8',stdio:['ignore','pipe','ignore'],shell:process.platform==='win32'}).trim();
   check(token.length>30 && !/\s/.test(token),'OPERATOR_ADC_REQUIRED');
-  const request = transport(token,['apply','rollback'].includes(mode));
+  const request = functionTransport(token,['apply','rollback'].includes(mode));
   if (mode === 'plan') {
     check(planFile && journalFile && !existsSync(planFile) && !existsSync(journalFile),'PLAN_OR_JOURNAL_ALREADY_EXISTS');
     const result = await createPlan(request,json(arg));

@@ -114,14 +114,14 @@ async function point(request,name){
 }
 
 /** Injected transport; CI uses mocks only. CLI additionally checks reviewed main. */
-export async function applyRules({request,bundle,journal,approval,manual,save,scope,preSwitch=checkRulesWindow,scan=originalFingerprint}){
+export async function applyRules({request,bundle,journal,approval,authorization,manual,save,scope,preSwitch=checkRulesWindow,scan=originalFingerprint}){
  exactManual('apply',manual);
  if(journal.attemptBinding||approval?.releaseReadiness?.attempt==='rr006-20261210')
   save=freshReleaseSave('rules-apply',journal,scope);
  const candidate=exactCandidate();
  check(typeof save==='function'&&!journal.rules,'RULES_ALREADY_STARTED_RECONCILE_REQUIRED');
  const receipt=checkReceipt(approval,bundle);
- await preSwitch({request,bundle,journal,approval});
+ await preSwitch({request,bundle,journal,approval,authorization});
  const hosting=await hostingBaseline(request);
  await backupReady(request);
  const before=await expectActive(request,liveRuleset,legacyRulesBlob);
@@ -136,7 +136,7 @@ export async function applyRules({request,bundle,journal,approval,manual,save,sc
  check(validRuleset(created?.name)&&created.name!==liveRuleset,'CREATED_RULESET_UNKNOWN');
  record.appliedRuleset=created.name;record.state='CREATED';await save(journal);
  await readSource(request,record.appliedRuleset,candidateRulesBlob);
- await preSwitch({request,bundle,journal,approval});
+ await preSwitch({request,bundle,journal,approval,authorization});
  await backupReady(request);
  check(await scan(request,receipt)===originalsSha256,'ORIGINALS_CHANGED_BEFORE_RULES');
  check(await hostingBaseline(request)===hosting,'RULES_HOSTING_BASELINE_CHANGED');
@@ -335,7 +335,7 @@ function approvedCheckout(approval,planFile){
  verifyIndependentReview({reviews,pr,approval,reportBytes});
  if(pr.merge_commit_sha!==head)verifyPaidSuccessor({approval,planFile,head,gh,git,originalPr:pr});
 }
-function transport(token,writable){
+export function rulesTransport(token,writable=false){
  return async(method,url,body)=>{
   const u=new URL(url);
   const rulesRead=method==='GET'&&(url===releaseUrl||url.startsWith(root)&&validRuleset(url.slice(root.length)));
@@ -382,7 +382,7 @@ async function main(){
    validateFreshApproval({approval:ownerApproval(approvalId),bundle,journal,
     reportBytes:readEvidence(reviewFile),billingBytes:readEvidence(billingFile),reviewedPr});
   }
-  const request=transport(operatorToken(),false);
+  const request=rulesTransport(operatorToken(),false);
   const result=await inspectFreshAttemptBaseline({request,bundle,hostingBundle,journal});
   let workingJournalGeneration;
   if(withApproval){
@@ -402,7 +402,7 @@ async function main(){
  try{
   writeFileSync(fd,JSON.stringify({pid:process.pid,createdAt:new Date().toISOString()}));
   const save=value=>{const tmp=journalFile+'.'+process.pid+'.rules.tmp';writeFileSync(tmp,JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'});renameSync(tmp,journalFile);};
-  const options={request:transport(token,['apply','rollback'].includes(mode)),bundle:readJson(planFile),journal:readJson(journalFile),approval,manual:process.env.NICO_RULES_CONFIRMATION,save};
+  const options={request:rulesTransport(token,['apply','rollback'].includes(mode)),bundle:readJson(planFile),journal:readJson(journalFile),approval,manual:process.env.NICO_RULES_CONFIRMATION,save};
   const result=await ({apply:applyRules,reconcile:reconcileRules,verify:finalizeRules,rollback:rollbackRules}[mode])(options);
   console.log(JSON.stringify(result));
  }finally{closeSync(fd);unlinkSync(file);}

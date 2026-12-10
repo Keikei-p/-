@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate} from '../tools/hosting/nico-release-003.mjs';
 
@@ -706,4 +706,24 @@ test('compatible successor review executes stages ten and eleven and reverses on
  }
  await assert.rejects(run('rollback'),/RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED/);
  assert.equal(patches.length,4);
+});
+
+test('compatible successor review CLI operation rejects missing manual confirmation and never claims unverified work',async()=>{
+ const {bundle,journal}=successorFixture();
+ const args=successorAuthorization(bundle,journal);
+ const coordinator=freshReleaseCoordinator(isolatedJournalStore(),bundle,journal);
+ const initial=await coordinator.initialize();
+ const fail=async()=>assert.fail('unexpected cloud operation');
+ const opts={coordinator,bundle,initialJournal:journal,approval:args.approval,authorization:args,
+   expectedGeneration:initial.generation,request:fail,rulesRequest:fail};
+ await assert.rejects(runCompatibleOperation({...opts,operation:'initialize',manual:'wrong'}),/INITIALIZE_CONFIRMATION_REQUIRED/);
+ await assert.rejects(runCompatibleOperation({...opts,operation:'functions-apply',manual:'wrong'}),/MANUAL_CONFIRMATION_REQUIRED/);
+ await assert.rejects(runCompatibleOperation({...opts,operation:'functions-apply',
+  manual:'CONFIRM_NICO_FUNCTION_STAGE 1 getPartnerPublishedTabs '+bundle.planHash}),/RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED/);
+ await assert.rejects(runCompatibleOperation({...opts,operation:'rules-apply',manual:'wrong'}),/MANUAL_RULES_CONFIRMATION_REQUIRED/);
+ await assert.rejects(runCompatibleOperation({...opts,operation:'hosting-apply'}),/OPERATION_UNAVAILABLE/);
+ assert.deepEqual(await coordinator.read(),initial);
+ const transport=functionTransport('fixture',false,true);
+ await assert.rejects(transport('POST','https://storage.googleapis.com/upload/storage/v1/b/'+lock.bucket+'/o?uploadType=media&name=other&ifGenerationMatch=0',{}),/UNAPPROVED_FUNCTION_REQUEST/);
+ await assert.rejects(transport('PATCH','https://cloudfunctions.googleapis.com/v2/'+bundle.plan.stages[0].name+'?updateMask=serviceConfig.environmentVariables',{}),/UNAPPROVED_FUNCTION_REQUEST/);
 });
