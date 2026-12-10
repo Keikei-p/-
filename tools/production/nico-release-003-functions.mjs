@@ -170,16 +170,47 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     check(state.phase==='idle','RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED');
     return write(generation,{...state,phase:'running',claim:{id:randomUUID(),operation}});
   };
+  const operationSettled=journal=>!journal.pending&&!journal.hosting?.pending&&
+    !['CREATING','CREATED','PATCH_PENDING','ROLLBACK_PENDING','BASELINE_ACTIVE_REVIEW_REQUIRED'].includes(journal.rules?.state);
   const checkpoint=async({generation,claimId,journal,finish=false,close=false})=>{
     const latest=await read();
     check(latest.generation===generation&&latest.state.phase==='running'&&latest.state.claim.id===claimId,
       'RELEASE_JOURNAL_CLAIM_MISMATCH');
     check(!close||finish,'RELEASE_JOURNAL_CLOSE_REQUIRES_FINISH');
-    check(!finish||(!journal.pending&&!journal.hosting?.pending&&
-      !['CREATING','CREATED','PATCH_PENDING','ROLLBACK_PENDING','BASELINE_ACTIVE_REVIEW_REQUIRED'].includes(journal.rules?.state)),
-      'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+    check(!finish||operationSettled(journal),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
     return write(generation,{...latest.state,journal,
       phase:close?'closed':finish?'idle':'running',claim:finish?null:latest.state.claim});
+  };
+  // The operator must supply independently verified Owner authorization and a
+  // GET-only, operation-specific reconciler. A stale or unknown observation
+  // cannot replace the active claim. No release endpoint calls this directly.
+  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile})=>{
+    check(typeof readVerifiedApproval==='function'&&typeof reconcile==='function'&&
+      manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
+      'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
+    const before=await read();
+    const {state}=before;
+    check(before.generation===generation&&state.phase==='running'&&state.claim.id===claimId,
+      'RELEASE_JOURNAL_CLAIM_MISMATCH');
+    check(['hosting-apply','hosting-rollback'].includes(state.claim.operation),'RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
+    const approval=await readVerifiedApproval();
+    check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
+      approval.claimId===claimId&&approval.operation===state.claim.operation&&
+      approval.journalSha256===fingerprint(state.journal)&&approval.previousOperatorStopped===true&&
+      approval.independentReview==='PASS'&&hashPattern.test(approval.evidenceSha256)&&
+      Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
+      Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
+    const observed=await reconcile({operation:state.claim.operation,journal:structuredClone(state.journal)});
+    check(observed?.state==='RECONCILED'&&observed.operation===state.claim.operation&&
+      observed.previousJournalSha256===approval.journalSha256&&hashPattern.test(observed.evidenceSha256)&&
+      observed.journal&&operationSettled(observed.journal),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+    const {hosting:previousHosting,...previousOther}=state.journal;
+    const {hosting,...preserved}=observed.journal;
+    check(same(previousOther,preserved)&&hosting?.planHash===previousHosting?.planHash&&
+      hosting.publicVerificationPending===true,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
+    return write(generation,{...state,phase:'idle',claim:null,journal:observed.journal,
+      lastHandoff:{claimId,operation:state.claim.operation,approvalSha256:approval.evidenceSha256,
+        reconciliationSha256:observed.evidenceSha256}});
   };
   const run=async(operation,expectedGeneration,execute)=>{
     check(typeof execute==='function','RELEASE_OPERATION_INVALID');
@@ -202,7 +233,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       activeReleaseOperations.delete(scope);
     }
   };
-  return {read,initialize,claim,checkpoint,run};
+  return {read,initialize,claim,checkpoint,run,handoff};
 }
 
 export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){

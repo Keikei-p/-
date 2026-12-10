@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,stagesFor,validateFreshApproval} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules} from '../tools/production/nico-release-003-rules.mjs';
-import {fingerprint,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
+import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256} from '../tools/hosting/nico-release-003.mjs';
 
 function fixture(){
  const sourcePackages=Object.fromEntries(lock.packages.map(p=>[p.name,{bucket:lock.bucket,object:'fixture/'+p.name+'.zip',generation:p.generation}]));
@@ -226,4 +226,55 @@ test('rr006 release holds the shared claim if a mutation has an unknown result',
  assert.equal(observed.state.journal.hosting.pending,'PUBLISHING');
  await assert.rejects(coordinator.claim('functions-apply',observed.generation),
   /RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED/);
+});
+
+test('interrupted operator handoff keeps unknown work locked and resumes only after verified Hosting state',async()=>{
+ const {bundle,journal,identity}=fixture();
+ const bound=bindFreshAttempt(bundle,journal,identity);
+ const request=isolatedJournalStore();
+ const workerA=freshReleaseCoordinator(request,bundle,bound);
+ const workerB=freshReleaseCoordinator(request,bundle,bound);
+ const initial=await workerA.initialize();
+ const version='sites/nico-factory/versions/0123456789abcdef';
+ const baseline='sites/nico-factory/versions/5bcb1cbd823f82c3';
+ const planHash=bound.attemptBinding.hostingPlanSha256;
+ await assert.rejects(workerA.run('hosting-apply',initial.generation,async({journal,save})=>{
+  journal.hosting={pending:'PUBLISHING',version,rollback:baseline,planHash};
+  await save(journal);
+  throw Error('STOPPED_DURING_REQUEST');
+ }),/STOPPED_DURING_REQUEST/);
+ const stopped=await workerB.read();
+ const {generation}=stopped;
+ const {claim,journal:pending}=stopped.state;
+ await assert.rejects(workerB.claim('hosting-apply',generation),/RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED/);
+ const manual=`CONFIRM_NICO_RR006_HANDOFF ${bound.attemptBindingSha256} ${generation} ${claim.id}`;
+ const approval={
+  attemptBindingSha256:bound.attemptBindingSha256,generation,claimId:claim.id,operation:claim.operation,
+  journalSha256:fingerprint(pending),previousOperatorStopped:true,independentReview:'PASS',
+  evidenceSha256:'1'.repeat(64),reviewedAt:new Date().toISOString()
+ };
+ let live=baseline;
+ const getOnly=async(method,url)=>{
+  assert.equal(method,'GET');
+  if(url.endsWith('/releases?pageSize=1'))return {releases:[{name:'sites/nico-factory/releases/123',version:{name:live}}]};
+  assert.ok(url.endsWith(version));
+  return {name:version,status:'FINALIZED',labels:{nico_release_plan:planHash.slice(0,63),nico_release_attempt:identity.attempt}};
+ };
+ const reconcile=({operation,journal})=>reconcileInterruptedHosting({request:getOnly,operation,journal});
+ const args={generation,claimId:claim.id,manual,readVerifiedApproval:async()=>approval,reconcile};
+ await assert.rejects(workerB.handoff({...args,readVerifiedApproval:async()=>({...approval,previousOperatorStopped:false})}),
+  /RELEASE_HANDOFF_APPROVAL_MISMATCH/);
+ await assert.rejects(workerB.handoff(args),/RELEASE_OPERATION_RECONCILIATION_REQUIRED/);
+ assert.deepEqual(await workerB.read(),stopped);
+ live=version;
+ const recovered=await workerB.handoff(args);
+ assert.equal(recovered.state.phase,'idle');
+ assert.equal(recovered.state.journal.hosting.released,version);
+ assert.equal(recovered.state.journal.hosting.publicVerificationPending,true);
+ await assert.rejects(workerA.checkpoint({generation,claimId:claim.id,journal:pending}),
+  /RELEASE_JOURNAL_CLAIM_MISMATCH/);
+ await assert.rejects(workerB.handoff(args),/RELEASE_JOURNAL_CLAIM_MISMATCH/);
+ const rollback=await workerB.claim('hosting-rollback',recovered.generation);
+ assert.equal(rollback.state.claim.operation,'hosting-rollback');
+ assert.equal(rollback.state.journal.hosting.released,version);
 });

@@ -252,6 +252,33 @@ export async function rollbackHosting({request, publicGet, expectedCurrent, expe
   return {...(fresh?{state:'HOSTING_ROLLED_BACK'}:{}),rolledBackTo:lock.baselineVersion};
 }
 
+export async function reconcileInterruptedHosting({request,operation,journal}){
+  const pending=journal.hosting;
+  const forward=operation==='hosting-apply';
+  const rollback=operation==='hosting-rollback';
+  const expected=forward?pending?.version:pending?.rollback;
+  requireCondition((forward&&pending?.pending==='PUBLISHING'||rollback&&pending?.pending==='ROLLING_BACK')&&
+    versionPattern.test(expected??'')&&pending.rollback===lock.baselineVersion&&
+    pending.planHash===journal.attemptBinding?.hostingPlanSha256,'HOSTING_RECONCILIATION_STATE_UNVERIFIED');
+  const current=await latest(request);
+  if(current.version!==expected)return {state:'UNKNOWN'};
+  const content=await request('GET',`${api}/${expected}`);
+  requireCondition(content?.name===expected&&content.status==='FINALIZED'&&
+    (!forward||content.labels?.nico_release_plan===pending.planHash.slice(0,63)&&
+      content.labels?.nico_release_attempt==='rr006-20261210'),'HOSTING_RECONCILIATION_VERSION_UNVERIFIED');
+  if(rollback){
+    const baseline=await readVersion(request,expected);
+    requireCondition(fingerprint(baseline.files)===fingerprint(lock.originalFiles),'ROLLBACK_33_ASSETS_CHANGED');
+  }
+  const after=await latest(request);
+  if(after.name!==current.name||after.version!==current.version)return {state:'UNKNOWN'};
+  const hosting=forward?{released:expected,rollback:pending.rollback,planHash:pending.planHash}:
+    {rolledBackTo:expected,planHash:pending.planHash};
+  return {state:'RECONCILED',operation,previousJournalSha256:fingerprint(journal),
+    evidenceSha256:fingerprint({operation,release:current,version:expected}),
+    journal:{...journal,hosting:{...hosting,publicVerificationPending:true}}};
+}
+
 export function readCandidate(path) {
   return execFileSync('git', ['-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
     {maxBuffer: 4 * 1024 * 1024, stdio: ['ignore','pipe','ignore']});
