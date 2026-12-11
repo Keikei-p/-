@@ -47,7 +47,7 @@ const fingerprint=v=>sha(JSON.stringify(canonical(v)));
 async function main(){
  need(process.argv.length===3&&process.argv[2]==='--collect','COLLECT_ARGUMENT_REQUIRED');
  const token=execFileSync('gcloud',['auth','print-access-token','--quiet'],{encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}).trim();
- need(token.length>30&&!/\\s/.test(token),'AUTH_UNAVAILABLE');
+ need(token.length>30&&!/\s/.test(token),'AUTH_UNAVAILABLE');
  const metaUrl='https://storage.googleapis.com/storage/v1/b/'+pins.bucket+'/o/'+encodeURIComponent(pins.journalObject);
  const loggingUrl='https://logging.googleapis.com/v2/entries:list';
  const allowed=new Set([metaUrl,metaUrl+'?alt=media&generation='+pins.generation,loggingUrl]);
