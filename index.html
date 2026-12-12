@@ -7231,6 +7231,9 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
       <div class="goal-team-label">
         件数目標とは別管理です。売上閲覧権限がある人にだけ表示されます。
       </div>
+      <label for="teamWorkingDaysInput">月間稼働日数（日）</label>
+      <input id="teamWorkingDaysInput" type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="例：20">
+      <div id="teamDailyRevenueGoalPreview" class="goal-team-label" aria-live="polite"></div>
 
     </div>
 
@@ -7438,6 +7441,7 @@ import {
   getAuth,
   setPersistence,
   inMemoryPersistence,
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut,
@@ -7560,12 +7564,39 @@ const app =
 const auth =
   getAuth(app);
 
-// Require the ORIGINAL email/password login each time the application opens.
-// First clear any previously persisted Firebase Auth user, then keep new
-// successful logins in memory only. Never import a cached user into the UI.
+// Keep only a recent dashboard session. Firebase owns credentials/tokens.
+const NICO_RESUME_KEY = "nico.dashboard.resume.v1";
+const NICO_RESUME_MS = 180000;
+function clearDashboardResume() {
+  try { localStorage.removeItem(NICO_RESUME_KEY); } catch {}
+}
+function canResumeDashboard(user, now = Date.now()) {
+  if (!user?.emailVerified) return false;
+  try {
+    const v = JSON.parse(localStorage.getItem(NICO_RESUME_KEY) || "null");
+    return v?.uid === user.uid && Number.isSafeInteger(v.at) &&
+      now >= v.at && now - v.at < NICO_RESUME_MS;
+  } catch { return false; }
+}
+function markDashboardResume(user, now = Date.now()) {
+  if (!user?.emailVerified) return false;
+  try {
+    localStorage.setItem(NICO_RESUME_KEY, JSON.stringify({uid:user.uid,at:now}));
+    return true;
+  } catch { return false; }
+}
 await auth.authStateReady();
-if (auth.currentUser) await signOut(auth);
-await setPersistence(auth, inMemoryPersistence);
+if (auth.currentUser && !canResumeDashboard(auth.currentUser)) {
+  clearDashboardResume();
+  await signOut(auth);
+}
+try {
+  await setPersistence(auth, browserLocalPersistence);
+} catch {
+  clearDashboardResume();
+  if (auth.currentUser) await signOut(auth);
+  await setPersistence(auth, inMemoryPersistence);
+}
 
 auth.languageCode =
   "ja";
@@ -8581,6 +8612,9 @@ const teamRevenueGoalInput =
   document.getElementById(
     "teamRevenueGoalInput"
   );
+
+const teamWorkingDaysInput = document.getElementById("teamWorkingDaysInput");
+const teamDailyRevenueGoalPreview = document.getElementById("teamDailyRevenueGoalPreview");
 
 const teamGoalProductList =
   document.getElementById(
@@ -11662,7 +11696,7 @@ async function enterApplication(
 
     appScreen.style.display =
       "block";
-
+    refreshDashboardResume();
 
     try {
 
@@ -14445,6 +14479,7 @@ async function openSameAppPartnerWorkspace(user,workspaceCompanyId=""){
  const loaded=await partnerInlineFetch();
  if(auth.currentUser?.uid!==user.uid||
     partnerInlineWorkspaceCompany!==workspaceRequested)return;
+ if(loaded===true)refreshDashboardResume();
  if(!workspaceRequested)return;
  if(loaded===true){
   clearOwnCompanyPreference(user.uid);
@@ -15536,6 +15571,7 @@ onAuthStateChanged(
 
     } else {
 
+      clearDashboardResume();
       if(currentUser?.uid)clearOwnCompanyPreference(currentUser.uid);
       resetPartnerInline();
       // Never keep another company's count-only ranking in memory after logout.
@@ -15586,18 +15622,47 @@ onAuthStateChanged(
 );
 
 
-// A suspended iPhone/PWA can resume without reloading its JavaScript context.
-// Close only an ALREADY ENTERED dashboard when it goes to the background;
-// leave invitation, first-time email verification and the login form intact.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "hidden" || !auth.currentUser ||
+// Hide dashboard when suspended; reload through fresh existing auth routing.
+let nicoDashboardSuspended = false;
+let nicoResumeExpiryTimer;
+function refreshDashboardResume() {
+  if (!nicoDashboardSuspended && document.visibilityState === "visible" &&
+      appScreen.style.display === "block")
+    markDashboardResume(auth.currentUser);
+}
+function suspendDashboardForResume() {
+  if (nicoDashboardSuspended || !auth.currentUser ||
       appScreen.style.display !== "block") return;
-  // Hide financial/count contents immediately, before asynchronous sign-out.
+  nicoDashboardSuspended = true;
+  const saved = markDashboardResume(auth.currentUser);
   appScreen.style.display = "none";
   authScreen.style.display = "block";
   void stopRealtimeListeners();
-  void signOut(auth).catch(() => location.reload());
+  if (!saved) {
+    clearDashboardResume();
+    void signOut(auth).catch(() => location.reload());
+    return;
+  }
+  nicoResumeExpiryTimer = setTimeout(() => {
+    if (nicoDashboardSuspended && !canResumeDashboard(auth.currentUser)) {
+      clearDashboardResume();
+      void signOut(auth).catch(() => location.reload());
+    }
+  }, NICO_RESUME_MS);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") suspendDashboardForResume();
+  else if (nicoDashboardSuspended) {
+    clearTimeout(nicoResumeExpiryTimer);
+    location.reload();
+  } else refreshDashboardResume();
 });
+window.addEventListener("pagehide", suspendDashboardForResume);
+window.addEventListener("pageshow", event => {
+  if (event.persisted && nicoDashboardSuspended) location.reload();
+});
+// Fallback when the OS kills the app without a lifecycle event.
+setInterval(refreshDashboardResume, 10000);
 
 /* =====================================================
    ユーザー情報読み込み
@@ -18491,6 +18556,28 @@ function getTeamRevenueGoal(
 }
 
 
+function teamGoalMonthDays(month) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return 0;
+  const [year, monthNumber] = month.split("-").map(Number);
+  return new Date(year, monthNumber, 0).getDate();
+}
+function validTeamWorkingDays(days, month) {
+  return Number.isInteger(days) && days >= 1 && days <= teamGoalMonthDays(month);
+}
+function dailyTeamRevenueTarget(target, days, month) {
+  return Number.isFinite(target) && target >= 0 && validTeamWorkingDays(days, month)
+    ? Math.ceil(target / days) : null;
+}
+function refreshTeamDailyRevenueGoalPreview() {
+  const days = Number(teamWorkingDaysInput.value);
+  const target = teamRevenueGoalInput.value === "" ? null : Number(teamRevenueGoalInput.value);
+  const daily = dailyTeamRevenueTarget(target, days, teamGoalMonth.value);
+  teamDailyRevenueGoalPreview.textContent = daily === null
+    ? "1日あたりの目標：未設定" : "1日あたりの目標：" + formatYen(daily);
+}
+teamWorkingDaysInput.addEventListener("input", refreshTeamDailyRevenueGoalPreview);
+teamRevenueGoalInput.addEventListener("input", refreshTeamDailyRevenueGoalPreview);
+
 function renderTeamGoalInputs() {
 
   teamGoalProductList.innerHTML =
@@ -18537,6 +18624,9 @@ function renderTeamGoalInputs() {
         )
       );
 
+    teamWorkingDaysInput.max = String(teamGoalMonthDays(teamGoalMonth.value));
+    teamWorkingDaysInput.value = validTeamWorkingDays(revenueGoal?.workingDays, teamGoalMonth.value)
+      ? String(revenueGoal.workingDays) : "";
     teamRevenueGoalInput.value =
       targetRevenue > 0
         ? String(
@@ -18550,9 +18640,10 @@ function renderTeamGoalInputs() {
 
     teamRevenueGoalInput.value =
       "";
+    teamWorkingDaysInput.value = "";
 
   }
-
+  refreshTeamDailyRevenueGoalPreview();
 
   if (
     products.length === 0
@@ -18780,6 +18871,7 @@ saveTeamGoalModal.onclick =
 
     let targetRevenue =
       null;
+    let workingDays = null;
 
     if (
       canEditTeamRevenueGoal(
@@ -18820,6 +18912,12 @@ saveTeamGoalModal.onclick =
 
       }
 
+      const rawWorkingDays = teamWorkingDaysInput.value.trim();
+      workingDays = rawWorkingDays === "" ? null : Number(rawWorkingDays);
+      if (workingDays !== null && !validTeamWorkingDays(workingDays, teamGoalMonth.value)) {
+        showError("稼働日数は対象月の日数以内の正の整数で入力してください。");
+        return;
+      }
       targetRevenue =
         parsedRevenueTarget;
 
@@ -18910,6 +19008,7 @@ saveTeamGoalModal.onclick =
           month,
 
           targetRevenue,
+          workingDays,
 
           updatedAt:
             serverTimestamp()
@@ -35135,6 +35234,15 @@ function renderSelectedTeamMemberDetail(
     }
 
 
+    const revenueGoal = getTeamRevenueGoal(team.id, dashboardMonth.value);
+    const workingDays = revenueGoal?.workingDays;
+    const dailyTarget = dailyTeamRevenueTarget(revenueGoalProgress.targetRevenue, workingDays, dashboardMonth.value);
+    const dailySummary = document.createElement("div");
+    dailySummary.className = "team-goal-summary-total";
+    dailySummary.textContent = dailyTarget === null
+      ? "月間稼働日数：未設定 / 1日あたりの目標金額：未設定"
+      : `月間稼働日数：${workingDays}日 / 1日あたりの目標金額：${formatYen(dailyTarget)}`;
+    revenueGoalSummary.appendChild(dailySummary);
     container.appendChild(
       revenueGoalSummary
     );

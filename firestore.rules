@@ -1369,7 +1369,7 @@ service cloud.firestore {
         );
 
       allow create: if request.resource.data.keys().hasOnly([
-          'companyId', 'teamId', 'month', 'targetRevenue',
+          'companyId', 'teamId', 'month', 'targetRevenue', 'workingDays',
           'createdAt', 'updatedAt'
         ])
         && request.resource.data.companyId != null
@@ -1384,6 +1384,11 @@ service cloud.firestore {
         && request.resource.data.month.size() == 7
         && request.resource.data.targetRevenue is number
         && request.resource.data.targetRevenue >= 0
+        && (!('workingDays' in request.resource.data)
+          || request.resource.data.workingDays == null
+          || (request.resource.data.workingDays is int
+            && request.resource.data.workingDays >= 1
+            && request.resource.data.workingDays <= 31))
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (
@@ -1405,9 +1410,14 @@ service cloud.firestore {
         && request.resource.data.month == resource.data.month
         && request.resource.data.targetRevenue is number
         && request.resource.data.targetRevenue >= 0
+        && (!('workingDays' in request.resource.data)
+          || request.resource.data.workingDays == null
+          || (request.resource.data.workingDays is int
+            && request.resource.data.workingDays >= 1
+            && request.resource.data.workingDays <= 31))
         && request.resource.data.updatedAt == request.time
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['targetRevenue', 'updatedAt'])
+          .hasOnly(['targetRevenue', 'workingDays', 'updatedAt'])
         && (
           (
             get(memberPath(resource.data.companyId, request.auth.uid)).data.companyRole == 'owner'
