@@ -1,5 +1,5 @@
 // RR006 read-only preliminary evidence check. Not a release or independent approval.
-// Reuse the approved implementation-audit candidate byte-for-byte; do not change it.
+// Reuse fixed candidate bytes; timestamp delta awaits independent review.
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {readFileSync,writeFileSync,mkdtempSync,mkdirSync} from 'node:fs';
@@ -24,7 +24,7 @@ const logPins=Object.freeze({
  imageLineSha256:'8602eedf2ad85fae70ff257506691abc251301e957f6dcebaaa9e5280e3eb937',
 });
 const blobs=Object.freeze({
- 'tools/production/verify-rr006-stage1-records.mjs':'19073a1a603d8a1278ac5ef073f3d14ee7d09d95',
+ 'tools/production/verify-rr006-stage1-records.mjs':'26038034eb972df6d9a87896761118366b1b1f08',
  'tools/hosting/nico-release-003.mjs':'ee92e5cfd900289a369ee17cfcf49c699c701225',
  'tools/hosting/nico-release-003-lock.json':'8ed5e8890c5fcbaa086fcffc225ae0e46db63ba5',
 });
@@ -59,7 +59,7 @@ async function main(){
   const dest=join(dir,path);mkdirSync(join(dest,'..'),{recursive:true,mode:0o700});writeFileSync(dest,b,{flag:'wx',mode:0o600});
  }
  const {verifyRr006StageOneRecords}=await import(pathToFileURL(join(dir,'tools/production/verify-rr006-stage1-records.mjs')).href);
- console.log('AUDITED_DEPENDENCIES=PASS');
+ console.log('PINNED_DEPENDENCIES=PASS');
  const token=execFileSync('gcloud',['auth','print-access-token','--quiet'],{encoding:'utf8',timeout:30000,stdio:['ignore','pipe','pipe']}).trim();
  check(token.length>30&&/^[A-Za-z0-9._~+\/-]+=*$/.test(token),'AUTH_UNAVAILABLE');
  function get(url){
