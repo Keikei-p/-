@@ -107,9 +107,20 @@ function verifyOperation(operation, liveTarget) {
     pinnedSource(result.buildConfig?.sourceProvenance?.resolvedStorageSource, afterGeneration) &&
     pinnedSource(result.buildConfig?.source?.storageSource, afterGeneration) &&
     result.serviceConfig?.environmentVariables?.[flag] === 'enabled' &&
-    result.updateTime === liveTarget.updateTime && typeof result.updateTime === 'string',
+    typeof result.updateTime === 'string' && typeof liveTarget?.updateTime === 'string',
   'RR006_STAGE1_OPERATION_MISMATCH');
-  return [exactTime(meta.createTime), exactTime(meta.endTime)];
+  // This interrupted operation's response is a historical snapshot, not the final
+  // live record. Require the four individually observed timestamps, not a tolerance.
+  // The independent review must verify these pins directly before any adoption.
+  const start = exactTime(meta.createTime), end = exactTime(meta.endTime);
+  const responseTime = exactTime(result.updateTime), liveTime = exactTime(liveTarget.updateTime);
+  check(meta.createTime === '2026-12-10T16:38:23.179906662Z' &&
+    meta.endTime === '2026-12-10T16:39:18.114482056Z' &&
+    result.updateTime === '2026-12-10T16:38:23.182312042Z' &&
+    liveTarget.updateTime === '2026-12-10T16:39:18.261833308Z' &&
+    start <= responseTime && responseTime < end && end <= liveTime,
+  'RR006_STAGE1_OPERATION_TIME_PIN_MISMATCH');
+  return [start, end];
 }
 
 function verifyImmutable({operation, build, registry, liveRevision}, liveTarget) {
