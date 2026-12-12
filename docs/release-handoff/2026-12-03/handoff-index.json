@@ -1,0 +1,86 @@
+{
+  "schema": "nico-release-handoff-index-v1",
+  "purpose": "Reference index only. Not an executable approval, plan or journal. Never pass this document to production runners.",
+  "repository": "Keikei-p/-",
+  "project": "sales-management-cc116",
+  "site": "nico-factory",
+  "approvedMain": "aabd81b90a09284b032a30009338a75f0456316b",
+  "reviewedPr": 834,
+  "reviewedHead": "ba798fec039fe76cbf99e3a2d2048e4179e85216",
+  "candidate": "243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72",
+  "candidateRulesBlob": "9eca5c49957d370bbf092b9783dfa0e97f1a735a",
+  "rulesPlanHash": "78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee",
+  "functionsPlanSha256": "2614071e0537f39ab4832a36c02c3c1bd3f440e828ca6f8fe653a2346ffee8cc",
+  "hostingPlanSha256": "ba36eb04e1ce6accbb3e885a0ef0f088062a7b3ae18cc7deb0e77995869fd29e",
+  "audit": {
+    "file": "independent-review.json",
+    "sha256": "ab0a03c88bbb3620f344aed29b1fe003a0d7332aec0ccbb0b938638a0bd045a9",
+    "source": "https://drive.google.com/file/d/1VdoInPrVZvu57ZrPXsvKwGovKyJV0B32/view",
+    "result": "PASS",
+    "checks": {
+      "rulesReleaseRecovery": "PASS",
+      "functionStagesRecovery": "PASS",
+      "compatibilityAndOldClients": "PASS",
+      "financeBoundary": "PASS",
+      "backupRestore": "PASS",
+      "costEvidence": "PASS",
+      "releaseGateIntegrity": "PASS"
+    }
+  },
+  "acceptedBudget": {
+    "plannedJpy": 350,
+    "ceilingJpy": 500,
+    "forwardOtherJpy": 175,
+    "rollbackOtherJpy": 175,
+    "freeMinutesAllocation": 1080,
+    "observedFreeMinutes": 2497,
+    "exclusiveBudgetWindow": "NOT_CONFIRMED",
+    "note": "Prior accepted plan, not a current billing receipt or execution permission."
+  },
+  "lastRecordedProduction": {
+    "sourceComment": 7372820398,
+    "rules": "NOT_STARTED",
+    "functionsDone": 0,
+    "functionsTotal": 9,
+    "hosting": "NOT_PUBLISHED",
+    "liveAuthenticatedReconciliation": "REQUIRED"
+  },
+  "evidenceComments": [
+    7368978740,
+    7369627266,
+    7370544897,
+    7370846878,
+    7371062887,
+    7371234029,
+    7371489810,
+    7371584114,
+    7371748973,
+    7371813535,
+    7372115689,
+    7372193574,
+    7372820398
+  ],
+  "existingGitFiles": {
+    "functionsLock": "tools/production/nico-release-003-functions-lock.json",
+    "hostingLock": "tools/hosting/nico-release-003-lock.json",
+    "rulesRunner": "tools/production/nico-release-003-rules.mjs",
+    "functionsRunner": "tools/production/nico-release-003-functions.mjs",
+    "powershellRunner": "tools/production/Invoke-NicoRelease003.ps1",
+    "hostingWorkflow": ".github/workflows/nico-shared-hosting-release-003.yml",
+    "instructions": "docs/NICO_RELEASE_READY_003.md"
+  },
+  "missingOriginals": [
+    "functions-plan.json",
+    "functions-journal.json",
+    "hosting-plan.json",
+    "archive-evidence.json",
+    "owner-approval-draft.json"
+  ],
+  "requiredBeforeExecution": [
+    "Retrieve exact missing originals through an authorized private store or reconstruct read-only from frozen sources and live baseline, matching accepted hashes; never invent journal history.",
+    "Confirm actual exclusive business write window and exclusive Cloud Build budget window; refresh required evidence as needed.",
+    "Use authenticated existing operator or independently reviewed cloud executor, preserving manual confirmations and stage business receipts.",
+    "Do not merge this handoff branch into approved main; any new cloud executor requires separate review and must not bypass reviewed-main binding."
+  ],
+  "security": "Public repository: no credentials, tokens, raw business data, personal identifiers, raw billing CSV, unredacted inventory or approval drafts. Keep those in authorized private storage."
+}

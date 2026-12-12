@@ -1,0 +1,34 @@
+{
+  "schema": "nico-compatibility-evidence-aggregate-v1",
+  "scope": "Existing accepted pre-cutover compatibility evidence only; not fresh authenticated execution evidence or a raw original receipt.",
+  "candidate": "243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72",
+  "reviewedMain": "aabd81b90a09284b032a30009338a75f0456316b",
+  "auditSha256": "ab0a03c88bbb3620f344aed29b1fe003a0d7332aec0ccbb0b938638a0bd045a9",
+  "statements": [
+    {
+      "commentId": 7367543025,
+      "url": "https://github.com/Keikei-p/-/issues/832#issuecomment-7367543025",
+      "body": "## CEO現場確認・統合公開の優先指示（2026-12-03）\nCEO回答「できてるよ、協力店と自社をとういつしてかんたんにしてはやく」。直前のチェック（自社の通常入力/訂正、協力店の件数入力、スマホ正常操作）はOwner本人の確認済みとして受領。追加の同一確認は要求しない。本人の報告と独立ログ検証は区別する。旧PWA固有/端末別・未確認金額原票/独立UID・対象不存在の判定、最終head独立査読は未完。PC実行結果 NICO_EXISTING_PLAN_READY / FUNCTION_PLAN=PASS / HOSTING_PLAN=PASS / ARCHIVE_EVIDENCE=PRESENT / JOURNAL=INITIAL_STATE / RELEASE_STAGES=9 / PRODUCTION_WRITES=0 を受理。rr005の既存計画・証跡を再利用し再ビルド/再バックアップ/費用再承認を要求しない。\nMuse独立査読担当へ：最優先は#834 ca555b3e8e5b9468965494f628c9c4588bca8a6c の最終受入（42/42、CI4/4、PS2/2、Ready for review）。独立査読と適格なGitHub人間承認は区別。必要なら実アカウント/旧PWAの残りだけを匿名化して照合し、701件過去復元の既存証跡、確認済み費用のJSON実数取込、条件に適合する手動公開手順を一度にまとめる。新規開発/調査の反復は不要。#831/#833候補と現行稼働物は保持。自社UIそのまま、協力店件数だけ、金額完全遮断、同一URL/実績入力/ダッシュボード、既存実績・Auth保護。本番変更・マージ・デプロイ0。"
+    },
+    {
+      "commentId": 7371234029,
+      "url": "https://github.com/Keikei-p/-/issues/832#issuecomment-7371234029",
+      "body": "### RELEASE-READY-010 Ownerの最終指示と独立判定\n\nOwnerは本番化を正式に指示し、費用・無料トライアル・旧PWA・既存端末は運用上問題ないと判断。税込500円上限、継続追加課金なし、既存安全ゲート維持。再承認不要。\n\n[Muse最終判定](https://docs.google.com/document/d/1mLuEv2yxQA8BrZKzafelGijMvg47hP_E/edit) では、既存証跡とOwner判断を合わせて `compatibilityAndOldClients=PASS`、`costEvidence=PASS`。端末全件の新規棚卸しや旧PWA不存在は主張していない。独立監査の残件は協力店の `revenueGoals` 同一原票 GET 1回で総合BLOCK。承認下書きへ旧PWA受理・監査参照を反映。\n\n**監査判断と固定ランナーの算術ゲート**: 掲載実費0円は結合済み。最終headのランナーは、9段階それぞれの前進／復旧60分を起点とした予備費、為替・税・請求根拠のハッシュ、無料分を充当する場合は請求先全体の確認値と排他的な窓を要求。過去3分や監査費用PASSでは必須の `remainingWithRollback` 等の実数を代用できない。空欄とし、500円を上回らない根拠が得られるまで実行ゲートを維持。\n\nOwner GET・復元・合格済みQAの再実施なし。#834は未マージ、Rules/Functions/Hostingの変更0。"
+    },
+    {
+      "commentId": 7372115689,
+      "url": "https://github.com/Keikei-p/-/issues/832#issuecomment-7372115689",
+      "body": "### RELEASE-READY-013 協力店本人の売上目標GET拒否を実証\n\n[CTOの承認済み代替経路](https://github.com/Keikei-p/-/issues/832#issuecomment-7371897051) を使用。公式診断タブを再読み込みせず、Ownerの対象原票LIST・GET許可 → 診断専用ログアウト → 協力店本人ログイン → 公式診断の完了状態を照合した。\n\n- 協力店所属はFunctionsで照合済み。**売上目標原票はLIST・GETともに拒否**。商材、実績、訂正履歴もLIST・GET拒否。\n- 協力店件数の読み取り成功。今回の総合表示は4原票の拒否確認。GETの判定は既存診断コードがHTTP 403かつPERMISSION_DENIEDを要求する経路。診断は切替前の実アカウント読み取りで、切替後の独立UID等のゲートは別。\n- 匿名証跡 `rr013-partner-pre-cutover-finance.json` 実SHA-256 `671c8908705042e7c6d455500ce86dff46bd462b11aba19e9af5b99948e1a960` を既存計画フォルダに保管し、承認下書きへ結合。認証情報、UID、原票ID、原票の値の記録なし。本番書き込み0。\n- Museの最終独立判定を依頼。費用は既受理の税込350円、月次1,080分、上限500円を維持し、実際の排他窓・対象機種・証跡鮮度は切替直前に照合。"
+    },
+    {
+      "commentId": 7372193574,
+      "url": "https://github.com/Keikei-p/-/issues/832#issuecomment-7372193574",
+      "body": "### RELEASE-READY-013 Muse最終独立監査 PASS\n\n[最終監査JSON原本](https://drive.google.com/file/d/1VdoInPrVZvu57ZrPXsvKwGovKyJV0B32/view) を取得しバイトを変更せず保管。SHA-256 `ab0a03c88bbb3620f344aed29b1fe003a0d7332aec0ccbb0b938638a0bd045a9`、全7項目PASS、未解消指摘0。#834最終head・#831業務候補・Rules blob・Functions計画ハッシュ・Rules計画ハッシュすべて一致。協力店の同一原票GET拒否は [匿名診断証跡](https://github.com/Keikei-p/-/issues/832#issuecomment-7372115689) を採用済み。\n\n版・証跡の独立査読は完了。実行前の残件はOwnerによる最終監査ハッシュの受入、#834管理者手動マージ、切替窓の排他成立と既存の直前照合。受理済み税込350円（上限500円）・月次1,080分・ロールバック計画を使用。既存ランナーのマージ後main固定チェックとRules適用後の本人確認は維持。本番変更0件。"
+    }
+  ],
+  "limitations": [
+    "Owner reported regular save/correction and mobile operation; not independent all-device inventory.",
+    "Muse accepted old PWA operational status, not absence of all old PWAs.",
+    "Finance evidence is pre-cutover; post-cutover authenticated gates remain mandatory."
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "schema": "nico-independent-release-review-v1",
+  "reviewer": "Muse",
+  "repository": "Keikei-p/-",
+  "pr": 834,
+  "reviewedHead": "ba798fec039fe76cbf99e3a2d2048e4179e85216",
+  "candidate": "243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72",
+  "candidateRulesBlob": "9eca5c49957d370bbf092b9783dfa0e97f1a735a",
+  "functionsPlanSha256": "2614071e0537f39ab4832a36c02c3c1bd3f440e828ca6f8fe653a2346ffee8cc",
+  "rulesPlanHash": "78825425cc8faea1d05f6434332bb6498a1c8260b15da6a4d4f1e5feb46463ee",
+  "result": "PASS",
+  "independentOfImplementation": true,
+  "blockingFindings": [],
+  "reviewedAt": "2026-12-03T17:21:00+09:00",
+  "evidenceSha256": "96516c999ed626479f352266c71eebd1d79e415e1d52f77044a9837c9d1132d7",
+  "checks": {
+    "rulesReleaseRecovery": "PASS",
+    "functionStagesRecovery": "PASS",
+    "compatibilityAndOldClients": "PASS",
+    "financeBoundary": "PASS",
+    "backupRestore": "PASS",
+    "costEvidence": "PASS",
+    "releaseGateIntegrity": "PASS"
+  }
+}
