@@ -136,6 +136,14 @@ export function freshReleaseJournalReadUrl(generation) {
 // Store the lock and journal together so every checkpoint has one generation.
 // An interrupted writer leaves its claim in place. There is no timer or
 // unconditional unlock that could allow a second publisher to enter.
+export function validateHandoffApproval(approval,{binding,generation,claimId,operation,journalSha256}){
+  check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
+    approval.claimId===claimId&&approval.operation===operation&&
+    approval.journalSha256===journalSha256&&approval.previousOperatorStopped===true&&
+    approval.independentReview==='PASS'&&hashPattern.test(approval.evidenceSha256)&&
+    Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
+    Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
+}
 export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   validateJournal(bundle,attemptJournal);
   check(attemptJournal.attemptBinding?.attempt===rr006Attempt,'FRESH_ATTEMPT_BINDING_MISMATCH');
@@ -203,7 +211,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   // The operator must supply independently verified Owner authorization and a
   // GET-only, operation-specific reconciler. A stale or unknown observation
   // cannot replace the active claim. No release endpoint calls this directly.
-  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest})=>{
+  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest,stageOneEvidence})=>{
     check(typeof readVerifiedApproval==='function'&&
       manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
       'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
@@ -222,12 +230,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     check(untouched||functionOperation||hostingOperation&&typeof reconcile==='function'||
       rulesOperation&&typeof rulesRequest==='function','RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const approval=await readVerifiedApproval();
-    check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
-      approval.claimId===claimId&&approval.operation===state.claim.operation&&
-      approval.journalSha256===fingerprint(state.journal)&&approval.previousOperatorStopped===true&&
-      approval.independentReview==='PASS'&&hashPattern.test(approval.evidenceSha256)&&
-      Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
-      Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
+    validateHandoffApproval(approval,{binding,generation,claimId,operation:state.claim.operation,journalSha256:fingerprint(state.journal)});
     if(untouched){
       check(typeof hostingRequest==='function','RELEASE_HANDOFF_HOSTING_READ_REQUIRED');
       const j=state.journal;
@@ -277,10 +280,15 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
         check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
         return request(method,address,undefined,bytes);
       };
-      const result=await reconcileFunctionCheckpoint({request:readOnly,bundle,journal:copy,save:async()=>{}});
-      check(['APPLIED','PREVIOUS'].includes(result.state),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
-      observed={state:'RECONCILED',operation:state.claim.operation,previousJournalSha256:approval.journalSha256,
-        journal:copy,evidenceSha256:fingerprint({result,journal:copy,previousJournalSha256:approval.journalSha256})};
+      if(approval.stageOneRecovery){
+        const {reconcileStageOneRecovery}=await import('./rr006-stage1-handoff.mjs');
+        observed=await reconcileStageOneRecovery({request:readOnly,bundle,journal:copy,approval,generation,claimId,evidence:stageOneEvidence});
+      }else{
+        const result=await reconcileFunctionCheckpoint({request:readOnly,bundle,journal:copy,save:async()=>{}});
+        check(['APPLIED','PREVIOUS'].includes(result.state),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+        observed={state:'RECONCILED',operation:state.claim.operation,previousJournalSha256:approval.journalSha256,
+          journal:copy,evidenceSha256:fingerprint({result,journal:copy,previousJournalSha256:approval.journalSha256})};
+      }
     }else if(rulesOperation){
       const {reconcileInterruptedRules}=await import('./nico-release-003-rules.mjs');
       observed=await reconcileInterruptedRules({request:async(method,address,body)=>{
