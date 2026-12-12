@@ -7567,6 +7567,8 @@ const auth =
 // Keep only a recent dashboard session. Firebase owns credentials/tokens.
 const NICO_RESUME_KEY = "nico.dashboard.resume.v1";
 const NICO_RESUME_MS = 180000;
+let nicoDashboardAuthorizedUid = null;
+let nicoDashboardSuspended = false;
 function clearDashboardResume() {
   try { localStorage.removeItem(NICO_RESUME_KEY); } catch {}
 }
@@ -11586,6 +11588,7 @@ logoutButton.onclick =
 
     try {
 
+      disableDashboardResume();
       await stopRealtimeListeners();
 
       await signOut(auth);
@@ -11696,7 +11699,7 @@ async function enterApplication(
 
     appScreen.style.display =
       "block";
-    refreshDashboardResume();
+    authorizeDashboardResume(user);
 
     try {
 
@@ -11720,6 +11723,7 @@ async function enterApplication(
 
     await loadNotificationSettings();
 
+    if (nicoDashboardSuspended || auth.currentUser?.uid !== user.uid) return;
 
     startRealtimeListeners();
 
@@ -14479,7 +14483,8 @@ async function openSameAppPartnerWorkspace(user,workspaceCompanyId=""){
  const loaded=await partnerInlineFetch();
  if(auth.currentUser?.uid!==user.uid||
     partnerInlineWorkspaceCompany!==workspaceRequested)return;
- if(loaded===true)refreshDashboardResume();
+ if(loaded===true)authorizeDashboardResume(user);
+ else disableDashboardResume();
  if(!workspaceRequested)return;
  if(loaded===true){
   clearOwnCompanyPreference(user.uid);
@@ -15571,7 +15576,7 @@ onAuthStateChanged(
 
     } else {
 
-      clearDashboardResume();
+      disableDashboardResume();
       if(currentUser?.uid)clearOwnCompanyPreference(currentUser.uid);
       resetPartnerInline();
       // Never keep another company's count-only ranking in memory after logout.
@@ -15623,18 +15628,29 @@ onAuthStateChanged(
 
 
 // Hide dashboard when suspended; reload through fresh existing auth routing.
-let nicoDashboardSuspended = false;
 let nicoResumeExpiryTimer;
 function refreshDashboardResume() {
-  if (!nicoDashboardSuspended && document.visibilityState === "visible" &&
-      appScreen.style.display === "block")
+  if (!nicoDashboardSuspended && nicoDashboardAuthorizedUid &&
+      auth.currentUser?.uid === nicoDashboardAuthorizedUid &&
+      document.visibilityState === "visible" && appScreen.style.display === "block")
     markDashboardResume(auth.currentUser);
+}
+function authorizeDashboardResume(user) {
+  if (!user?.emailVerified || auth.currentUser?.uid !== user.uid) return;
+  nicoDashboardAuthorizedUid = user.uid;
+  if (document.visibilityState === "hidden") suspendDashboardForResume();
+  else refreshDashboardResume();
+}
+function disableDashboardResume() {
+  nicoDashboardAuthorizedUid = null;
+  clearDashboardResume();
 }
 function suspendDashboardForResume() {
   if (nicoDashboardSuspended || !auth.currentUser ||
       appScreen.style.display !== "block") return;
   nicoDashboardSuspended = true;
-  const saved = markDashboardResume(auth.currentUser);
+  const saved = nicoDashboardAuthorizedUid === auth.currentUser.uid &&
+    markDashboardResume(auth.currentUser);
   appScreen.style.display = "none";
   authScreen.style.display = "block";
   void stopRealtimeListeners();
@@ -15710,6 +15726,7 @@ function showLegacyFinanceEntryBlocked(mode) {
     void openSameAppPartnerWorkspace(auth.currentUser);
     return;
   }
+  disableDashboardResume();
   stopRealtimeListeners();
   appScreen.style.display="none";
   companySetupScreen.style.display="none";
@@ -15740,7 +15757,10 @@ function showLegacyFinanceEntryBlocked(mode) {
     signout.id="legacyFinanceSafeSignout";
     signout.type="button";
     signout.textContent="ログアウトして別のアカウントを使う";
-    signout.onclick=()=>signOut(auth).catch(()=>showError("ログアウトに失敗しました。画面を更新してお試しください。"));
+    signout.onclick=()=>{
+    disableDashboardResume();
+    return signOut(auth).catch(()=>showError("ログアウトに失敗しました。画面を更新してお試しください。"));
+  };
     authScreen.appendChild(signout);
   }
   signout.style.display="block";
@@ -18570,7 +18590,7 @@ function dailyTeamRevenueTarget(target, days, month) {
 }
 function refreshTeamDailyRevenueGoalPreview() {
   const days = Number(teamWorkingDaysInput.value);
-  const target = teamRevenueGoalInput.value === "" ? null : Number(teamRevenueGoalInput.value);
+  const target = Number(teamRevenueGoalInput.value) > 0 ? Number(teamRevenueGoalInput.value) : null;
   const daily = dailyTeamRevenueTarget(target, days, teamGoalMonth.value);
   teamDailyRevenueGoalPreview.textContent = daily === null
     ? "1日あたりの目標：未設定" : "1日あたりの目標：" + formatYen(daily);
@@ -35236,12 +35256,12 @@ function renderSelectedTeamMemberDetail(
 
     const revenueGoal = getTeamRevenueGoal(team.id, dashboardMonth.value);
     const workingDays = revenueGoal?.workingDays;
-    const dailyTarget = dailyTeamRevenueTarget(revenueGoalProgress.targetRevenue, workingDays, dashboardMonth.value);
+    const dailyTarget = dailyTeamRevenueTarget(revenueGoalProgress.targetRevenue > 0 ? revenueGoalProgress.targetRevenue : null, workingDays, dashboardMonth.value);
     const dailySummary = document.createElement("div");
     dailySummary.className = "team-goal-summary-total";
-    dailySummary.textContent = dailyTarget === null
-      ? "月間稼働日数：未設定 / 1日あたりの目標金額：未設定"
-      : `月間稼働日数：${workingDays}日 / 1日あたりの目標金額：${formatYen(dailyTarget)}`;
+    const daysLabel = validTeamWorkingDays(workingDays, dashboardMonth.value) ? workingDays + "日" : "未設定";
+    dailySummary.textContent = "月間稼働日数：" + daysLabel + " / 1日あたりの目標金額：" +
+      (dailyTarget === null ? "未設定" : formatYen(dailyTarget));
     revenueGoalSummary.appendChild(dailySummary);
     container.appendChild(
       revenueGoalSummary

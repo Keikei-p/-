@@ -23,7 +23,7 @@ const fnv=part=>{
 const markup=section('<main id="authScreen">','</main>')+'</main>';
 const existingLogin=section('async function login()','authButton.onclick');
 const startup=section('const auth =\n  getAuth(app);','auth.languageCode =');
-const background=section('let nicoDashboardSuspended = false;','// Fallback when the OS');
+const background=section('let nicoResumeExpiryTimer;','// Fallback when the OS');
 
 test('existing screen and exact email/password login code are unchanged',()=>{
   assert.equal(fnv(markup),'6d07c2d1','login markup/design drift');
@@ -58,12 +58,32 @@ test('background hides dashboard and foreground reloads through existing auth',(
   const appScreen={style:{display:'block'}},authScreen={style:{display:'none'}};
   vm.runInNewContext(background,{document,window:{addEventListener:()=>{}},
     auth:{currentUser:{uid:'u',emailVerified:true}},appScreen,authScreen,
+    nicoDashboardAuthorizedUid:'u',nicoDashboardSuspended:false,
     markDashboardResume:()=>{marked++;return true;},clearDashboardResume:()=>{},
     canResumeDashboard:()=>true,NICO_RESUME_MS:180000,setTimeout:()=>1,clearTimeout:()=>{},
     stopRealtimeListeners:()=>{stopped++;},signOut:async()=>{},location:{reload:()=>{reloaded++;}}});
   visibility();assert.equal(appScreen.style.display,'none');assert.equal(authScreen.style.display,'block');
   assert.equal(stopped,1);assert.equal(marked,1);
   document.visibilityState='visible';visibility();assert.equal(reloaded,1);
+});
+test('unverified dashboard cannot extend retention and manual logout invalidates marker',()=>{
+  let marked=0,cleared=0,signouts=0,visibility,expiry;
+  const auth={currentUser:{uid:'u',emailVerified:true}};
+  const document={visibilityState:'visible',addEventListener:(_,fn)=>{visibility=fn;}};
+  const appScreen={style:{display:'block'}},authScreen={style:{display:'none'}};
+  const context={auth,document,appScreen,authScreen,window:{addEventListener:()=>{}},
+    nicoDashboardAuthorizedUid:null,nicoDashboardSuspended:false,
+    markDashboardResume:()=>{marked++;return true;},clearDashboardResume:()=>{cleared++;},
+    canResumeDashboard:()=>false,NICO_RESUME_MS:180000,setTimeout:fn=>{expiry=fn;return 1;},
+    clearTimeout:()=>{},stopRealtimeListeners:()=>{},signOut:async()=>{signouts++;},
+    location:{reload:()=>{}}};
+  const api=vm.runInNewContext(background+'\n({refreshDashboardResume,authorizeDashboardResume,disableDashboardResume})',context);
+  api.refreshDashboardResume();assert.equal(marked,0);
+  api.authorizeDashboardResume({uid:'other',emailVerified:true});assert.equal(marked,0);
+  api.authorizeDashboardResume(auth.currentUser);assert.equal(marked,1);
+  api.disableDashboardResume();api.refreshDashboardResume();assert.equal(marked,1);
+  document.visibilityState='hidden';visibility();assert.equal(marked,1);
+  assert.equal(signouts,1);assert.equal(cleared,2);
 });
 test('daily target calculation uses month days and rounds up',()=>{
   const fn=vm.runInNewContext(section('function teamGoalMonthDays(month) {','function refreshTeamDailyRevenueGoalPreview()')+'\n dailyTeamRevenueTarget');
