@@ -22,7 +22,7 @@ const time = suffix => `2026-12-10T16:${suffix}Z`;
 function fixture() {
   const pin = {bucket:'gcf-v2-sources-904932511564-asia-northeast1',object:'getPartnerPublishedTabs/function-source.zip',generation};
   const buildConfig = {build, source:{storageSource:{...pin}},sourceProvenance:{resolvedStorageSource:{...pin}}};
-  const fn = {name:target,state:'ACTIVE',buildConfig,updateTime:time('39:11.427242'),
+  const fn = {name:target,state:'ACTIVE',buildConfig,updateTime:time('39:18.261833308'),
     serviceConfig:{service,revision,environmentVariables:{[flag]:'enabled',OTHER:'held'}}};
   const prior = structuredClone(fn);
   prior.buildConfig.source.storageSource.generation = priorGeneration;
@@ -37,7 +37,7 @@ function fixture() {
   const records = {
     inventory:{functions:[fn,...others]},
     operation:{name:operation,done:true,metadata:{verb:'update',target,
-      createTime:time('38:23.179906662'),endTime:time('39:18.114482056')},response:structuredClone(fn)},
+      createTime:time('38:23.179906662'),endTime:time('39:18.114482056')},response:{...structuredClone(fn),updateTime:time('38:23.182312042')}},
     build:{id:buildId,name:build,projectId:project,status:'SUCCESS',
       steps:[{entrypoint:'/cnb/lifecycle/creator',args:[image.split('@')[0] + ':version_1']}],
       createTime:time('38:23.479807742'),startTime:time('38:24.795667857'),finishTime:time('39:02.724957')},
@@ -112,6 +112,11 @@ for (const [name, mutate, expected] of [
   ['operation in flight', f=>f.records.operation.done = false, /OPERATION_MISMATCH/],
   ['operation points to another revision', f=>f.records.operation.response.serviceConfig.revision = 'other', /OPERATION_MISMATCH/],
   ['wrong operation source generation', f=>f.records.operation.response.buildConfig.source.storageSource.generation = priorGeneration, /OPERATION_MISMATCH/],
+  ['response timestamp changed by one nanosecond', f=>f.records.operation.response.updateTime = time('38:23.182312043'), /OPERATION_TIME_PIN_MISMATCH/],
+  ['live timestamp changed by one nanosecond', f=>f.records.inventory.functions[0].updateTime = time('39:18.261833309'), /OPERATION_TIME_PIN_MISMATCH/],
+  ['operation start changed', f=>f.records.operation.metadata.createTime = time('38:23.179906661'), /OPERATION_TIME_PIN_MISMATCH/],
+  ['operation end changed', f=>f.records.operation.metadata.endTime = time('39:18.114482057'), /OPERATION_TIME_PIN_MISMATCH/],
+  ['matching timestamps are not sufficient', f=>f.records.operation.response.updateTime = f.records.inventory.functions[0].updateTime, /OPERATION_TIME_PIN_MISMATCH/],
   ['another build', f=>f.records.build.id = 'different', /BUILD_MISMATCH/],
   ['Buildpacks exported to another repository', f=>f.records.build.steps[0].args[0] += '/other', /BUILD_MISMATCH/],
   ['contradictory build source', f=>f.records.build.source = {storageSource:{generation:priorGeneration}}, /BUILD_SOURCE_CONFLICT/],
