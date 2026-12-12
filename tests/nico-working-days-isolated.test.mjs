@@ -53,3 +53,16 @@ test("partner, wrong-team leader, and regular member cannot change goal",async()
 test("old clients can create without days",async()=>{
   await assertSucceeds(setDoc(goal(dbFor("owner"),"legacy-create"),fields(undefined)));
 });
+
+test("an existing legacy document accepts days without changing month or target",async()=>{
+  const db=dbFor("owner");
+  await assertSucceeds(updateDoc(goal(db,"legacy"),{workingDays:18,updatedAt:serverTimestamp()}));
+  const data=(await assertSucceeds(getDoc(goal(db,"legacy")))).data();
+  assert.equal(data.workingDays,18);
+  assert.equal(data.month,"2026-11");
+  assert.equal(data.targetRevenue,1000000);
+});
+test("invalid new days are rejected before saving a document",async()=>{
+  const db=dbFor("owner");
+  await assertFails(setDoc(goal(db,"bad-create"),fields(32)));
+});
