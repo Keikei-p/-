@@ -1,5 +1,56 @@
 # RR006 工程09 第1段階の限定復旧｜Muse実装監査
 
+## 2026-12-12 正式handoff接続の差分（未採用・未実行）
+
+`rr006-stage1-handoff.mjs` と専用入口 `rr006-stage1-recover.mjs` を追加。
+既存 `freshReleaseCoordinator.handoff` のFunctions分岐に、Owner承認の
+`stageOneRecovery` が存在する場合だけの限定分岐を用意した。通常の照合と
+他の段階は既存処理を使用する。共有journalの書込みは既存の1回の世代CASを共用し、
+Functions PATCH、再デプロイ、Rules/Hosting切替は発行しない。
+
+固定main、承認済みPR849とそのtree、現在のPR851 head、クリーンなcheckout、
+変更ファイルの許可一覧、両PRの未解決CHANGES_REQUESTEDを専用入口で確認する。
+固定main自体と通常の公開入口は変更しない。Muse監査原本は新しい接続コードの
+確定コミット、実際のclaim/generation、3原本とjournal原本、ZIP比較証跡、
+費用原本、署名欠落リスクを同じscopeに結合する。
+
+独立採用監査の機械可読原本は `nico-rr006-stage1-adoption-review-v1`。
+`scope` は `stageOnePins` 全項目に `codeRevision` と
+`archiveComparisonSha256` を加えたもの。`reviewer=Muse`、
+`independentOfImplementation=true`、`result=PASS`、`blockingFindings=[]`、
+`previousOperatorStopped=true`、24時間以内の `reviewedAt` が必要。
+`checks` の timestamps/rawEvidence/journal/archiveComparison/casIntegration/
+residualRisk/cost は全てPASSを要求する。これを実装側で発行しない。
+
+Ownerの既存handoff承認項目に `stageOneRecovery` を追加する。
+fixedMain/verifierRevision/codeRevision/auditSha256/archiveComparisonSha256/
+costPlanSha256/costReviewSha256/billingSha256 と
+`explicitRiskAccepted=true`、`residualRisk=unsigned-source-to-image-same-build-window-upload-not-excluded`
+が必要。旧操作者停止は本人確認に基づく。先行資料提出承認から推定しない。
+
+費用原本は1,614円、上限1,700円、余裕86円。原本時刻は
+2026-12-11T12:18:52.494Zで、24時間を超えれば停止する。
+GET照合の前後で費用・監査の鮮度を検査する。費用原本更新は別差分監査が必要。
+
+検証は承認validator新規13件、影響を受ける既存ランナー44件の合計57件PASS。
+さらに非公開journalと保存した公式API応答を用いるオフライン再生13件PASS。
+再生中のOwner/Muse承認は試験用の模擬入力であり、正式承認原本ではない。
+再生は単一CAS、二度目拒否、原本改変、旧操作者未停止、リスク未受理、
+現況差分、CAS競合時の非再試行を確認した。本番CASは未実行。
+
+実環境GETはEVIDENCE_MATCHED、journal世代1796920703540824不変。
+署名付き由来の代替採用、接続コードのMuse独立監査、Owner本人承認は未成立。
+専用入口の実行には既存gh認証も必要で、この端末のghは401のため未確認。
+実行時は `--verify <既存リリース承認ID> <handoff承認ID> <非公開証跡dir>`、
+次に同引数の `--execute` を使用する。execute時のみ既存の
+`NICO_COMPATIBLE_CONFIRMATION` を要求する。CAS結果が不明なら再試行せずGETで確認する。
+
+正式復旧後も第1段階のcheckpoint後の実認証業務証跡が必要。
+その後、工程09の残り10段階→工程10 Hosting→工程11実機/業務/データ保全→
+工程12完成判定の既存順序と各ゲートを維持する。
+
+以下は接続前の監査基準の履歴であり、上記差分の採用承認を意味しない。
+
 状態は `REVIEW_REQUIRED`。2026-12-11のMuse追補20で限定復旧の設計方向が評価された。CEOは実装・隔離検証・独立監査を指示した。代替証跡の採用と本番復旧は正式承認待ち。
 
 ## 適用範囲と実装

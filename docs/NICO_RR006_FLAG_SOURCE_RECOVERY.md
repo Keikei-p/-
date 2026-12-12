@@ -1,5 +1,12 @@
 # RR006 flag update recovery proposal
 
+The strict structured-provenance verifier below remains unchanged. A separate
+one-claim adapter now connects the exact stage-1 Google-record verifier to the
+existing coordinator handoff, behind a new Muse adoption report and explicit
+Owner residual-risk acceptance. See `RR006_STAGE1_RECOVERY_AUDIT.md` for the
+binding, manual authorization, unchanged generation CAS, tests, and remaining
+conditions. This is a review candidate; no production checkpoint is authorized.
+
 Stage 1 is serving its new revision while its original claim remains pending. The two protected Functions fields that changed are `buildConfig.source.storageSource.generation` and `buildConfig.sourceProvenance.resolvedStorageSource.generation`. Restoring both to the prior generation on a detached copy reproduces the pending configuration fingerprint. The other 23 functions match the inventory. The two source ZIPs had been compared byte for byte and were identical.
 
 The proposed verifier is read-only and has no production entry point. It verifies the exact flag values, bucket and object, increasing generation, a tested reconstruction of the prior protected configuration, both ZIPs against an approved SHA-256, and a successful build linking that source generation to the live image digest. It refuses combined updates and rollbacks. There is no change to ordinary or combined deployment checks.
