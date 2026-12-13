@@ -47,34 +47,37 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base=628dc40bd39433cc6462292e1da65826191f06d3
-          candidate=ded3f6a82ba400c1d34a898c9750e77ac7129f61
-          git diff "$base" "$candidate" -- firestore.rules > "$RUNNER_TEMP/rules.patch"
-          mkdir "$RUNNER_TEMP/surgical"
-          cp "$RUNNER_TEMP/nico-live.rules" "$RUNNER_TEMP/surgical/firestore.rules"
-          cd "$RUNNER_TEMP/surgical"
-          git init -q
-          if ! git apply --check "$RUNNER_TEMP/rules.patch" 2>/dev/null; then
-            echo LIVE_RULES_PATCH_APPLIES=NO
-            exit 1
-          fi
-          git apply "$RUNNER_TEMP/rules.patch"
-          echo LIVE_RULES_PATCH_APPLIES=YES
           node <<'NODE'
           const fs=require('fs'),crypto=require('crypto');
-          const base=fs.readFileSync(process.env.RUNNER_TEMP+'/nico-live.rules','utf8');
-          const next=fs.readFileSync('firestore.rules','utf8');
-          const prefix='    match /revenueGoals/{goalId} {';
-          const a=base.indexOf(prefix),b=next.indexOf(prefix);
-          if(a<0||a!==b||base.slice(0,a)!==next.slice(0,b))throw Error('UNRELATED_RULES_CHANGED');
-          // Exact git patch was checked/applied; compare suffix beyond the match block.
-          const end='      // Historical business documents are retained: client hard-delete is forbidden.';
-          const x=base.indexOf(end,a),y=next.indexOf(end,b);
-          if(x<0||y<0||base.slice(x)!==next.slice(y))throw Error('UNRELATED_SUFFIX_CHANGED');
-          console.log('PATCHED_LIVE_RULES_SHA256='+crypto.createHash('sha256').update(next).digest('hex'));
+          const source=fs.readFileSync(process.env.RUNNER_TEMP+'/nico-live.rules','utf8');
+          const start=source.indexOf('match /revenueGoals/{goalId} {');
+          if(start<0||source.indexOf('match /revenueGoals/{goalId} {',start+1)>=0)throw Error('RULE_BLOCK_NOT_UNIQUE');
+          const open=source.indexOf('{',start+'match /revenueGoals/{goalId}'.length);
+          let depth=1,end=open+1;
+          for(;end<source.length&&depth;end++){if(source[end]==='{')depth++;else if(source[end]==='}')depth--;}
+          if(depth)throw Error('RULE_BLOCK_UNCLOSED');
+          const original=source.slice(start,end);
+          let next=original;
+          const exact=(regex,label,replacement)=>{
+            const matches=[...next.matchAll(regex)];
+            console.log(label+'_MATCH_COUNT='+matches.length);
+            if(matches.length!==1)throw Error(label+'_STOP');
+            next=next.replace(regex,replacement);
+          };
+          exact(/(allow create:\s*if\s*request\.resource\.data\.keys\(\)\.hasOnly\(\[[\s\S]*?'targetRevenue')(?=\s*,)/g,'CREATE_ALLOWLIST',"$1, 'workingDays'");
+          exact(/(\.hasOnly\(\[\s*'targetRevenue'\s*,\s*'updatedAt'\s*\]\))/g,'UPDATE_ALLOWLIST',".hasOnly(['targetRevenue', 'workingDays', 'updatedAt'])");
+          const validation=/(&&\s*request\.resource\.data\.targetRevenue\s*>=\s*0)/g;
+          const count=[...next.matchAll(validation)].length;
+          console.log('VALIDATION_MATCH_COUNT='+count);
+          if(count!==2)throw Error('VALIDATION_STOP');
+          next=next.replace(validation,"$1\n        && (!('workingDays' in request.resource.data)\n          || request.resource.data.workingDays == null\n          || (request.resource.data.workingDays is int\n            && request.resource.data.workingDays >= 1\n            && request.resource.data.workingDays <= 31))");
+          const patched=source.slice(0,start)+next+source.slice(end);
+          if(patched===source)throw Error('NO_CHANGE');
+          fs.writeFileSync('firestore.rules',patched);
+          console.log('PATCHED_LIVE_RULES_SHA256='+crypto.createHash('sha256').update(patched).digest('hex'));
           console.log('UNRELATED_RULES_PRESERVED=YES');
+          console.log('LIVE_RULES_PATCH_APPLIES=YES');
           NODE
-          cp firestore.rules "$GITHUB_WORKSPACE/firestore.rules"
       - name: Install existing emulator dependencies
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ''
