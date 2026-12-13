@@ -64,7 +64,7 @@ jobs:
             if(matches.length!==1)throw Error(label+'_STOP');
             next=next.replace(regex,replacement);
           };
-          exact(/(allow create:\s*if\s*request\.resource\.data\.keys\(\)\.hasOnly\(\[[\s\S]*?'targetRevenue')(?=\s*,)/g,'CREATE_ALLOWLIST',"$1, 'workingDays'");
+          exact(/(allow create:\s*if(?:(?!;|allow\s)[\s\S])*?request\.resource\.data\.keys\(\)\.hasOnly\(\[[^\]]*?'targetRevenue')(?=\s*,)/g,'CREATE_ALLOWLIST',"$1, 'workingDays'");
           exact(/(\.hasOnly\(\[\s*'targetRevenue'\s*,\s*'updatedAt'\s*\]\))/g,'UPDATE_ALLOWLIST',".hasOnly(['targetRevenue', 'workingDays', 'updatedAt'])");
           const validation=/(&&\s*request\.resource\.data\.targetRevenue\s*>=\s*0)/g;
           const count=[...next.matchAll(validation)].length;
