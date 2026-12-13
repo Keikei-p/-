@@ -153,6 +153,23 @@ export async function planHosting({request, publicGet, assets}) {
   return {plan, planHash: fingerprint(plan), files, uploads};
 }
 
+// Budget authorization is supplied only through the existing authenticated Owner
+// approval path. It does not replace invoice, freshness, reserve or cost review.
+export function budgetAuthorizationMode(cost) {
+  const auth=cost?.budgetAuthorization;
+  if(auth===undefined)return Number.isFinite(cost?.approvedCeiling)&&cost.approvedCeiling>=0?'legacy':null;
+  if(!auth||typeof auth!=='object'||Array.isArray(auth)||
+    Object.keys(auth).sort().join(',')!=='mode,ownerCommentId,project,scope')return null;
+  return auth.mode==='uncapped-owner-approved'&&auth.ownerCommentId==='7672537233'&&
+    auth.project==='sales-management-cc116'&&auth.scope==='nico-rr006-release-recovery'&&
+    cost.approvedCeiling===null?'uncapped':null;
+}
+export function costBudgetSatisfied(cost) {
+  const mode=budgetAuthorizationMode(cost);
+  return mode!==null&&[cost.incurred,cost.remainingWithRollback].every(x=>Number.isFinite(x)&&x>=0)&&
+    Number.isFinite(cost.incurred+cost.remainingWithRollback)&&
+    (mode==='uncapped'||cost.incurred+cost.remainingWithRollback<=cost.approvedCeiling);
+}
 export function checkApproval(approval, planHash) {
   requireCondition(approval?.candidate === lock.candidate && approval.hostingPlanSha256 === planHash &&
     hashPattern.test(planHash) && approval.approvedForHosting === true && approval.recurringCostAdded === false &&
@@ -161,8 +178,7 @@ export function checkApproval(approval, planHash) {
       .every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim().length > 0) &&
     Number.isFinite(approval.costJpy?.incurred) && approval.costJpy.incurred >= 0 &&
     Number.isFinite(approval.costJpy?.remainingWithRollback) && approval.costJpy.remainingWithRollback >= 0 &&
-    Number.isFinite(approval.costJpy?.approvedCeiling) &&
-    approval.costJpy.incurred + approval.costJpy.remainingWithRollback <= approval.costJpy.approvedCeiling,
+    costBudgetSatisfied(approval.costJpy),
   'RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
 }
 

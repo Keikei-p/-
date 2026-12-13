@@ -1074,3 +1074,17 @@ test('compatible successor review recovers a stopped pre-intent claim across Rul
  await assert.rejects(coordinator.handoff(argsFor(stopped)),/PENDING_DIRECTION_MISMATCH/);
  assert.deepEqual(await coordinator.read(),stopped);
 });
+
+test('uncapped fresh cost still binds original billing and independent fingerprint',()=>{
+ const {bundle,journal}=successorFixture(),args=successorAuthorization(bundle,journal);
+ const cost=args.approval.costJpy;
+ Object.assign(cost,{incurred:2000,approvedCeiling:null,budgetAuthorization:{mode:'uncapped-owner-approved',ownerCommentId:'7672537233',project:'sales-management-cc116',scope:'nico-rr006-release-recovery'}});
+ const report=JSON.parse(args.reportBytes);report.costPlanSha256=fingerprint(cost);
+ args.reportBytes=Buffer.from(JSON.stringify(report));
+ args.approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(args.reportBytes);
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ const modified={...args,billingBytes:Buffer.from('changed invoice')};
+ assert.throws(()=>validateFreshApproval(modified),/BILLING_EVIDENCE_HASH/);
+ cost.asOf='2020-01-01T00:00:00Z';
+ assert.throws(()=>validateFreshApproval(args));
+});

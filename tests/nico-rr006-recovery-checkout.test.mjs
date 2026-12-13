@@ -10,7 +10,7 @@ function setup(){
  const current={number:851,head:{sha:head,repo:{full_name:'Keikei-p/-'}},base:{sha:fixed,ref:'main'}};
  const gitValues=new Map([
   ['rev-parse HEAD',head],['rev-parse --show-toplevel','/reviewed/repo'],
-  ['status --porcelain --untracked-files=no',''],['rev-parse origin/main',fixed],
+  ['status --porcelain --untracked-files=all',''],['rev-parse origin/main',fixed],
   ['remote get-url origin','https://github.com/Keikei-p/-.git'],
   ['merge-base --is-ancestor '+fixed+' '+head,''],['rev-parse '+fixed+'^{tree}',tree],
   ['diff --name-only '+fixed+' '+head,recoveryCheckoutAllowedFiles.join('\n')]
@@ -38,7 +38,7 @@ const reject=(label,change,reason)=>test(label,()=>{
 });
 reject('rejects missing Owner compatibility',x=>delete x.args.releaseApproval.recoveryCompatibility,/COMPATIBILITY_REQUIRED/);
 reject('rejects substituted compatibility policy',x=>x.args.policy.designReviewSha256='e'.repeat(64),/COMPATIBILITY_REQUIRED/);
-reject('rejects dirty checkout',x=>x.gitValues.set('status --porcelain --untracked-files=no',' M source.mjs'),/CHECKOUT_REQUIRED/);
+reject('rejects dirty checkout',x=>x.gitValues.set('status --porcelain --untracked-files=all',' M source.mjs'),/CHECKOUT_REQUIRED/);
 reject('rejects actual HEAD drift',x=>x.gitValues.set('rev-parse HEAD','f'.repeat(40)),/CHECKOUT_REQUIRED/);
 reject('rejects another root',x=>x.gitValues.set('rev-parse --show-toplevel','/other/repo'),/CHECKOUT_REQUIRED/);
 reject('rejects local main movement',x=>x.gitValues.set('rev-parse origin/main','e'.repeat(40)),/CHECKOUT_REQUIRED/);
@@ -73,3 +73,21 @@ for(const number of [849,851]){
   assert.throws(()=>validateRecoveryCheckout(x.args),/INDEPENDENT_REVIEW_CHANGES_REQUESTED/);
  });
 }
+
+for(const path of ['untracked.mjs','node_modules/shim.mjs','.env']) reject('rejects untracked '+path,x=>x.gitValues.set('status --porcelain --untracked-files=all','?? '+path),/CHECKOUT_REQUIRED/);
+
+import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,existsSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {budgetAuthorizationMode,costBudgetSatisfied} from '../tools/hosting/nico-release-003.mjs';
+import {compatibleSuccessorCostEnvelope} from '../tools/production/nico-release-003-functions.mjs';
+import {verifyExecutable,writeEvidenceNoClobber,protectEvidenceDirectory} from '../tools/production/rr006-stage-recover.mjs';
+const budgetAuth={mode:'uncapped-owner-approved',ownerCommentId:'7672537233',project:'sales-management-cc116',scope:'nico-rr006-release-recovery'};
+const cost={incurred:2000,remainingWithRollback:1600,approvedCeiling:null,budgetAuthorization:budgetAuth};
+test('legacy finite cap is retained',()=>{assert.equal(costBudgetSatisfied({incurred:76,remainingWithRollback:1538,approvedCeiling:1700}),true);assert.equal(costBudgetSatisfied({incurred:2000,remainingWithRollback:1,approvedCeiling:1700}),false)});
+test('uncapped explicit authorization permits over previous cap',()=>assert.equal(costBudgetSatisfied(cost),true));
+for(const [label,c] of Object.entries({missingMode:{...cost,budgetAuthorization:{...budgetAuth,mode:undefined}},nullAuth:{...cost,budgetAuthorization:null},array:{...cost,budgetAuthorization:[]},noAuthorization:{...cost,budgetAuthorization:undefined},numberCeiling:{...cost,approvedCeiling:1700},wrongProject:{...cost,budgetAuthorization:{...budgetAuth,project:'else'}},missingReserve:{...cost,remainingWithRollback:undefined},infinite:{...cost,incurred:Infinity},negative:{...cost,remainingWithRollback:-1}}))test('reject '+label,()=>assert.equal(costBudgetSatisfied(c),false));
+test('uncapped envelope retains computed recovery reserve',()=>{const args={forward:Array(11).fill(66),rollback:Array(11).fill(66),otherForward:175,otherRollback:175,incurred:2000};const old=compatibleSuccessorCostEnvelope(args);const next=compatibleSuccessorCostEnvelope({...args,ceiling:null,budgetAuthorization:budgetAuth});assert.equal(old.reserve,next.reserve);assert.equal(next.withinCeiling,null);assert.equal(next.releaseAuthorized,false);assert.throws(()=>compatibleSuccessorCostEnvelope({...args,ceiling:null}),/INVALID/)});
+test('atomic evidence commit refuses collisions and preserves prior bytes',()=>{const d=mkdtempSync(join(tmpdir(),'rr006-atomic-'));writeEvidenceNoClobber(d,'original.json','first');assert.throws(()=>writeEvidenceNoClobber(d,'original.json','second'));assert.equal(readFileSync(join(d,'original.json'),'utf8'),'first');assert.throws(()=>writeEvidenceNoClobber(d,'../escape','bad'),/NAME_INVALID/);mkdirSync(join(d,'directory.json'));assert.throws(()=>writeEvidenceNoClobber(d,'directory.json','bad'));assert.equal(existsSync(join(d,'observation-complete.json')),false)});
+test('rejects PATH relative command and altered hash',()=>{assert.throws(()=>verifyExecutable({path:'git',sha256:'a'.repeat(64)}),/PIN_REQUIRED/);assert.throws(()=>verifyExecutable({path:process.execPath,sha256:'a'.repeat(64)}),/MISMATCH/)});
+test('Windows ACL setting includes actual readback verification',()=>{const d=mkdtempSync(join(tmpdir(),'rr006-acl-'));protectEvidenceDirectory(d);writeEvidenceNoClobber(d,'proof.json','test-only');assert.equal(readFileSync(join(d,'proof.json'),'utf8'),'test-only')});

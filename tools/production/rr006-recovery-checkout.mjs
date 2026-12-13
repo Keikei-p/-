@@ -37,7 +37,7 @@ export function validateRecoveryCheckout({root,policy,releaseApproval,git,gh}){
  'RECOVERY_REVIEWED_COMPATIBILITY_REQUIRED');
  const head=git('rev-parse','HEAD');
  check(resolve(git('rev-parse','--show-toplevel'))===resolve(root)&&
-  git('status','--porcelain','--untracked-files=no')===''&&head===policy.codeRevision&&
+  git('status','--porcelain','--untracked-files=all')===''&&head===policy.codeRevision&&
   releaseApproval.rulesCutover?.reviewedMainSha===fixed&&git('rev-parse','origin/main')===fixed&&
   gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===fixed&&
   origins.includes(git('remote','get-url','origin')),'RECOVERY_REVIEWED_CHECKOUT_REQUIRED');
