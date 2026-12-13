@@ -1,0 +1,63 @@
+name: NICO two-feature live compatibility (GET ONLY)
+on:
+  push:
+    branches:
+      - qa/nico-session-team-daily-target-20261212
+    paths:
+      - '.github/workflows/nico-session-live-compatibility.yml'
+permissions:
+  contents: read
+jobs:
+  read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      FIREBASE_SERVICE_ACCOUNT_JSON: ''
+      GOOGLE_APPLICATION_CREDENTIALS: ''
+      FIREBASE_TOKEN: ''
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare exact published bytes and test only requested patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=628dc40bd39433cc6462292e1da65826191f06d3
+          candidate=ded3f6a82ba400c1d34a898c9750e77ac7129f61
+          git diff "$base" "$candidate" -- index.html > "$RUNNER_TEMP/nico-index.patch"
+          git show "$base:index.html" > "$RUNNER_TEMP/base-index.html"
+          git show "$candidate:index.html" > "$RUNNER_TEMP/candidate-index.html"
+          curl -fsSL --retry 2 --max-time 30 "https://nico-factory.web.app/?two_feature_check=$GITHUB_SHA" > "$RUNNER_TEMP/live-index.html"
+          echo "LIVE_INDEX_GIT_BLOB=$(git hash-object "$RUNNER_TEMP/live-index.html")"
+          echo "BASE_INDEX_GIT_BLOB=$(git hash-object "$RUNNER_TEMP/base-index.html")"
+          echo "CANDIDATE_INDEX_GIT_BLOB=$(git hash-object "$RUNNER_TEMP/candidate-index.html")"
+          if cmp -s "$RUNNER_TEMP/live-index.html" "$RUNNER_TEMP/base-index.html"; then echo LIVE_BASE_EXACT=YES; else echo LIVE_BASE_EXACT=NO; fi
+          if cmp -s "$RUNNER_TEMP/live-index.html" "$RUNNER_TEMP/candidate-index.html"; then echo ALREADY_LIVE=YES; else echo ALREADY_LIVE=NO; fi
+          mkdir "$RUNNER_TEMP/surgical"
+          cp "$RUNNER_TEMP/live-index.html" "$RUNNER_TEMP/surgical/index.html"
+          cd "$RUNNER_TEMP/surgical"
+          git init -q
+          if git apply --check "$RUNNER_TEMP/nico-index.patch"; then
+            git apply "$RUNNER_TEMP/nico-index.patch"
+            echo LIVE_ONLY_REQUESTED_PATCH_APPLIES=YES
+            echo "PATCHED_INDEX_GIT_BLOB=$(git hash-object index.html)"
+            node --input-type=module <<'NODE'
+          import {readFileSync,writeFileSync} from 'node:fs';
+          const html=readFileSync('index.html','utf8');
+          const module=html.match(/<script type="module">([\s\S]*?)<\/script>/);
+          if(!module)throw Error('MODULE_MISSING');
+          writeFileSync('syntax-check.mjs',module[1]);
+          NODE
+            node --check syntax-check.mjs
+            echo PATCHED_LIVE_MODULE_SYNTAX=PASS
+          else
+            echo LIVE_ONLY_REQUESTED_PATCH_APPLIES=NO
+          fi
+          for route in /partner-workspace.html /partner-invite.html /partner-counts.html; do
+            test "$(curl -fsSL -o /dev/null -w '%{http_code}' --max-time 15 "https://nico-factory.web.app$route")" = 200
+          done
+          echo LIVE_PARTNER_ROUTES=PASS
+          echo PRODUCTION_WRITES=0
+          echo DEPLOY=NONE
