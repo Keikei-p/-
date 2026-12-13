@@ -1,0 +1,92 @@
+name: NICO working days surgical live Rules rehearsal (NO DEPLOY)
+on:
+  push:
+    branches: [qa/nico-session-team-daily-target-20261212]
+    paths: ['.github/workflows/nico-working-days-live-rules-rehearsal.yml']
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - name: Install OAuth for metadata GET only
+        run: npm install --prefix /tmp/nico-readonly-audit google-auth-library@9 --ignore-scripts --no-audit --no-fund
+      - name: Fetch current live rule source without logging or uploading it
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          node <<'NODE'
+          const {GoogleAuth}=require('/tmp/nico-readonly-audit/node_modules/google-auth-library');
+          const fs=require('fs'),crypto=require('crypto');
+          (async()=>{
+            const client=await new GoogleAuth({credentials:JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/cloud-platform']}).getClient();
+            const get=async url=>(await client.request({url,method:'GET',timeout:20000})).data;
+            const api='https://firebaserules.googleapis.com/v1/';
+            const release=await get(api+'projects/sales-management-cc116/releases/cloud.firestore');
+            if(!/^projects\/sales-management-cc116\/rulesets\/[A-Za-z0-9_-]+$/.test(release.rulesetName))throw Error('BAD_RULESET');
+            const rs=await get(api+release.rulesetName);
+            if(rs.source?.files?.length!==1)throw Error('BAD_SOURCE_COUNT');
+            const src=rs.source.files[0].content;
+            const sha=crypto.createHash('sha256').update(src).digest('hex');
+            if(sha!=='e99a71b4108313a9daeb63bb469e40d2ac1d6961efe67f623933d6c4365928f5')throw Error('LIVE_CHANGED');
+            fs.writeFileSync(process.env.RUNNER_TEMP+'/nico-live.rules',src,{mode:0o600});
+            console.log('LIVE_RULES_SOURCE_PINNED=YES');
+          })().catch(e=>{console.error('READ_ONLY_STOP '+String(e.code||e.message).replace(/[^A-Za-z0-9_ -]/g,'_'));process.exitCode=1});
+          NODE
+      - name: Apply exactly the two-feature rule diff to a temporary live-source copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=628dc40bd39433cc6462292e1da65826191f06d3
+          candidate=ded3f6a82ba400c1d34a898c9750e77ac7129f61
+          git diff "$base" "$candidate" -- firestore.rules > "$RUNNER_TEMP/rules.patch"
+          mkdir "$RUNNER_TEMP/surgical"
+          cp "$RUNNER_TEMP/nico-live.rules" "$RUNNER_TEMP/surgical/firestore.rules"
+          cd "$RUNNER_TEMP/surgical"
+          git init -q
+          if ! git apply --check "$RUNNER_TEMP/rules.patch" 2>/dev/null; then
+            echo LIVE_RULES_PATCH_APPLIES=NO
+            exit 1
+          fi
+          git apply "$RUNNER_TEMP/rules.patch"
+          echo LIVE_RULES_PATCH_APPLIES=YES
+          node <<'NODE'
+          const fs=require('fs'),crypto=require('crypto');
+          const base=fs.readFileSync(process.env.RUNNER_TEMP+'/nico-live.rules','utf8');
+          const next=fs.readFileSync('firestore.rules','utf8');
+          const prefix='    match /revenueGoals/{goalId} {';
+          const a=base.indexOf(prefix),b=next.indexOf(prefix);
+          if(a<0||a!==b||base.slice(0,a)!==next.slice(0,b))throw Error('UNRELATED_RULES_CHANGED');
+          // Exact git patch was checked/applied; compare suffix beyond the match block.
+          const end='      // Historical business documents are retained: client hard-delete is forbidden.';
+          const x=base.indexOf(end,a),y=next.indexOf(end,b);
+          if(x<0||y<0||base.slice(x)!==next.slice(y))throw Error('UNRELATED_SUFFIX_CHANGED');
+          console.log('PATCHED_LIVE_RULES_SHA256='+crypto.createHash('sha256').update(next).digest('hex'));
+          console.log('UNRELATED_RULES_PRESERVED=YES');
+          NODE
+          cp firestore.rules "$GITHUB_WORKSPACE/firestore.rules"
+      - name: Install existing emulator dependencies
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ''
+          GOOGLE_APPLICATION_CREDENTIALS: ''
+          FIREBASE_TOKEN: ''
+        run: npm install --prefix tests --ignore-scripts --no-audit --no-fund
+      - name: Execute feature tests on patched actual live Rules using demo project only
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ''
+          GOOGLE_APPLICATION_CREDENTIALS: ''
+          FIREBASE_TOKEN: ''
+        run: npx --yes firebase-tools emulators:exec --only firestore --project demo-nico-session-goal "node --test tests/nico-working-days-isolated.test.mjs"
+      - name: Remove private source copies
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/nico-live.rules" "$RUNNER_TEMP/surgical" "$RUNNER_TEMP/rules.patch"
