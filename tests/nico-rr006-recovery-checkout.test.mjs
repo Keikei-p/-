@@ -9,8 +9,8 @@ function setup(){
  const prior={number:849,merged:true,merge_commit_sha:fixed,head:{sha:priorHead}};
  const current={number:851,head:{sha:head,repo:{full_name:'Keikei-p/-'}},base:{sha:fixed,ref:'main'}};
  const gitValues=new Map([
-  ['rev-parse HEAD',head],['rev-parse --show-toplevel','/reviewed/repo'],
-  ['status --porcelain --untracked-files=all',''],['rev-parse origin/main',fixed],
+  ['ls-files -v -z','H source.mjs\0'],['rev-parse HEAD',head],['rev-parse --show-toplevel','/reviewed/repo'],
+  ['status --porcelain --untracked-files=all --ignored',''],['rev-parse origin/main',fixed],
   ['remote get-url origin','https://github.com/Keikei-p/-.git'],
   ['merge-base --is-ancestor '+fixed+' '+head,''],['rev-parse '+fixed+'^{tree}',tree],
   ['diff --name-only '+fixed+' '+head,recoveryCheckoutAllowedFiles.join('\n')]
@@ -31,14 +31,14 @@ function setup(){
 test('binds the reviewed recovery code to unchanged fixed main without mutations',()=>{
  const x=setup();assert.equal(validateRecoveryCheckout(x.args),x.prior);
  assert.ok(x.calls.some(([kind,k])=>kind==='git'&&k.startsWith('merge-base --is-ancestor')));
- assert.ok(x.calls.every(([kind,k])=>kind==='gh'||/^(rev-parse|status|remote get-url|merge-base|diff)/.test(k)));
+ assert.ok(x.calls.every(([kind,k])=>kind==='gh'||/^(rev-parse|status|ls-files|remote get-url|merge-base|diff)/.test(k)));
 });
 const reject=(label,change,reason)=>test(label,()=>{
  const x=setup();change(x);assert.throws(()=>validateRecoveryCheckout(x.args),reason);
 });
 reject('rejects missing Owner compatibility',x=>delete x.args.releaseApproval.recoveryCompatibility,/COMPATIBILITY_REQUIRED/);
 reject('rejects substituted compatibility policy',x=>x.args.policy.designReviewSha256='e'.repeat(64),/COMPATIBILITY_REQUIRED/);
-reject('rejects dirty checkout',x=>x.gitValues.set('status --porcelain --untracked-files=all',' M source.mjs'),/CHECKOUT_REQUIRED/);
+reject('rejects dirty checkout',x=>x.gitValues.set('status --porcelain --untracked-files=all --ignored',' M source.mjs'),/CHECKOUT_REQUIRED/);
 reject('rejects actual HEAD drift',x=>x.gitValues.set('rev-parse HEAD','f'.repeat(40)),/CHECKOUT_REQUIRED/);
 reject('rejects another root',x=>x.gitValues.set('rev-parse --show-toplevel','/other/repo'),/CHECKOUT_REQUIRED/);
 reject('rejects local main movement',x=>x.gitValues.set('rev-parse origin/main','e'.repeat(40)),/CHECKOUT_REQUIRED/);
@@ -81,12 +81,12 @@ import {Worker} from 'node:worker_threads';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {sha256,fingerprint} from '../tools/hosting/nico-release-003.mjs';
-import {verifyExecutable,validatedManifest,writeEvidenceNoClobber,publishSet,readCollection,reserveObservation,verifyEvidenceDirectory} from '../tools/production/rr006-stage-recover.mjs';
+import {verifyExecutable,validatedManifest,writeEvidenceNoClobber,publishSet,readCollection,reserveObservation,generationPath,verifyEvidenceDirectory} from '../tools/production/rr006-stage-recover.mjs';
 const runner=new URL('../tools/production/rr006-stage-recover.mjs',import.meta.url);
 const temp=()=>fs.realpathSync(fs.mkdtempSync(join(tmpdir(),'nico safe ')));
 const files={'dossier.json':'{}','journal-observed.json':'{}','official-responses.json':'[]','archive-before.zip':Buffer.from([0,1,2])};
 for(const name of ['new.txt','gh.exe','tools/production/shim.mjs']){
- reject('untracked '+name,x=>x.gitValues.set('status --porcelain --untracked-files=all','?? '+name),/CHECKOUT_REQUIRED/);
+ reject('untracked '+name,x=>x.gitValues.set('status --porcelain --untracked-files=all --ignored','?? '+name),/CHECKOUT_REQUIRED/);
 }
 test('CLI bootstrap stops before invoking any command without independent trust',()=>{
  const result=spawnSync(process.execPath,[fileURLToPath(runner),'--collect','1',temp()],{encoding:'utf8',env:{...process.env,NICO_TRUSTED_COMMANDS:'{}'},timeout:10000});
@@ -161,4 +161,26 @@ test('uncommitted observation cannot be resumed by a second writer',()=>{
  assert.throws(()=>reserveObservation(dir),/EEXIST/);
  assert.equal(fs.existsSync(join(first,'observation-complete.json')),false);
  assert.equal(fs.readFileSync(join(first,'observation-responses.json'),'utf8'),'original');
+});
+
+for(const status of ['!! ignored.env',' D deleted.mjs','D  staged.mjs']){
+ reject('reject tree '+status,x=>x.gitValues.set('status --porcelain --untracked-files=all --ignored',status),/CHECKOUT_REQUIRED/);
+}
+for(const flag of ['S','s','h']){
+ reject('reject hidden index '+flag,x=>x.gitValues.set('ls-files -v -z','H ok\0'+flag+' hidden\0'),/CHECKOUT_REQUIRED/);
+}
+test('append generations without replacing a partial collection or observation',()=>{
+ const root=temp(),a='a'.repeat(32),b='b'.repeat(32);
+ const old=generationPath(root,'collection',a),fresh=generationPath(root,'collection',b);
+ fs.mkdirSync(old);writeEvidenceNoClobber(old,'dossier.json','old');
+ fs.mkdirSync(fresh);publishSet(fresh,'collection',files);
+ assert.throws(()=>readCollection(old),/ENOENT/);
+ assert.equal(readCollection(fresh).get('dossier.json').toString(),'{}');
+ assert.equal(fs.readFileSync(join(old,'dossier.json'),'utf8'),'old');
+ const previous=reserveObservation(fresh,a);
+ writeEvidenceNoClobber(previous,'partial.json','keep');
+ assert.throws(()=>reserveObservation(fresh,a),/EEXIST/);
+ assert.notEqual(reserveObservation(fresh,b),previous);
+ assert.equal(fs.readFileSync(join(previous,'partial.json'),'utf8'),'keep');
+ assert.throws(()=>reserveObservation(fresh,'../other'),/INVALID_EVIDENCE_GENERATION/);
 });

@@ -26,6 +26,13 @@ const policyKeys=['schema','fixedMain','codeRevision','designReviewSha256','reco
 // git and gh are injected read-only adapters. No checkout, git configuration,
 // merge, update-ref, authentication change or deployment occurs in this gate.
 // The caller must also validate the policy's independently pinned audit bytes.
+export function cleanRecoveryTree(git){
+ if(git('status','--porcelain','--untracked-files=all','--ignored')!=='')return false;
+ // -v marks assume-unchanged lowercase and skip-worktree S/s.
+ const entries=git('ls-files','-v','-z').split('\0');
+ return entries.pop()===''&&entries.length>0&&entries.every(entry=>entry.startsWith('H '));
+}
+
 export function validateRecoveryCheckout({root,policy,releaseApproval,git,gh}){
  const fixed=recoveryPolicyFixedMain;
  check(typeof root==='string'&&root.length>0&&typeof git==='function'&&typeof gh==='function'&&
@@ -37,7 +44,7 @@ export function validateRecoveryCheckout({root,policy,releaseApproval,git,gh}){
  'RECOVERY_REVIEWED_COMPATIBILITY_REQUIRED');
  const head=git('rev-parse','HEAD');
  check(resolve(git('rev-parse','--show-toplevel'))===resolve(root)&&
-  git('status','--porcelain','--untracked-files=all')===''&&head===policy.codeRevision&&
+  cleanRecoveryTree(git)&&head===policy.codeRevision&&
   releaseApproval.rulesCutover?.reviewedMainSha===fixed&&git('rev-parse','origin/main')===fixed&&
   gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===fixed&&
   origins.includes(git('remote','get-url','origin')),'RECOVERY_REVIEWED_CHECKOUT_REQUIRED');

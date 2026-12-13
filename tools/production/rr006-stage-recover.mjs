@@ -10,7 +10,7 @@ import {freshReleaseCoordinator,functionTransport,readCompatibleHostingEvidence,
 import {validateCommonRecovery} from './rr006-stage-handoff.mjs';
 import {collectStageDossier} from './rr006-stage-collect.mjs';
 import {observeRr006StageEvidence} from './rr006-stage-evidence.mjs';
-import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
+import {validateRecoveryCheckout,cleanRecoveryTree} from './rr006-recovery-checkout.mjs';
 const root=realpathSync(fileURLToPath(new URL('../../',import.meta.url)));
 // Insert only a separately authenticated manifest digest in a reviewed revision.
 // No environment value or response from gh can authorize its own executable.
@@ -111,8 +111,13 @@ export function readCollection(dir){
  check(files.has('supplemental-logs.json')===existsSync(join(dir,'supplemental-logs.json')),'COLLECTION_CHANGED');
  return files;
 }
-export function reserveObservation(dir){
- const out=join(dir,'observation');
+// A retry must use a new explicit generation. Never resume or replace partial bytes.
+export function generationPath(dir,kind,id){
+ check(['collection','observation'].includes(kind)&&/^[0-9a-f]{32}$/.test(id),'INVALID_EVIDENCE_GENERATION');
+ return join(dir,kind+'-'+id);
+}
+export function reserveObservation(dir,id){
+ const out=id===undefined?join(dir,'observation'):generationPath(dir,'observation',id);
  mkdirSync(out,{recursive:false,mode:0o700});
  return out;
 }
@@ -133,8 +138,11 @@ async function main(){
  const collect=['--collect','--observe'].includes(mode);
  check(collect?mode==='--collect'&&process.argv.length===5||mode==='--observe'&&process.argv.length===5:
   ['--verify','--execute'].includes(mode)&&process.argv.length===6,'COMMON_RECOVERY_ARGUMENTS');
- check(git('status','--porcelain','--untracked-files=all')==='','RECOVERY_CLEAN_REQUIRED');
- const release=owner(releaseId),handoff=collect?null:owner(extra),dir=resolve(collect?extra:out);
+ check(cleanRecoveryTree(git),'RECOVERY_CLEAN_REQUIRED');
+ const release=owner(releaseId),handoff=collect?null:owner(extra),input=resolve(collect?extra:out);
+ const generation=process.env.NICO_EVIDENCE_GENERATION;
+ check(collect||generation===undefined,'UNEXPECTED_EVIDENCE_GENERATION');
+ const dir=mode==='--collect'&&generation!==undefined?generationPath(input,'collection',generation):input;
  check(fingerprint(release.trustedCommands)===fingerprint(commandPins),'OWNER_TRUSTED_COMMANDS_REQUIRED');
  const token=command('gcloud',['auth','application-default','print-access-token','--quiet']);
  const transport=functionTransport(token,false,mode==='--execute'),captured=[];
@@ -187,7 +195,7 @@ async function main(){
   verifyEvidenceDirectory(dir);
   const inputs=readCollection(dir);
   const dossier=JSON.parse(inputs.get('dossier.json'));
-  const observationDir=reserveObservation(dir);
+  const observationDir=reserveObservation(dir,generation);
   verifyEvidenceDirectory(observationDir);
   const observed=await observeRr006StageEvidence({request:traced,bundle,journal:held.state.journal,context,dossier,
    evidence:{supplementalLogs:inputs.get('supplemental-logs.json')}});
