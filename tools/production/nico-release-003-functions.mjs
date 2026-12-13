@@ -5,6 +5,9 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
 import {fingerprint, origin, requireCondition as check, sha256} from '../hosting/nico-release-003.mjs';
+import {validateRecoveryPolicy} from './rr006-recovery-policy.mjs';
+import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
+import {matchesRr006PlannedSource} from './rr006-source-lineage.mjs';
 
 export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-functions-lock.json', import.meta.url)));
 const {project, region, bucket, candidate} = lock;
@@ -211,7 +214,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   // The operator must supply independently verified Owner authorization and a
   // GET-only, operation-specific reconciler. A stale or unknown observation
   // cannot replace the active claim. No release endpoint calls this directly.
-  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest,stageOneEvidence})=>{
+  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest,stageOneEvidence,stageEvidence})=>{
     check(typeof readVerifiedApproval==='function'&&
       manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
       'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
@@ -280,7 +283,11 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
         check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
         return request(method,address,undefined,bytes);
       };
-      if(approval.stageOneRecovery){
+      check(!(approval.stageOneRecovery&&approval.stageRecovery),'AMBIGUOUS_RECOVERY_AUTHORIZATION');
+      if(approval.stageRecovery){
+        const {reconcileStageRecovery}=await import('./rr006-stage-handoff.mjs');
+        observed=await reconcileStageRecovery({request:readOnly,bundle,journal:copy,approval,generation,claimId,evidence:stageEvidence});
+      }else if(approval.stageOneRecovery){
         const {reconcileStageOneRecovery}=await import('./rr006-stage1-handoff.mjs');
         observed=await reconcileStageOneRecovery({request:readOnly,bundle,journal:copy,approval,generation,claimId,evidence:stageOneEvidence});
       }else{
@@ -317,7 +324,15 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
         'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
     }else{
       const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>
-        !['pending','done','inventory','checkpointAt','lastResolution'].includes(key)));
+        !['pending','done','inventory','checkpointAt','lastResolution','sourceLineage'].includes(key)));
+      const previousLineage=state.journal.sourceLineage??[],nextLineage=observed.journal.sourceLineage??[];
+      if(nextLineage.length!==previousLineage.length){
+        check(approval.stageRecovery&&state.journal.pending.index>=1&&nextLineage.length===previousLineage.length+1&&
+          same(nextLineage.slice(0,-1),previousLineage)&&nextLineage.at(-1).stage===state.journal.pending.index+1&&
+          nextLineage.at(-1).dossierSha256===approval.stageRecovery.dossierSha256&&
+          nextLineage.at(-1).ownerCommentId===stageEvidence?.ownerCommentId,
+          'RELEASE_HANDOFF_LINEAGE_SCOPE_MISMATCH');
+      }else check(same(previousLineage,nextLineage),'RELEASE_HANDOFF_LINEAGE_SCOPE_MISMATCH');
       check(same(stable(state.journal),stable(observed.journal))&&
         !observed.journal.pending,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
     }
@@ -373,10 +388,12 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback};
 }
 
-export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){
+export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes}){
   validateJournal(bundle,journal);
   const binding=journal.attemptBinding;
   const review=approval?.releaseReadiness?.freshAttemptReview;
+  if(approval?.recoveryCompatibility)validateRecoveryPolicy({policy:approval.recoveryCompatibility,
+    auditBytes:recoveryDesignBytes,planHash:bundle.planHash,binding:journal.attemptBindingSha256});
   check(binding?.attempt===rr006Attempt&&
     approval?.releaseReadiness?.attempt===rr006Attempt&&review?.attemptBindingSha256===journal.attemptBindingSha256&&
     approval.hostingPlanSha256===binding.hostingPlanSha256&&
@@ -917,13 +934,54 @@ function changeFor(plan,step,direction) {
   return direction === 'apply' ? step.forward : isCompatiblePlan(plan)?step.reverse:{...step.reverse,flags:plan.legacyFlags[step.name]};
 }
 
-async function verifyCompatibleActivation(request,plan,journal,current){
+export function matchesApprovedSource({fn,expected,target,sourceStage,journal,authorization}){
+  const liveSource=sourceOf(fn);
+  if(!sameSource(liveSource,fn?.buildConfig?.source?.storageSource))return false;
+  if(sameSource(expected.source,liveSource))return true;
+  const lineage=journal.sourceLineage?.findLast(entry=>entry.target===target);
+  return !!lineage&&matchesRr006PlannedSource({expectedSource:expected.source,expectedSha256:expected.sha256,
+    target,sourceStage,stage:lineage.stage,liveSource,lineage,
+    authorization:authorization?.lineageAuthorities?.[lineage.stage]});
+}
+
+// Historical stage decisions are authenticated from their original Owner
+// comments, never from mutable journal fields. Their current cost authority is
+// checked separately by validateFreshApproval immediately before each write.
+export async function readRecoveryLineageAuthorities(journal,approval,readOwner=getApproval){
+  const result={},policy=approval?.recoveryCompatibility;
+  check(Array.isArray(journal.sourceLineage??[]),'RECOVERY_LINEAGE_INVALID');
+  for(const entry of journal.sourceLineage??[]){
+    check(policy&&/^[1-9]\d*$/.test(entry.ownerCommentId??'')&&
+      Number.isInteger(entry.stage)&&entry.stage>=2&&entry.stage<=11&&!result[entry.stage],
+      'RECOVERY_LINEAGE_OWNER_AUTHORITY_REQUIRED');
+    const owner=await readOwner(entry.ownerCommentId),r=owner?.stageRecovery,d=entry.dossier;
+    check(owner.operation==='functions-apply'&&owner.previousOperatorStopped===true&&
+      owner.generation===d?.generation&&owner.claimId===d.claimId&&owner.journalSha256===d.journalSha256&&
+      owner.evidenceSha256===fingerprint(d)&&r?.schema==='nico-rr006-stage-recovery-authorization-v1'&&
+      r.fixedMain===policy.fixedMain&&r.codeRevision===policy.codeRevision&&
+      r.designReviewSha256===policy.designReviewSha256&&r.dossierSha256===fingerprint(d)&&
+      entry.dossierSha256===r.dossierSha256&&entry.codeRevision===r.codeRevision&&
+      entry.designReviewSha256===r.designReviewSha256&&d.stage===entry.stage&&d.target===entry.target&&
+      d.planHash===journal.planHash&&d.binding===journal.attemptBindingSha256,
+      'RECOVERY_LINEAGE_OWNER_AUTHORITY_REQUIRED');
+    if(entry.provenanceMode==='unsigned-reviewed')check(r.explicitRiskAccepted===true&&
+      r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
+      hashPattern.test(r.independentReviewSha256??'')&&entry.stageReviewSha256===r.independentReviewSha256,
+      'RECOVERY_LINEAGE_RISK_AUTHORITY_REQUIRED');
+    result[entry.stage]={dossier:d,dossierSha256:r.dossierSha256,codeRevision:r.codeRevision,
+      designReviewSha256:r.designReviewSha256,stageReviewSha256:r.independentReviewSha256,
+      planHash:journal.planHash,binding:journal.attemptBindingSha256};
+  }
+  return result;
+}
+
+async function verifyCompatibleActivation(request,plan,journal,current,authorization){
   check(journal.done.length===9||journal.done.length===10,'COMPATIBLE_ACTIVATION_ORDER_REQUIRED');
   for(const [index,step] of plan.stages.slice(5,9).entries()){
     const fn=current.get(step.name);
     const flags={...step.forward.flags};
     if(journal.done.length===10&&step.name.endsWith('/submitPartnerWorkspaceCounts'))flags[mutationFlag]='enabled';
-    check(sameSource(sourceOf(fn),step.forward.source)&&
+    check(matchesApprovedSource({fn,expected:step.forward,target:step.name,sourceStage:index+6,journal,authorization})&&
       Object.entries(flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
       'COMPATIBLE_ACTIVATION_SOURCE_OR_FLAGS_UNVERIFIED');
     const record=journal.done.findLast(x=>x.name===step.name.split('/').at(-1));
@@ -986,7 +1044,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   const current = await inventory(request);
   check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
   const prior = current.get(step.name);
-  if(compatible&&forward&&next>=9)await verifyCompatibleActivation(request,plan,journal,current);
+  if(compatible&&forward&&next>=9)await verifyCompatibleActivation(request,plan,journal,current,authorization);
   const reverse = changeFor(plan,step,'rollback');
   const expectedFlags = forward ? reverse.flags : step.forward.flags;
   check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
@@ -1158,13 +1216,15 @@ export async function verifyCompatibleFinalInventory({request,bundle,journal,app
   const records=await inventory(request);
   check(same(hashInventory(records),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
   const targets=new Map();
-  for(const step of bundle.plan.stages){
+  for(const [index,step] of bundle.plan.stages.entries()){
     const previous=targets.get(step.name)??{flags:{}};
-    targets.set(step.name,{source:step.forward.source??previous.source,flags:{...previous.flags,...step.forward.flags}});
+    targets.set(step.name,{source:step.forward.source??previous.source,sha256:step.forward.sha256??previous.sha256,
+      sourceStage:step.forward.source?index+1:previous.sourceStage,flags:{...previous.flags,...step.forward.flags}});
   }
   for(const [name,expected] of targets){
     const fn=records.get(name);
-    check(fn?.state==='ACTIVE'&&(!expected.source||sameSource(sourceOf(fn),expected.source))&&
+    check(fn?.state==='ACTIVE'&&(!expected.source||matchesApprovedSource({fn,expected,target:name,
+      sourceStage:expected.sourceStage,journal,authorization}))&&
       Object.entries(expected.flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
       'REQUIRED_LIVE_FUNCTION_FLAGS_OR_SOURCE_UNVERIFIED');
     const latest=journal.done.findLast(row=>row.name===name.split('/').at(-1));
@@ -1211,11 +1271,12 @@ function getApproval(id) {
 export async function readCompatibleHostingEvidence(request,approval){
   const binding=approval?.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
   const evidence=approval?.compatibleHostingEvidence;
-  check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')==='billing,bound,review',
+  const names=approval?.recoveryCompatibility?['bound','review','billing','recoveryDesign']:['bound','review','billing'];
+  check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')===[...names].sort().join(','),
     'COMPATIBLE_HOSTING_EVIDENCE_REQUIRED');
   await bucketPrivacy(request);
   const result={};
-  for(const name of ['bound','review','billing']){
+  for(const name of names){
     const pin=evidence[name];
     check(hashPattern.test(pin?.sha256??'')&&typeof pin.generation==='string'&&generationPattern.test(pin.generation),
       'COMPATIBLE_HOSTING_EVIDENCE_PIN_REQUIRED');
@@ -1237,7 +1298,7 @@ export async function readCompatibleHostingEvidence(request,approval){
   check(isCompatiblePlan(bundle.plan)&&initialJournal.attemptBindingSha256===binding&&initialJournal.done.length===0&&
     !initialJournal.rules&&!initialJournal.pending&&same(initialJournal.inventory,bundle.plan.before),
     'COMPATIBLE_HOSTING_BINDING_MISMATCH');
-  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing};
+  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing,recoveryDesignBytes:result.recoveryDesign};
 }
 
 function readEvidenceFile(path){
@@ -1247,8 +1308,10 @@ function readEvidenceFile(path){
 }
 
 function approvedCompatibleCheckout(approval){
-  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+  const root=resolve(fileURLToPath(new URL('../../',import.meta.url)));
+  const git=(...args)=>execFileSync('git',['-c','safe.directory='+root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
   const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  if(approval.recoveryCompatibility)return validateRecoveryCheckout({root,policy:approval.recoveryCompatibility,releaseApproval:approval,git,gh});
   const head=git('rev-parse','HEAD');
   check(resolve(git('rev-parse','--show-toplevel'))===resolve(fileURLToPath(new URL('../../',import.meta.url)))&&
     git('status','--porcelain','--untracked-files=no')===''&&git('branch','--show-current')==='main'&&
@@ -1367,12 +1430,20 @@ async function compatibleCli(args){
   check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const approval=getApproval(approvalId);
-  const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
-    reviewedPr:approvedCompatibleCheckout(approval)};
-  validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
   const token=operatorToken();
   const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
+  const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
+    reviewedPr:approvedCompatibleCheckout(approval)};
+  if(approval.recoveryCompatibility){
+    const pinned=await readCompatibleHostingEvidence(functionTransport(token,false),approval);
+    check(pinned.bundle.planHash===bundle.planHash&&same(pinned.initialJournal,initialJournal)&&
+      pinned.reportBytes.equals(authorization.reportBytes)&&pinned.billingBytes.equals(authorization.billingBytes),
+      'RECOVERY_APPROVAL_EVIDENCE_CHANGED');
+    authorization.recoveryDesignBytes=pinned.recoveryDesignBytes;
+  }
+  validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
+  authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval);
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
   if(operation==='hosting-verify-rollback'){
     check(rest.length===5&&generationPattern.test(generation),'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');

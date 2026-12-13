@@ -1,3 +1,104 @@
+import {technicalRecoveryFixture} from './fixtures/rr006-technical-recovery.mjs';
+import {recoveryPolicyFixedMain,recoveryPolicyStages} from '../tools/production/rr006-recovery-policy.mjs';
+
+// Synthetic Owner/Muse objects below exercise authorization rejection. They are
+// never written to GitHub/Drive and are not approvals for production.
+async function commonRecoveryCase(stage=2,unsigned=true){
+ const f=technicalRecoveryFixture({stage,unsigned}),{bundle,journal:initial}=successorFixture();
+ const step=bundle.plan.stages[stage-1],target=f.records.inventory.functions[0];
+ Object.assign(target.serviceConfig.environmentVariables,step.forward.flags);
+ Object.assign(f.records.operation.response.serviceConfig.environmentVariables,step.forward.flags);
+ const preserved=structuredClone(target);
+ delete preserved.updateTime;delete preserved.serviceConfig.revision;delete preserved.buildConfig.build;
+ for(const key of Object.keys(step.forward.flags))delete preserved.serviceConfig.environmentVariables[key];
+ preserved.buildConfig.source.storageSource.generation=f.dossier.archives.before.source.generation;
+ preserved.buildConfig.sourceProvenance.resolvedStorageSource.generation=f.dossier.archives.before.source.generation;
+ const journal={...structuredClone(initial),done:f.journal.done,inventory:f.journal.inventory,rules:f.journal.rules,
+  attemptedStages:Array.from({length:stage},(_,i)=>({direction:'apply',stage:i+1})),individualWriterExposed:stage>=10,
+  pending:{...f.journal.pending,configSha256:fingerprint(preserved)}};
+ const store=isolatedJournalStore();let writes=0,conflict=false;
+ const request=(method,address,...args)=>{
+  if(address.includes(encodeURIComponent(freshReleaseJournalObject))||address.includes('upload/storage/')){
+   if(method==='POST'){writes++;if(conflict)throw Error('HTTP_412');}
+   return store(method,address,...args);
+  }
+  return f.request(method,address,...args);
+ };
+ const coordinator=freshReleaseCoordinator(request,bundle,initial),initialized=await coordinator.initialize();
+ const claim=await coordinator.claim('functions-apply',initialized.generation);
+ // Seed only the in-memory cloud double with an interrupted operator's state.
+ // Normal checkpoint history restrictions remain exercised by existing tests.
+ await store('POST','https://storage.googleapis.com/upload/storage/v1/b/'+lock.bucket+'/o?name='+
+  encodeURIComponent(freshReleaseJournalObject)+'&ifGenerationMatch='+claim.generation,
+  {...claim.state,journal,claim:{...claim.state.claim,checkpointCount:1}});
+ const held=await coordinator.read();
+ const actual=held.state.journal;
+ Object.assign(f.dossier,{planHash:bundle.planHash,binding:actual.attemptBindingSha256,
+  generation:held.generation,claimId:claim.state.claim.id,journalSha256:fingerprint(actual)});
+ const auth=successorAuthorization(bundle,initial),codeRevision='c'.repeat(40);
+ auth.reviewedPr.merge_commit_sha=recoveryPolicyFixedMain;
+ auth.approval.rulesCutover.reviewedMainSha=recoveryPolicyFixedMain;
+ const design={schema:'nico-rr006-common-recovery-design-review-v1',reviewer:'Muse',independentOfImplementation:true,
+  result:'PASS',blockingFindings:[],reviewedAt:new Date().toISOString(),
+  scope:{fixedMain:recoveryPolicyFixedMain,codeRevision,planHash:bundle.planHash,binding:actual.attemptBindingSha256,stages:recoveryPolicyStages},
+  checks:Object.fromEntries(['fixedMainCompatibility','oneCas','noRedeploy','authorization','stageScope','cost','originalProtection'].map(k=>[k,'PASS']))};
+ const designAuditBytes=Buffer.from(JSON.stringify(design)),designReviewSha256=sha256(designAuditBytes);
+ auth.approval.recoveryCompatibility={schema:'nico-rr006-recovery-compatibility-v1',fixedMain:recoveryPolicyFixedMain,
+  codeRevision,designReviewSha256,recoveryPr:851,stages:recoveryPolicyStages};
+ const dossierSha256=fingerprint(f.dossier),stageRecovery={schema:'nico-rr006-stage-recovery-authorization-v1',
+  fixedMain:recoveryPolicyFixedMain,codeRevision,designReviewSha256,recoveryPr:851,dossierSha256,
+  costPlanSha256:fingerprint(auth.approval.costJpy)};
+ const evidence={dossier:f.dossier,designAuditBytes,releaseApproval:auth.approval,costReviewBytes:auth.reportBytes,
+  billingBytes:auth.billingBytes,reviewedPr:auth.reviewedPr,ownerCommentId:'12345',...f.evidence};
+ if(unsigned){
+  const audit=JSON.parse(evidence.auditBytes);audit.dossierSha256=dossierSha256;
+  evidence.auditBytes=Buffer.from(JSON.stringify(audit));
+  Object.assign(stageRecovery,{explicitRiskAccepted:true,residualRisk:f.approval.residualRisk,
+   independentReviewSha256:sha256(evidence.auditBytes)});
+ }
+ const approval={attemptBindingSha256:actual.attemptBindingSha256,generation:held.generation,claimId:claim.state.claim.id,
+  operation:'functions-apply',journalSha256:fingerprint(actual),previousOperatorStopped:true,independentReview:'PASS',
+  evidenceSha256:dossierSha256,reviewedAt:new Date().toISOString(),stageRecovery};
+ const args={generation:held.generation,claimId:claim.state.claim.id,
+  manual:`CONFIRM_NICO_RR006_HANDOFF ${actual.attemptBindingSha256} ${held.generation} ${claim.state.claim.id}`,
+  readVerifiedApproval:async()=>approval,stageEvidence:evidence};
+ return {coordinator,args,approval,evidence,held,f,writes:()=>writes,conflict:()=>{conflict=true;}};
+}
+
+for(const stage of [2,3,10,11])for(const unsigned of [false,true])test('common stage '+stage+' / '+(unsigned?'unsigned':'structured')+' uses one CAS and refuses replay',async()=>{
+ const f=await commonRecoveryCase(stage,unsigned),before=f.writes();
+ const result=await f.coordinator.handoff(f.args);
+ assert.equal(f.writes()-before,1);assert.equal(result.state.phase,'idle');assert.equal(result.state.claim,null);
+ assert.equal(result.state.journal.done.length,stage);assert.equal(result.state.journal.pending,undefined);
+ assert.equal(result.state.journal.sourceLineage.at(-1).ownerCommentId,'12345');
+ assert.equal(result.state.journal.sourceLineage.at(-1).dossierSha256,f.approval.stageRecovery.dossierSha256);
+ await assert.rejects(f.coordinator.handoff(f.args),/CLAIM_MISMATCH/);
+ assert.equal(f.writes()-before,1);
+});
+
+for(const [name,mutate] of [
+ ['missing design bytes',f=>delete f.evidence.designAuditBytes],
+ ['wrong Owner source',f=>delete f.evidence.ownerCommentId],
+ ['different approved code',f=>f.approval.stageRecovery.codeRevision='0'.repeat(40)],
+ ['missing compatibility policy',f=>delete f.evidence.releaseApproval.recoveryCompatibility],
+ ['unaccepted risk',f=>f.approval.stageRecovery.explicitRiskAccepted=false],
+ ['stale generation',f=>f.args.generation='999'],
+ ['wrong claim',f=>f.args.claimId='other'],
+ ['operator still active',f=>f.approval.previousOperatorStopped=false],
+ ['expired cost evidence',f=>f.evidence.releaseApproval.costJpy.asOf='2020-01-01T00:00:00Z'],
+ ['raw audit tampered',f=>f.evidence.auditBytes=Buffer.from('tampered')],
+ ['non-target drift',f=>f.f.records.inventory.functions[1].state='FAILED'],
+])test('common recovery preserves pending and issues no CAS for '+name,async()=>{
+ const f=await commonRecoveryCase(),before=f.writes();mutate(f);
+ await assert.rejects(f.coordinator.handoff(f.args));
+ assert.equal(f.writes(),before);assert.deepEqual(await f.coordinator.read(),f.held);
+});
+
+test('common recovery CAS conflict leaves the pending claim and never retries',async()=>{
+ const f=await commonRecoveryCase(),before=f.writes();f.conflict();
+ await assert.rejects(f.coordinator.handoff(f.args),/HTTP_412/);
+ assert.equal(f.writes()-before,1);assert.deepEqual(await f.coordinator.read(),f.held);
+});
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';

@@ -331,7 +331,7 @@ export async function verifyRecoveredHostingRollback({request,publicGet,journal}
 }
 
 export function readCandidate(path) {
-  return execFileSync('git', ['-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
+  return execFileSync('git', ['-c', 'safe.directory='+root, '-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
     {maxBuffer: 4 * 1024 * 1024, stdio: ['ignore','pipe','ignore']});
 }
 
@@ -411,12 +411,13 @@ async function main() {
     for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
     requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
       'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
-    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator}=await import('../production/nico-release-003-functions.mjs');
+    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities}=await import('../production/nico-release-003-functions.mjs');
     const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
-    const {bundle,initialJournal,reportBytes,billingBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
+    const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval);
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
-      authorization:{reviewedPr,reportBytes,billingBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
+      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
     console.log(JSON.stringify(result));
     return;
   }

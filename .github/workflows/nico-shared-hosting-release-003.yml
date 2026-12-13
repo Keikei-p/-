@@ -4,6 +4,9 @@ on:
     paths:
       - 'tools/hosting/nico-release-003*'
       - 'tools/production/nico-release-003*'
+      - 'tools/production/rr006-*.mjs'
+      - 'tests/nico-rr006*.test.mjs'
+      - 'tests/fixtures/rr006-technical-recovery.mjs'
       - 'tools/readonly-backup/backup.mjs'
       - 'tools/readonly-backup/backup.test.mjs'
       - 'tools/production/Verify-NicoFixedArchives003.ps1'
@@ -56,9 +59,9 @@ jobs:
       - name: Read the frozen candidate from GitHub
         run: git fetch --no-tags --depth=1 origin 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72 23f0f2d52be3590afe3dc0433fa037a51501be99
       - name: Verify exact production overlay and mocked release failure paths
-        run: node --test tests/nico-release-003*.test.mjs
+        run: node --test tests/nico-release-003*.test.mjs tests/nico-rr006*.test.mjs tests/nico-flag-source-generation-recovery.test.mjs
       - name: Verify only the new compatible successor review rejection cases (NO DEPLOY)
-        run: node --test --test-name-pattern='compatible successor review' tests/nico-fresh-release-attempt-binding.test.mjs
+        run: node --test tests/nico-fresh-release-attempt-binding.test.mjs
       - name: Check read-only point-in-time backup and continuity evidence (NO DEPLOY)
         run: node --test tools/readonly-backup/backup.test.mjs
       - name: Parse existing PowerShell release entrypoints without execution
