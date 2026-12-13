@@ -1,8 +1,9 @@
+import {randomUUID} from 'node:crypto';
 // Explicit recovery; later Functions use only the separately reviewed checkout.
 // The existing manual main-only Hosting execution gate is preserved.
 import {execFileSync} from 'node:child_process';
-import {readFileSync,writeFileSync,mkdirSync,existsSync,realpathSync} from 'node:fs';
-import {resolve,join} from 'node:path';
+import {readFileSync,writeFileSync,mkdirSync,existsSync,realpathSync,lstatSync,openSync,closeSync,fsyncSync,linkSync,unlinkSync} from 'node:fs';
+import {resolve,join,dirname,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {freshReleaseCoordinator,functionTransport,readCompatibleHostingEvidence,validateFreshApproval,validateHandoffApproval} from './nico-release-003-functions.mjs';
@@ -11,8 +12,110 @@ import {collectStageDossier} from './rr006-stage-collect.mjs';
 import {observeRr006StageEvidence} from './rr006-stage-evidence.mjs';
 import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
 const root=realpathSync(fileURLToPath(new URL('../../',import.meta.url)));
-const gh=p=>JSON.parse(execFileSync('gh',['api',p],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
-const git=(...args)=>execFileSync('git',['-c','safe.directory='+root,...args],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+// Insert only a separately authenticated manifest digest in a reviewed revision.
+// No environment value or response from gh can authorize its own executable.
+const reviewedManifestSha256=null;
+export function validatedManifest(raw,expected=reviewedManifestSha256){
+ const pins=JSON.parse(raw??'null');
+ check(pins&&expected&&fingerprint(pins)===expected,'REVIEWED_COMMAND_MANIFEST_REQUIRED');
+ for(const key of ['git','gh','gcloud']){
+  verifyExecutable(pins[key]);
+  if(pins[key].script)verifyExecutable(pins[key].script);
+ }
+ return pins;
+}
+export function verifyExecutable(pin){
+ check(pin&&typeof pin.path==='string'&&isAbsolute(pin.path)&&/^[a-f0-9]{64}$/.test(pin.sha256??''),'TRUSTED_EXECUTABLE_PIN_REQUIRED');
+ let path=resolve(pin.path);
+ for(let p=path;;p=dirname(p)){
+  check(!lstatSync(p).isSymbolicLink(),'TRUSTED_EXECUTABLE_REPARSE_POINT');
+  if(dirname(p)===p)break;
+ }
+ check(lstatSync(path).isFile()&&realpathSync(path)===path&&sha256(readFileSync(path))===pin.sha256,'TRUSTED_EXECUTABLE_MISMATCH');
+ check(!/\.(cmd|bat|ps1)$/i.test(path),'TRUSTED_EXECUTABLE_SHELL_REJECTED');
+ return path;
+}
+let commandPins;
+function command(name,args){
+ commandPins??=validatedManifest(process.env.NICO_TRUSTED_COMMANDS);
+ const pin=commandPins?.[name],exe=verifyExecutable(pin);
+ const prefix=pin.script?[verifyExecutable(pin.script)]:[];
+ const env={...process.env,PATH:process.platform==='win32'?'C:\\Windows\\System32':'/usr/bin:/bin',GIT_OPTIONAL_LOCKS:'0'};
+ for(const key of Object.keys(env))if(/^(NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|GIT_(?!OPTIONAL_LOCKS$).*|GH_HOST|CLOUDSDK_PYTHON.*)$/i.test(key))delete env[key];
+ return execFileSync(exe,[...prefix,...args],{cwd:root,env,encoding:'utf8',shell:false,timeout:30000,windowsHide:true,stdio:['ignore','pipe','ignore']}).trim();
+}
+const gh=p=>JSON.parse(command('gh',['api',p]));
+const git=(...args)=>command('git',['-c','safe.directory='+root,...args]);
+
+function canonicalDirectory(dir){
+ check(isAbsolute(dir)&&realpathSync(dir)===dir&&lstatSync(dir).isDirectory(),'PRIVATE_DIRECTORY_REQUIRED');
+ for(let p=dir;;p=dirname(p)){
+  check(!lstatSync(p).isSymbolicLink(),'PRIVATE_DIRECTORY_REQUIRED');
+  if(dirname(p)===p)break;
+ }
+}
+export function verifyEvidenceDirectory(dir){
+ canonicalDirectory(dir);
+ if(process.platform!=='win32'){
+  const st=lstatSync(dir);
+  check(st.uid===process.getuid()&&(st.mode&0o077)===0,'PRIVATE_DIRECTORY_REQUIRED');
+  return;
+ }
+ const script=`$ErrorActionPreference='Stop'; $p='${dir.replaceAll("'","''")}';
+ $owner=[System.Security.Principal.WindowsIdentity]::GetCurrent().User;
+ $sids=@($owner.Value,'S-1-5-18','S-1-5-32-544')|Select-Object -Unique;
+ $actual=[System.IO.Directory]::GetAccessControl($p);
+ if($actual.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $owner.Value){exit 23};
+ $rules=@($actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));
+ if($rules.Count -lt 1 -or $owner.Value -notin $rules.IdentityReference.Value){exit 23};
+ foreach($rule in $rules){if($rule.InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or $rule.PropagationFlags -ne 'None' -or $rule.IdentityReference.Value -notin $sids -or $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl'){exit 23}}`;
+ try{execFileSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{cwd:root,shell:false,windowsHide:true,timeout:15000,env:{...process.env,PSModulePath:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules'},stdio:'ignore'});}catch(error){throw Error(error.status===23?'ACL_POLICY_REJECTED':'ACL_READ_FAILED');}
+}
+export function writeEvidenceNoClobber(dir,name,bytes){
+ check(typeof name==='string'&&name.length>0&&name!=='.'&&name!=='..'&&!/[\\/:]/.test(name),'EVIDENCE_NAME_INVALID');
+ check(realpathSync(dir)===resolve(dir)&&!lstatSync(dir).isSymbolicLink(),'PRIVATE_DIRECTORY_REQUIRED');
+ const dest=join(dir,name),temp=join(dir,'.partial-'+process.pid+'-'+cryptoRandom());
+ let fd,created=false;
+ try{
+  fd=openSync(temp,'wx',0o600);created=true;writeFileSync(fd,bytes);fsyncSync(fd);closeSync(fd);fd=undefined;
+  // Hard-link creation is atomic and fails if destination already exists.
+  // The temporary is on the same filesystem; no replace/rename fallback.
+  linkSync(temp,dest);
+ }finally{if(fd!==undefined)closeSync(fd);if(created&&existsSync(temp))unlinkSync(temp);}
+}
+function cryptoRandom(){return randomUUID();}
+const required=['dossier.json','journal-observed.json','official-responses.json'];
+export function publishSet(dir,kind,files){
+ const hashes={};
+ for(const [name,data] of Object.entries(files)){
+  writeEvidenceNoClobber(dir,name,data);
+  hashes[name]=sha256(data);
+ }
+ writeEvidenceNoClobber(dir,kind+'-complete.json',JSON.stringify({complete:true,hashes}));
+}
+function readFile(dir,name){
+ check(/^[a-zA-Z0-9_-]+.(json|zip)$/.test(name),'INVALID_EVIDENCE_PATH');
+ const path=join(dir,name);
+ check(lstatSync(path).isFile()&&realpathSync(path)===path,'INVALID_EVIDENCE_PATH');
+ return readFileSync(path);
+}
+export function readCollection(dir){
+ const marker=JSON.parse(readFile(dir,'collection-complete.json'));
+ check(marker.complete===true&&required.every(k=>Object.hasOwn(marker.hashes,k)),'INCOMPLETE_COLLECTION');
+ const files=new Map();
+ for(const [name,hash] of Object.entries(marker.hashes)){
+  const data=readFile(dir,name);
+  check(sha256(data)===hash,'COLLECTION_CHANGED');
+  files.set(name,data);
+ }
+ check(files.has('supplemental-logs.json')===existsSync(join(dir,'supplemental-logs.json')),'COLLECTION_CHANGED');
+ return files;
+}
+export function reserveObservation(dir){
+ const out=join(dir,'observation');
+ mkdirSync(out,{recursive:false,mode:0o700});
+ return out;
+}
 function owner(id){
  check(/^[1-9]\d*$/.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
  const c=gh('repos/Keikei-p/-/issues/comments/'+id);
@@ -30,9 +133,10 @@ async function main(){
  const collect=['--collect','--observe'].includes(mode);
  check(collect?mode==='--collect'&&process.argv.length===5||mode==='--observe'&&process.argv.length===5:
   ['--verify','--execute'].includes(mode)&&process.argv.length===6,'COMMON_RECOVERY_ARGUMENTS');
+ check(git('status','--porcelain','--untracked-files=all')==='','RECOVERY_CLEAN_REQUIRED');
  const release=owner(releaseId),handoff=collect?null:owner(extra),dir=resolve(collect?extra:out);
- const token=execFileSync(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],
-  {encoding:'utf8',shell:process.platform==='win32',stdio:['ignore','pipe','ignore']}).trim();
+ check(fingerprint(release.trustedCommands)===fingerprint(commandPins),'OWNER_TRUSTED_COMMANDS_REQUIRED');
+ const token=command('gcloud',['auth','application-default','print-access-token','--quiet']);
  const transport=functionTransport(token,false,mode==='--execute'),captured=[];
  const request=async(method,address,body,raw)=>{
   check(method==='GET'&&body===undefined,'COMMON_RECOVERY_GET_ONLY');
@@ -70,30 +174,34 @@ async function main(){
     seen.add(response.nextPageToken);pageToken=response.nextPageToken;
     }throw Error('COMMON_RECOVERY_LOGS_INCOMPLETE');
    };
-   mkdirSync(dir,{recursive:true,mode:0o700});
+   verifyEvidenceDirectory(dirname(dir));
+   mkdirSync(dir,{recursive:false,mode:0o700});
+   verifyEvidenceDirectory(dir);
    let result;
    try{result=await collectStageDossier({request:traced,logRequest,bundle,journal:held.state.journal,context});}
-   catch(error){writeFileSync(join(dir,'collection-failed-responses.json'),JSON.stringify(captured),{flag:'wx',mode:0o600});throw error;}
+   catch(error){writeEvidenceNoClobber(dir,'collection-failed-responses.json',JSON.stringify(captured));throw error;}
    const after=await coordinator.read();check(after.generation===held.generation&&fingerprint(after.state)===fingerprint(held.state),'COMMON_RECOVERY_JOURNAL_MOVED');
-   for(const [name,bytes]of Object.entries(result.files))writeFileSync(join(dir,name),bytes,{flag:'wx',mode:0o600});
-   writeFileSync(join(dir,'journal-observed.json'),JSON.stringify(held));
-   writeFileSync(join(dir,'official-responses.json'),JSON.stringify(captured));
+   publishSet(dir,'collection',{...result.files,'journal-observed.json':JSON.stringify(held),'official-responses.json':JSON.stringify(captured)});
    console.log(JSON.stringify({state:'DOSSIER_COLLECTED_NOT_AUTHORIZED',stage:result.dossier.stage,dossierSha256:fingerprint(result.dossier),provenancePolicy:result.dossier.provenancePolicy,releaseAuthorized:false,journalWrites:0,deploys:0}));return;
   }
-  const dossier=JSON.parse(readFileSync(join(dir,'dossier.json')));
+  verifyEvidenceDirectory(dir);
+  const inputs=readCollection(dir);
+  const dossier=JSON.parse(inputs.get('dossier.json'));
+  const observationDir=reserveObservation(dir);
+  verifyEvidenceDirectory(observationDir);
   const observed=await observeRr006StageEvidence({request:traced,bundle,journal:held.state.journal,context,dossier,
-   evidence:{supplementalLogs:existsSync(join(dir,'supplemental-logs.json'))?readFileSync(join(dir,'supplemental-logs.json')):undefined}});
-  const after=await coordinator.read();check(after.generation===held.generation&&fingerprint(after.state)===fingerprint(held.state),'COMMON_RECOVERY_JOURNAL_MOVED');
-  writeFileSync(join(dir,'observation-responses.json'),JSON.stringify(captured));
-  writeFileSync(join(dir,'observation-result.json'),JSON.stringify(observed));
+   evidence:{supplementalLogs:inputs.get('supplemental-logs.json')}});
+  publishSet(observationDir,'observation',{'observation-responses.json':JSON.stringify(captured),'observation-result.json':JSON.stringify(observed)});
   const {inventory,...summary}=observed;console.log(JSON.stringify({...summary,journalWrites:0,deploys:0}));return;
  }
- const bytes=name=>readFileSync(join(dir,name));
+ verifyEvidenceDirectory(dir);
+ const inputs=readCollection(dir);
+ const bytes=name=>readFile(dir,name);
  check(Buffer.isBuffer(recoveryDesignBytes)&&recoveryDesignBytes.equals(bytes('design-review.json')),
   'COMMON_RECOVERY_PINNED_DESIGN_REQUIRED');
- const evidence={dossier:JSON.parse(bytes('dossier.json')),designAuditBytes:recoveryDesignBytes,ownerCommentId:extra,
+ const evidence={dossier:JSON.parse(inputs.get('dossier.json')),designAuditBytes:recoveryDesignBytes,ownerCommentId:extra,
   auditBytes:existsSync(join(dir,'stage-review.json'))?bytes('stage-review.json'):undefined,
-  supplementalLogs:existsSync(join(dir,'supplemental-logs.json'))?bytes('supplemental-logs.json'):undefined,
+  supplementalLogs:inputs.get('supplemental-logs.json'),
   releaseApproval:release,reviewedPr,costReviewBytes:reportBytes,billingBytes};
  const args={bundle,journal:held.state.journal,approval:handoff,...context,evidence};
  validateHandoffApproval(handoff,{binding:held.state.binding,...context,operation:held.state.claim?.operation,journalSha256:fingerprint(held.state.journal)});

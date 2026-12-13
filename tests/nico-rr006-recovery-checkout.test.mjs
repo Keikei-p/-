@@ -10,7 +10,7 @@ function setup(){
  const current={number:851,head:{sha:head,repo:{full_name:'Keikei-p/-'}},base:{sha:fixed,ref:'main'}};
  const gitValues=new Map([
   ['rev-parse HEAD',head],['rev-parse --show-toplevel','/reviewed/repo'],
-  ['status --porcelain --untracked-files=no',''],['rev-parse origin/main',fixed],
+  ['status --porcelain --untracked-files=all',''],['rev-parse origin/main',fixed],
   ['remote get-url origin','https://github.com/Keikei-p/-.git'],
   ['merge-base --is-ancestor '+fixed+' '+head,''],['rev-parse '+fixed+'^{tree}',tree],
   ['diff --name-only '+fixed+' '+head,recoveryCheckoutAllowedFiles.join('\n')]
@@ -38,7 +38,7 @@ const reject=(label,change,reason)=>test(label,()=>{
 });
 reject('rejects missing Owner compatibility',x=>delete x.args.releaseApproval.recoveryCompatibility,/COMPATIBILITY_REQUIRED/);
 reject('rejects substituted compatibility policy',x=>x.args.policy.designReviewSha256='e'.repeat(64),/COMPATIBILITY_REQUIRED/);
-reject('rejects dirty checkout',x=>x.gitValues.set('status --porcelain --untracked-files=no',' M source.mjs'),/CHECKOUT_REQUIRED/);
+reject('rejects dirty checkout',x=>x.gitValues.set('status --porcelain --untracked-files=all',' M source.mjs'),/CHECKOUT_REQUIRED/);
 reject('rejects actual HEAD drift',x=>x.gitValues.set('rev-parse HEAD','f'.repeat(40)),/CHECKOUT_REQUIRED/);
 reject('rejects another root',x=>x.gitValues.set('rev-parse --show-toplevel','/other/repo'),/CHECKOUT_REQUIRED/);
 reject('rejects local main movement',x=>x.gitValues.set('rev-parse origin/main','e'.repeat(40)),/CHECKOUT_REQUIRED/);
@@ -73,3 +73,92 @@ for(const number of [849,851]){
   assert.throws(()=>validateRecoveryCheckout(x.args),/INDEPENDENT_REVIEW_CHANGES_REQUESTED/);
  });
 }
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {Worker} from 'node:worker_threads';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {sha256,fingerprint} from '../tools/hosting/nico-release-003.mjs';
+import {verifyExecutable,validatedManifest,writeEvidenceNoClobber,publishSet,readCollection,reserveObservation,verifyEvidenceDirectory} from '../tools/production/rr006-stage-recover.mjs';
+const runner=new URL('../tools/production/rr006-stage-recover.mjs',import.meta.url);
+const temp=()=>fs.realpathSync(fs.mkdtempSync(join(tmpdir(),'nico safe ')));
+const files={'dossier.json':'{}','journal-observed.json':'{}','official-responses.json':'[]','archive-before.zip':Buffer.from([0,1,2])};
+for(const name of ['new.txt','gh.exe','tools/production/shim.mjs']){
+ reject('untracked '+name,x=>x.gitValues.set('status --porcelain --untracked-files=all','?? '+name),/CHECKOUT_REQUIRED/);
+}
+test('CLI bootstrap stops before invoking any command without independent trust',()=>{
+ const result=spawnSync(process.execPath,[fileURLToPath(runner),'--collect','1',temp()],{encoding:'utf8',env:{...process.env,NICO_TRUSTED_COMMANDS:'{}'},timeout:10000});
+ assert.equal(result.status,1);
+ assert.match(result.stderr,/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
+});
+test('manifest rejects substitutions and accepts exact bytes under a path with spaces',()=>{
+ const path=join(temp(),'test fixture.exe');
+ fs.writeFileSync(path,'fixture');
+ const pin={path,sha256:sha256('fixture')},pins={git:pin,gh:pin,gcloud:pin};
+ assert.deepEqual(validatedManifest(JSON.stringify(pins),fingerprint(pins)),pins);
+ assert.throws(()=>validatedManifest('{}',fingerprint(pins)),/MANIFEST/);
+ assert.throws(()=>verifyExecutable({...pin,path:'gh'}),/PIN_REQUIRED/);
+ fs.writeFileSync(path,'changed');
+ assert.throws(()=>verifyExecutable(pin),/MISMATCH/);
+});
+test('ACL inspection does not change access rules', {skip:process.platform!=='win32'},()=>{
+ const dir=temp();
+ const acl=()=>spawnSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',['-NoProfile','-NonInteractive','-Command','[System.IO.Directory]::GetAccessControl($env:NICO_TEST_DIR).GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)'],{encoding:'utf8',env:{...process.env,NICO_TEST_DIR:dir}}).stdout.trim();
+ const before=acl();assert.ok(before);
+ assert.throws(()=>verifyEvidenceDirectory(dir),/ACL_POLICY_REJECTED/);
+ assert.equal(acl(),before);
+});
+test('existing evidence and directory survive repeated publication',()=>{
+ const d=temp();publishSet(d,'collection',files);
+ assert.equal(readCollection(d).get('dossier.json').toString(),'{}');
+ assert.throws(()=>publishSet(d,'collection',{'dossier.json':'other'}),/EEXIST/);
+ assert.throws(()=>writeEvidenceNoClobber(d,'../escape','invalid'),/NAME_INVALID/);
+ assert.equal(readCollection(d).get('dossier.json').toString(),'{}');
+ reserveObservation(d);assert.throws(()=>reserveObservation(d),/EEXIST/);
+ fs.writeFileSync(join(d,'dossier.json'),'changed');
+ assert.throws(()=>readCollection(d),/COLLECTION_CHANGED/);
+});
+for(const failure of ['fsyncSync','linkSync','openSync']){
+ test('preserve prior bytes and reject incomplete set after '+failure,t=>{
+  const d=temp(),original=fs.openSync;let collision;
+  const stub=t.mock.method(fs,failure,(...args)=>{
+   if(failure==='openSync'){
+    collision=args[0];const fd=original(collision,'wx');fs.writeFileSync(fd,'other');fs.closeSync(fd);
+   }
+   throw Error('injected');
+  });
+  syncBuiltinESMExports();
+  try{assert.throws(()=>publishSet(d,'collection',files),/injected/);}
+  finally{stub.mock.restore();syncBuiltinESMExports();}
+  if(collision)assert.equal(fs.readFileSync(collision,'utf8'),'other');
+  assert.throws(()=>readCollection(d),/ENOENT/);
+  assert.equal(fs.existsSync(join(d,'dossier.json')),false);
+ });
+}
+test('two independent writers can reserve only one observation',async()=>{
+ const d=temp();
+ const run=()=>new Promise((ok,fail)=>{
+  const worker=new Worker("const {workerData,parentPort}=require('node:worker_threads');import(workerData.url).then(m=>{try{m.reserveObservation(workerData.dir);parentPort.postMessage('ok')}catch(e){parentPort.postMessage(e.code)}})",{eval:true,workerData:{url:runner.href,dir:d}});
+  worker.once('error',fail);worker.once('message',ok);
+ });
+ assert.deepEqual((await Promise.all([run(),run()])).sort(),['EEXIST','ok']);
+});
+test('process exits after first artifact and no consumer accepts partial evidence',()=>{
+ const dir=temp();
+ const source="import {writeEvidenceNoClobber} from "+JSON.stringify(runner.href)+";writeEvidenceNoClobber(process.argv[1],'dossier.json','first');process.exit(19)";
+ const result=spawnSync(process.execPath,['--input-type=module','-e',source,dir],{timeout:10000});
+ assert.equal(result.status,19);
+ assert.throws(()=>readCollection(dir),/ENOENT/);
+ assert.throws(()=>publishSet(dir,'collection',files),/EEXIST/);
+ assert.equal(fs.readFileSync(join(dir,'dossier.json'),'utf8'),'first');
+});
+test('uncommitted observation cannot be resumed by a second writer',()=>{
+ const dir=temp();
+ const first=reserveObservation(dir);
+ writeEvidenceNoClobber(first,'observation-responses.json','original');
+ assert.throws(()=>reserveObservation(dir),/EEXIST/);
+ assert.equal(fs.existsSync(join(first,'observation-complete.json')),false);
+ assert.equal(fs.readFileSync(join(first,'observation-responses.json'),'utf8'),'original');
+});
