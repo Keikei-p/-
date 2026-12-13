@@ -1,0 +1,70 @@
+name: NICO working days exact live Rules compatibility (GET ONLY)
+on:
+  push:
+    branches: [qa/nico-session-team-daily-target-20261212]
+    paths: ['.github/workflows/nico-working-days-live-rules-compatibility.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - name: Install existing metadata OAuth dependency
+        run: npm install --prefix /tmp/nico-readonly-audit google-auth-library@9 --ignore-scripts --no-audit --no-fund
+      - name: Check exact live Rules and Hosting manifest (GET only; no document reads)
+        env:
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          git show 628dc40bd39433cc6462292e1da65826191f06d3:firestore.rules > "$RUNNER_TEMP/base.rules"
+          git show ded3f6a82ba400c1d34a898c9750e77ac7129f61:firestore.rules > "$RUNNER_TEMP/candidate.rules"
+          node <<'NODE'
+          const {GoogleAuth}=require('/tmp/nico-readonly-audit/node_modules/google-auth-library');
+          const fs=require('fs'),crypto=require('crypto');
+          const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
+          (async()=>{
+            const auth=new GoogleAuth({credentials:JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),scopes:['https://www.googleapis.com/auth/cloud-platform']});
+            const client=await auth.getClient();
+            const get=async url=>(await client.request({url,method:'GET',timeout:20000})).data;
+            const api='https://firebaserules.googleapis.com/v1/';
+            const release=await get(api+'projects/sales-management-cc116/releases/cloud.firestore');
+            if(!/^projects\/sales-management-cc116\/rulesets\/[A-Za-z0-9_-]+$/.test(release.rulesetName))throw Error('UNEXPECTED_RULESET');
+            const rs=await get(api+release.rulesetName);
+            if(rs.source?.files?.length!==1)throw Error('UNEXPECTED_RULES_SOURCE_COUNT');
+            const live=rs.source.files[0].content;
+            const before=fs.readFileSync(process.env.RUNNER_TEMP+'/base.rules','utf8');
+            const after=fs.readFileSync(process.env.RUNNER_TEMP+'/candidate.rules','utf8');
+            console.log('LIVE_RULES_SHA256='+sha(live));
+            console.log('BASE_RULES_SHA256='+sha(before));
+            console.log('CANDIDATE_RULES_SHA256='+sha(after));
+            console.log('LIVE_RULES_BASE_EXACT='+(live===before?'YES':'NO'));
+            console.log('LIVE_RULES_CANDIDATE_EXACT='+(live===after?'YES':'NO'));
+            const hosting='https://firebasehosting.googleapis.com/v1beta1/';
+            const releases=await get(hosting+'sites/nico-factory/releases?pageSize=1');
+            const name=releases.releases?.[0]?.version?.name;
+            if(!/^sites\/nico-factory\/versions\/[A-Za-z0-9_-]+$/.test(name))throw Error('UNEXPECTED_HOSTING_VERSION');
+            const v=await get(hosting+name);
+            let token='',files=[],seen=new Set();
+            do {
+              if(seen.has(token))throw Error('MANIFEST_PAGE_LOOP');seen.add(token);
+              const params=new URLSearchParams({pageSize:'1000'});if(token)params.set('pageToken',token);
+              const data=await get(hosting+name+'/files?'+params);
+              if(!Array.isArray(data.files))throw Error('MANIFEST_MISSING');
+              files.push(...data.files);token=data.nextPageToken||'';
+              if(files.length>30000)throw Error('MANIFEST_TOO_LARGE');
+            }while(token);
+            console.log('HOSTING_VERSION='+name);
+            console.log('HOSTING_STATUS='+v.status);
+            console.log('HOSTING_REPORTED_COUNT='+String(v.fileCount??'missing'));
+            console.log('HOSTING_ENUMERATED_COUNT='+files.length);
+            console.log('HOSTING_REQUIRED_ROUTES=' + (['/index.html','/partner-workspace.html','/partner-invite.html','/partner-counts.html'].every(p=>files.some(f=>f.path===p))?'YES':'NO'));
+            console.log('PRODUCTION_WRITES=0 DOCUMENT_READS=0');
+          })().catch(e=>{console.error('READ_ONLY_STOP '+String(e.code||e.message).replace(/[^A-Za-z0-9_ -]/g,'_').slice(0,100));process.exitCode=1});
+          NODE
