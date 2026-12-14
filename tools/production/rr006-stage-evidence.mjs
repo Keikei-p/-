@@ -1,3 +1,4 @@
+import {ownerFunctionsMode,stageAcceptanceDigest} from './rr006-recovery-policy.mjs';
 import {fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
 
 export const rr006EvidenceFixedMain='628dc40bd39433cc6462292e1da65826191f06d3';
@@ -158,14 +159,22 @@ function verifyOfficialRecords(records,step,d,live){
 
 function verifyUnsignedAdoption(d,approval,evidence){
  const dossierSha256=fingerprint(d),a=approval?.stageRecovery??approval;
+ const ownerAcceptance=a?.mode===ownerFunctionsMode;
+ const acceptedDigest=stageAcceptanceDigest(a);
+ check(ownerAcceptance?a.independentReviewSha256===undefined:a?.mode===undefined&&a?.ownerRiskAcceptanceSha256===undefined,
+  'STAGE_EVIDENCE_REVIEW_MODE_MISMATCH');
  check(d.provenancePolicy==='unsigned-reviewed'&&a?.dossierSha256===dossierSha256&&commit.test(a.codeRevision??'')&&
   a.explicitRiskAccepted===true&&a.residualRisk===rr006UnsignedResidualRisk&&a.previousOperatorStopped===true&&
-  Buffer.isBuffer(evidence?.auditBytes)&&hash.test(a.independentReviewSha256??'')&&
-  sha256(evidence.auditBytes)===a.independentReviewSha256,'STAGE_EVIDENCE_UNSIGNED_ADOPTION_REQUIRED');
+  Buffer.isBuffer(evidence?.auditBytes)&&hash.test(acceptedDigest??'')&&
+  sha256(evidence.auditBytes)===acceptedDigest,'STAGE_EVIDENCE_UNSIGNED_ADOPTION_REQUIRED');
  let audit;try{audit=JSON.parse(evidence.auditBytes.toString('utf8'));}catch{throw Error('STAGE_EVIDENCE_AUDIT_INVALID');}
  const reviewedAt=Date.parse(audit.reviewedAt);
- check(audit.schema==='nico-rr006-stage-evidence-review-v1'&&audit.reviewer==='Muse'&&audit.independentOfImplementation===true&&
-  audit.result==='PASS'&&Array.isArray(audit.blockingFindings)&&audit.blockingFindings.length===0&&
+ const authority=ownerAcceptance?
+  audit.schema==='nico-rr006-owner-stage-acceptance-v1'&&audit.reviewer==='Owner'&&
+   audit.mode===ownerFunctionsMode&&audit.independentOfImplementation===false&&audit.result==='ACCEPTED':
+  audit.schema==='nico-rr006-stage-evidence-review-v1'&&audit.reviewer==='Muse'&&
+   audit.independentOfImplementation===true&&audit.result==='PASS';
+ check(authority&&Array.isArray(audit.blockingFindings)&&audit.blockingFindings.length===0&&
   audit.dossierSha256===dossierSha256&&audit.codeRevision===a.codeRevision&&audit.residualRisk===a.residualRisk&&
   Number.isFinite(reviewedAt)&&reviewedAt<=Date.now()&&Date.now()-reviewedAt<=86400000&&
   ['officialRecords','sourceBytes','protectedConfig','logOriginals','residualRisk'].every(k=>audit.checks?.[k]==='PASS'),
@@ -245,7 +254,8 @@ async function inspectStageEvidence(args,observationOnly){
  const last=snapshot(await many(mutable),step,journal,d);
  check(first.sha256===last.sha256,'STAGE_EVIDENCE_LIVE_STATE_CHANGED');
  if(!provenance.authoritative&&!observationOnly)verifyUnsignedAdoption(d,args.approval,args.evidence);
- const provenanceMode=provenance.authoritative?'structured':'unsigned-reviewed';
+ const provenanceMode=provenance.authoritative?'structured':!observationOnly&&
+  (args.approval?.stageRecovery??args.approval)?.mode===ownerFunctionsMode?'unsigned-owner-accepted':'unsigned-reviewed';
  return {state:observationOnly?(provenance.authoritative?'OBSERVED_STRUCTURED':'OBSERVED_UNSIGNED_REQUIRES_ADOPTION'):'EVIDENCE_MATCHED',
   releaseAuthorized:false,requiredApprovals:observationOnly&&!provenance.authoritative?['per-stage-Muse-review','per-stage-Owner-risk-adoption']:[],
   stage:d.stage,revision:d.revision,image:d.image,build:d.build,

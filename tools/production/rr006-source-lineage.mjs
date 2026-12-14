@@ -37,7 +37,7 @@ export function matchesRr006PlannedSource({expectedSource,expectedSha256,target,
   !hash.test(e.dossierSha256??'')||e.dossierSha256!==a?.dossierSha256||
   !commit.test(e.codeRevision??'')||e.codeRevision!==a?.codeRevision||
   !hash.test(e.designReviewSha256??'')||e.designReviewSha256!==a?.designReviewSha256||
-  !['structured','unsigned-reviewed'].includes(e.provenanceMode))return false;
+  !['structured','unsigned-reviewed','unsigned-owner-accepted'].includes(e.provenanceMode))return false;
  if(d?.schema!=='nico-rr006-stage-dossier-v1'||d.fixedMain!==fixedMain||d.stage!==stage||d.target!==target||
   !hash.test(a.planHash??'')||!hash.test(a.binding??'')||d.planHash!==a.planHash||d.binding!==a.binding||
   fingerprint(d)!==e.dossierSha256||!sameSource(d.archives?.before?.source,e.priorSource)||
@@ -48,7 +48,7 @@ export function matchesRr006PlannedSource({expectedSource,expectedSha256,target,
  // separately adopted lineage from the earlier combined source stage.
  const combined=stage>=4&&stage<=9;
  if(!combined&&(d.archives.before.sha256!==expectedSha256||d.archives.before.bytes!==d.archives.after.bytes))return false;
- if(e.provenanceMode==='unsigned-reviewed')return d.provenancePolicy==='unsigned-reviewed'&&
+ if(['unsigned-reviewed','unsigned-owner-accepted'].includes(e.provenanceMode))return d.provenancePolicy==='unsigned-reviewed'&&
   hash.test(e.stageReviewSha256??'')&&e.stageReviewSha256===a.stageReviewSha256;
  // Structured lineage may retain a separately issued stage review, but cannot
  // borrow a different review digest. Absence is permitted only on both sides.

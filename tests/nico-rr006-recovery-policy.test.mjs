@@ -58,3 +58,12 @@ test('rejects non-JSON pinned bytes',()=>{
  const args=input();args.auditBytes=Buffer.from('not json');args.policy.designReviewSha256=sha256(args.auditBytes);
  assert.throws(()=>validateRecoveryPolicy(args),/RECOVERY_DESIGN_AUDIT_INVALID/);
 });
+
+
+test('explicit Owner acceptance has its own schema and cannot be treated as independent',()=>{
+ const args=edited(a=>Object.assign(a,{schema:'nico-rr006-owner-design-acceptance-v1',reviewer:'Owner',mode:'owner-accepted-functions-only-v1',independentOfImplementation:false,result:'ACCEPTED'}));
+ assert.throws(()=>validateRecoveryPolicy(args),/RECOVERY_DESIGN_REVIEW_REQUIRED/);
+ const result=validateRecoveryPolicy({...args,ownerAcceptance:true});
+ assert.equal(result.independentOfImplementation,false);assert.equal(result.result,'ACCEPTED');
+ assert.throws(()=>validateRecoveryPolicy({...input(),ownerAcceptance:true}),/RECOVERY_DESIGN_REVIEW_REQUIRED/);
+});

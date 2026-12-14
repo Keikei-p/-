@@ -1,7 +1,7 @@
 import {fingerprint,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {validateFreshApproval} from './nico-release-003-functions.mjs';
 import {verifyRr006StageEvidence} from './rr006-stage-evidence.mjs';
-import {validateRecoveryPolicy} from './rr006-recovery-policy.mjs';
+import {validateRecoveryPolicy,isOwnerFunctionsApproval,ownerFunctionsMode,stageAcceptanceDigest} from './rr006-recovery-policy.mjs';
 
 export const recoveryFixedMain='628dc40bd39433cc6462292e1da65826191f06d3';
 export const recoveryStages=Object.freeze([2,3,4,5,6,7,8,9,10,11]);
@@ -22,11 +22,15 @@ export function validateCommonRecovery({bundle,journal,approval,generation,claim
   r.costPlanSha256===fingerprint(evidence.releaseApproval?.costJpy),
  'COMMON_RECOVERY_AUTHORIZATION_REQUIRED');
  const policy=evidence.releaseApproval?.recoveryCompatibility;
+ const ownerAcceptance=isOwnerFunctionsApproval(evidence.releaseApproval);
+ check(ownerAcceptance?(r.mode===ownerFunctionsMode&&approval.independentReview==='NOT_PERFORMED'&&
+  approval.ownerRiskAccepted===true):r.mode===undefined&&approval.independentReview==='PASS',
+  'COMMON_RECOVERY_REVIEW_MODE_MISMATCH');
  check(policy?.codeRevision===r.codeRevision&&policy.fixedMain===r.fixedMain&&
   policy.designReviewSha256===r.designReviewSha256&&r.recoveryPr===policy.recoveryPr&&
   /^[1-9]\d*$/.test(evidence.ownerCommentId??''),'COMMON_RECOVERY_COMPATIBILITY_REQUIRED');
  validateRecoveryPolicy({policy,auditBytes:evidence.designAuditBytes,planHash:bundle.planHash,
-  binding:journal.attemptBindingSha256});
+  binding:journal.attemptBindingSha256,ownerAcceptance});
  validateFreshApproval({approval:evidence.releaseApproval,bundle,journal,
   reportBytes:evidence.costReviewBytes,billingBytes:evidence.billingBytes,reviewedPr:evidence.reviewedPr,
   recoveryDesignBytes:evidence.designAuditBytes});
@@ -57,10 +61,11 @@ export async function reconcileStageRecovery(args){
   currentSource:structuredClone(d.archives.after.source),archiveSha256:d.archives.after.sha256,
   dossier:structuredClone(d),dossierSha256:r.dossierSha256,codeRevision:r.codeRevision,
   designReviewSha256:r.designReviewSha256,ownerCommentId:evidence.ownerCommentId,
-  ...(r.independentReviewSha256?{stageReviewSha256:r.independentReviewSha256}:{}),provenanceMode:result.provenanceMode
+  ...(stageAcceptanceDigest(r)?{stageReviewSha256:stageAcceptanceDigest(r)}:{}),provenanceMode:result.provenanceMode
  }];
  delete updated.pending;
  return {state:'RECONCILED',operation:'functions-apply',previousJournalSha256:fingerprint(journal),
   journal:updated,evidenceSha256:fingerprint({dossierSha256:r.dossierSha256,proof,
-   designReviewSha256:r.designReviewSha256,independentReviewSha256:r.independentReviewSha256??null})};
+   designReviewSha256:r.designReviewSha256,independentReviewSha256:r.independentReviewSha256??null,
+   ...(r.mode===ownerFunctionsMode?{ownerRiskAcceptanceSha256:r.ownerRiskAcceptanceSha256??null}:{})})};
 }
