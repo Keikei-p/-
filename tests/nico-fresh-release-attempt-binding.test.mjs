@@ -62,7 +62,7 @@ async function commonRecoveryCase(stage=2,unsigned=true){
  const args={generation:held.generation,claimId:claim.state.claim.id,
   manual:`CONFIRM_NICO_RR006_HANDOFF ${actual.attemptBindingSha256} ${held.generation} ${claim.state.claim.id}`,
   readVerifiedApproval:async()=>approval,stageEvidence:evidence};
- return {coordinator,args,approval,evidence,held,f,writes:()=>writes,conflict:()=>{conflict=true;}};
+ return {coordinator,args,approval,evidence,held,f,bundle,writes:()=>writes,conflict:()=>{conflict=true;}};
 }
 
 for(const stage of [2,3,10,11])for(const unsigned of [false,true])test('common stage '+stage+' / '+(unsigned?'unsigned':'structured')+' uses one CAS and refuses replay',async()=>{
@@ -1200,9 +1200,17 @@ for(const [label,change] of [
 test('Owner Functions-only approval cannot initialize or mutate Rules',async()=>{
  const f=ownerFunctionsFixture(await commonRecoveryCase(2,true));
  const {runCompatibleOperation}=await import('../tools/production/nico-release-003-functions.mjs');
- const {bundle}=f.f;
+ const {bundle}=f;
  for(const operation of ['initialize','rules-apply','rules-verify','rules-rollback']){
   await assert.rejects(runCompatibleOperation({bundle,initialJournal:f.held.state.journal,
    approval:f.evidence.releaseApproval,operation,coordinator:{read:()=>assert.fail('unexpected read')}}),/OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED/);
  }
+});
+
+
+test('Owner Functions-only acceptance is not a Hosting release approval',async()=>{
+ const f=ownerFunctionsFixture(await commonRecoveryCase(2,true));
+ const {checkApproval}=await import('../tools/hosting/nico-release-003.mjs');
+ const approval=f.evidence.releaseApproval;
+ assert.throws(()=>checkApproval(approval,approval.hostingPlanSha256),/RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
 });
