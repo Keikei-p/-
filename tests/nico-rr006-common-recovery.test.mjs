@@ -54,3 +54,16 @@ test('source guard rejects contradictory or missing resolved provenance even wit
  delete args.fn.buildConfig.sourceProvenance;
  assert.equal(matchesApprovedSource(args),false);
 });
+
+
+test('Owner-accepted historical lineage must retain its actual authenticated risk acceptance',async()=>{
+ const f=fixture(),r=f.owner.stageRecovery,entry=f.journal.sourceLineage[0];
+ Object.assign(f.owner,{independentReview:'NOT_PERFORMED',ownerRiskAccepted:true});
+ Object.assign(r,{mode:'owner-accepted-functions-only-v1',ownerRiskAcceptanceSha256:r.independentReviewSha256});
+ delete r.independentReviewSha256;entry.provenanceMode='unsigned-owner-accepted';
+ const read=()=>readRecoveryLineageAuthorities(f.journal,f.approval,()=>f.owner);
+ const result=await read();assert.equal(result[2].provenanceMode,'unsigned-owner-accepted');
+ assert.equal(result[2].stageReviewSha256,r.ownerRiskAcceptanceSha256);
+ entry.provenanceMode='unsigned-reviewed';await assert.rejects(read,/RECOVERY_LINEAGE/);
+ entry.provenanceMode='unsigned-owner-accepted';f.owner.ownerRiskAccepted=false;await assert.rejects(read,/RECOVERY_LINEAGE/);
+});

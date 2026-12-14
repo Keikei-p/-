@@ -67,3 +67,11 @@ test('structured lineage cannot borrow a mismatching stage review',()=>{
  const f=fixture();f.lineage.provenanceMode='structured';f.authorization.stageReviewSha256='0'.repeat(64);
  assert.equal(matchesRr006PlannedSource(f),false);
 });
+
+
+test('Owner-accepted unsigned lineage must match the authenticated provenance mode',()=>{
+ const f=fixture();f.lineage.provenanceMode='unsigned-owner-accepted';
+ assert.equal(matchesRr006PlannedSource(f),false);
+ f.authorization.provenanceMode='unsigned-owner-accepted';assert.equal(matchesRr006PlannedSource(f),true);
+ f.lineage.provenanceMode='unsigned-reviewed';assert.equal(matchesRr006PlannedSource(f),false);
+});

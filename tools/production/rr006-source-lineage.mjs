@@ -49,6 +49,7 @@ export function matchesRr006PlannedSource({expectedSource,expectedSha256,target,
  const combined=stage>=4&&stage<=9;
  if(!combined&&(d.archives.before.sha256!==expectedSha256||d.archives.before.bytes!==d.archives.after.bytes))return false;
  if(['unsigned-reviewed','unsigned-owner-accepted'].includes(e.provenanceMode))return d.provenancePolicy==='unsigned-reviewed'&&
+  (e.provenanceMode==='unsigned-owner-accepted'?a.provenanceMode===e.provenanceMode:a.provenanceMode===undefined||a.provenanceMode===e.provenanceMode)&&
   hash.test(e.stageReviewSha256??'')&&e.stageReviewSha256===a.stageReviewSha256;
  // Structured lineage may retain a separately issued stage review, but cannot
  // borrow a different review digest. Absence is permitted only on both sides.

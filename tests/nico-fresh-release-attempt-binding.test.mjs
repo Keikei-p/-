@@ -1195,3 +1195,14 @@ for(const [label,change] of [
  const f=ownerFunctionsFixture(await commonRecoveryCase(2,true)),before=f.writes();change(f);
  await assert.rejects(f.coordinator.handoff(f.args));assert.equal(f.writes(),before);assert.deepEqual(await f.coordinator.read(),f.held);
 });
+
+
+test('Owner Functions-only approval cannot initialize or mutate Rules',async()=>{
+ const f=ownerFunctionsFixture(await commonRecoveryCase(2,true));
+ const {runCompatibleOperation}=await import('../tools/production/nico-release-003-functions.mjs');
+ const {bundle}=f.f;
+ for(const operation of ['initialize','rules-apply','rules-verify','rules-rollback']){
+  await assert.rejects(runCompatibleOperation({bundle,initialJournal:f.held.state.journal,
+   approval:f.evidence.releaseApproval,operation,coordinator:{read:()=>assert.fail('unexpected read')}}),/OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED/);
+ }
+});

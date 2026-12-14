@@ -982,13 +982,14 @@ export async function readRecoveryLineageAuthorities(journal,approval,readOwner=
     if(['unsigned-reviewed','unsigned-owner-accepted'].includes(entry.provenanceMode))check(r.explicitRiskAccepted===true&&
       (entry.provenanceMode==='unsigned-owner-accepted'?r.mode===ownerFunctionsMode&&
        owner.independentReview==='NOT_PERFORMED'&&owner.ownerRiskAccepted===true&&r.independentReviewSha256===undefined:
-       r.mode===undefined&&owner.independentReview==='PASS')&&
+       r.mode===undefined&&r.ownerRiskAcceptanceSha256===undefined)&&
       r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
       hashPattern.test(stageAcceptanceDigest(r)??'')&&entry.stageReviewSha256===stageAcceptanceDigest(r),
       'RECOVERY_LINEAGE_RISK_AUTHORITY_REQUIRED');
     result[entry.stage]={dossier:d,dossierSha256:r.dossierSha256,codeRevision:r.codeRevision,
       designReviewSha256:r.designReviewSha256,stageReviewSha256:stageAcceptanceDigest(r),
-      planHash:journal.planHash,binding:journal.attemptBindingSha256};
+      planHash:journal.planHash,binding:journal.attemptBindingSha256,
+      ...(r.mode===ownerFunctionsMode?{provenanceMode:entry.provenanceMode}:{})};
   }
   return result;
 }
