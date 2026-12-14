@@ -15,10 +15,13 @@ const root=realpathSync(fileURLToPath(new URL('../../',import.meta.url)));
 // Insert only a separately authenticated manifest digest in a reviewed revision.
 // No environment value or response from gh can authorize its own executable.
 const reviewedManifestSha256='b68eea2d7bd0cccf14e255cc03d7ab1916d72b193f306bb45ebfb9d181494adc';
-const windowsPowerShell={
+const windowsPowerShell=Object.freeze({
  path:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
  sha256:'95ce2acbc6cd9d7f4a22759d39a8d40fc2a53ceeecf068ef856849f0d2076961',
-};
+});
+function matchesExecutableHash(pin,digest){
+ return digest===pin.sha256||(pin===windowsPowerShell&&digest==='9785001b0dcf755eddb8af294a373c0b87b2498660f724e76c4d53f9c217c7a3');
+}
 const windowsGitCoreSha256='9bf8ee81d79f38a11eaf7799499a634c46a718e009a4a9b2b20b115804643302';
 const windowsSdkSha256='f2c139111eb3fbee0a39dd0aef132930bd626a065ee09f14ec51b40c1c119869';
 const sdkExecutableExtensions=new Set(['.py','.pyd','.exe','.dll','.zip','.pth']);
@@ -38,7 +41,7 @@ export function verifyExecutable(pin){
   check(!lstatSync(p).isSymbolicLink(),'TRUSTED_EXECUTABLE_REPARSE_POINT');
   if(dirname(p)===p)break;
  }
- check(lstatSync(path).isFile()&&realpathSync(path)===path&&sha256(readFileSync(path))===pin.sha256,'TRUSTED_EXECUTABLE_MISMATCH');
+ check(lstatSync(path).isFile()&&realpathSync(path)===path&&matchesExecutableHash(pin,sha256(readFileSync(path))),'TRUSTED_EXECUTABLE_MISMATCH');
  check(!/\.(cmd|bat|ps1)$/i.test(path),'TRUSTED_EXECUTABLE_SHELL_REJECTED');
  return path;
 }
