@@ -2,8 +2,8 @@ import {randomUUID} from 'node:crypto';
 // Explicit recovery; later Functions use only the separately reviewed checkout.
 // The existing manual main-only Hosting execution gate is preserved.
 import {execFileSync} from 'node:child_process';
-import {readFileSync,writeFileSync,mkdirSync,existsSync,realpathSync,lstatSync,openSync,closeSync,fsyncSync,linkSync,unlinkSync} from 'node:fs';
-import {resolve,join,dirname,isAbsolute} from 'node:path';
+import {readFileSync,writeFileSync,mkdirSync,existsSync,realpathSync,lstatSync,openSync,closeSync,fsyncSync,linkSync,unlinkSync,readdirSync} from 'node:fs';
+import {resolve,join,dirname,isAbsolute,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {bindOwnerBudget,fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {freshReleaseCoordinator,functionTransport,readCompatibleHostingEvidence,validateFreshApproval,validateHandoffApproval} from './nico-release-003-functions.mjs';
@@ -14,7 +14,14 @@ import {validateRecoveryCheckout,cleanRecoveryTree} from './rr006-recovery-check
 const root=realpathSync(fileURLToPath(new URL('../../',import.meta.url)));
 // Insert only a separately authenticated manifest digest in a reviewed revision.
 // No environment value or response from gh can authorize its own executable.
-const reviewedManifestSha256=null;
+const reviewedManifestSha256='b68eea2d7bd0cccf14e255cc03d7ab1916d72b193f306bb45ebfb9d181494adc';
+const windowsPowerShell={
+ path:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+ sha256:'95ce2acbc6cd9d7f4a22759d39a8d40fc2a53ceeecf068ef856849f0d2076961',
+};
+const windowsGitCoreSha256='9bf8ee81d79f38a11eaf7799499a634c46a718e009a4a9b2b20b115804643302';
+const windowsSdkSha256='f2c139111eb3fbee0a39dd0aef132930bd626a065ee09f14ec51b40c1c119869';
+const sdkExecutableExtensions=new Set(['.py','.pyd','.exe','.dll','.zip','.pth']);
 export function validatedManifest(raw,expected=reviewedManifestSha256){
  const pins=JSON.parse(raw??'null');
  check(pins&&expected&&fingerprint(pins)===expected,'REVIEWED_COMMAND_MANIFEST_REQUIRED');
@@ -35,17 +42,50 @@ export function verifyExecutable(pin){
  check(!/\.(cmd|bat|ps1)$/i.test(path),'TRUSTED_EXECUTABLE_SHELL_REJECTED');
  return path;
 }
+export function sdkDependencyFingerprint(sdk){
+ canonicalDirectory(sdk);
+ const dependencies=[];
+ function collect(relative){
+  const directory=join(sdk,relative);
+  canonicalDirectory(directory);
+  for(const item of readdirSync(directory,{withFileTypes:true})){
+   const member=relative+'/'+item.name;
+   check(!item.isSymbolicLink(),'TRUSTED_SDK_REPARSE_POINT');
+   if(item.isDirectory())collect(member);
+   else if(sdkExecutableExtensions.has(extname(item.name).toLowerCase())){
+    const path=join(sdk,member);
+    check(item.isFile()&&realpathSync(path)===path,'TRUSTED_SDK_FILE_REQUIRED');
+    dependencies.push([member,sha256(readFileSync(path))]);
+   }
+  }
+ }
+ collect('lib');
+ collect('platform/bundledpython');
+ dependencies.sort(([a],[b])=>a<b?-1:a>b?1:0);
+ return fingerprint(dependencies);
+}
 let commandPins;
 function command(name,args){
  commandPins??=validatedManifest(process.env.NICO_TRUSTED_COMMANDS);
  const pin=commandPins?.[name],exe=verifyExecutable(pin);
- const prefix=pin.script?[verifyExecutable(pin.script)]:[];
+ let prefix=pin.script?[verifyExecutable(pin.script)]:[];
+ if(process.platform==='win32'&&name==='git'){
+  verifyExecutable({path:join(dirname(dirname(exe)),'ucrt64','bin','git.exe'),sha256:windowsGitCoreSha256});
+ }
+ if(process.platform==='win32'&&name==='gcloud'){
+  check(prefix.length===1,'TRUSTED_SDK_ENTRY_POINT_REQUIRED');
+  const sdk=dirname(dirname(prefix[0]));
+  check(prefix[0]===join(sdk,'lib','gcloud.py')&&
+   exe===join(sdk,'platform','bundledpython','python.exe'),'TRUSTED_SDK_ENTRY_POINT_REQUIRED');
+  check(sdkDependencyFingerprint(sdk)===windowsSdkSha256,'TRUSTED_SDK_MISMATCH');
+  prefix=['-I','-S','-B',...prefix];
+ }
  const env={...process.env,PATH:process.platform==='win32'?'C:\\Windows\\System32':'/usr/bin:/bin',GIT_OPTIONAL_LOCKS:'0'};
- for(const key of Object.keys(env))if(/^(NODE_OPTIONS|NODE_PATH|PYTHONPATH|PYTHONHOME|GIT_(?!OPTIONAL_LOCKS$).*|GH_HOST|CLOUDSDK_PYTHON.*)$/i.test(key))delete env[key];
+ for(const key of Object.keys(env))if(/^(NODE_OPTIONS|NODE_PATH|PYTHON.*|GIT_(?!OPTIONAL_LOCKS$).*|GH_HOST|CLOUDSDK_.*)$/i.test(key))delete env[key];
  return execFileSync(exe,[...prefix,...args],{cwd:root,env,encoding:'utf8',shell:false,timeout:30000,windowsHide:true,stdio:['ignore','pipe','ignore']}).trim();
 }
 const gh=p=>JSON.parse(command('gh',['api',p]));
-const git=(...args)=>command('git',['-c','safe.directory='+root,...args]);
+const git=(...args)=>command('git',['-c','core.fsmonitor=false','-c','safe.directory='+root,...args]);
 
 function canonicalDirectory(dir){
  check(isAbsolute(dir)&&realpathSync(dir)===dir&&lstatSync(dir).isDirectory(),'PRIVATE_DIRECTORY_REQUIRED');
@@ -69,7 +109,8 @@ export function verifyEvidenceDirectory(dir){
  $rules=@($actual.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]));
  if($rules.Count -lt 1 -or $owner.Value -notin $rules.IdentityReference.Value){exit 23};
  foreach($rule in $rules){if($rule.InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or $rule.PropagationFlags -ne 'None' -or $rule.IdentityReference.Value -notin $sids -or $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl'){exit 23}}`;
- try{execFileSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{cwd:root,shell:false,windowsHide:true,timeout:15000,env:{...process.env,PSModulePath:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules'},stdio:'ignore'});}catch(error){throw Error(error.status===23?'ACL_POLICY_REJECTED':'ACL_READ_FAILED');}
+ const powershell=verifyExecutable(windowsPowerShell);
+ try{execFileSync(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{cwd:root,shell:false,windowsHide:true,timeout:15000,env:{...process.env,PATH:'C:\\Windows\\System32',PSModulePath:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\Modules'},stdio:'ignore'});}catch(error){throw Error(error.status===23?'ACL_POLICY_REJECTED':'ACL_READ_FAILED');}
 }
 export function writeEvidenceNoClobber(dir,name,bytes){
  check(typeof name==='string'&&name.length>0&&name!=='.'&&name!=='..'&&!/[\\/:]/.test(name),'EVIDENCE_NAME_INVALID');
