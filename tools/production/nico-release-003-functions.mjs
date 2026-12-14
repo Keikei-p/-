@@ -1299,9 +1299,19 @@ export async function readOwnerFunctionsApproval(comment,id,binding,kind,request
   await bucketPrivacy(request);
   const bytes=await pinnedEvidenceBytes(request,object,pin);
   const approval=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
-  check(kind==='release'?(isOwnerFunctionsApproval(approval)&&
-    approval.releaseReadiness.freshAttemptReview.attemptBindingSha256===binding):
-    (approval?.attemptBindingSha256===binding&&approval.stageRecovery?.mode===ownerFunctionsMode),
+  // Private storage is a transport, not a review-mode exemption. Both modes
+  // still require the exact Owner comment, generation, hash and downstream validators.
+  const review=approval?.releaseReadiness?.freshAttemptReview,stage=approval?.stageRecovery;
+  const independentRelease=review?.mode===undefined&&review?.ownerAccepted===true&&
+    approval?.approvedForHosting===true&&
+    (approval.independentReview===undefined||approval.independentReview==='PASS')&&
+    approval.recoveryCompatibility?.schema==='nico-rr006-recovery-compatibility-v1';
+  const independentHandoff=stage?.mode===undefined&&approval?.independentReview==='PASS'&&
+    approval.operation==='functions-apply'&&approval.previousOperatorStopped===true&&
+    stage?.schema==='nico-rr006-stage-recovery-authorization-v1';
+  check(kind==='release'?((isOwnerFunctionsApproval(approval)||independentRelease)&&
+    review?.attemptBindingSha256===binding):
+    (approval?.attemptBindingSha256===binding&&(stage?.mode===ownerFunctionsMode||independentHandoff)),
     'PRIVATE_OWNER_APPROVAL_SCOPE_MISMATCH');
   return approval;
 }
