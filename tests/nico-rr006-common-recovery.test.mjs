@@ -73,10 +73,11 @@ test('Owner-accepted historical lineage must retain its actual authenticated ris
 {
 const binding='a'.repeat(64), id='123', bucket='gcf-v2-sources-904932511564-asia-northeast1';
 const schema='nico-rr006-private-owner-approval-v1', mode='owner-accepted-functions-only-v1';
-function setup(kind){
+function setup(kind,mutate=()=>{}){
  const body=kind==='release'?{approvedForHosting:false,independentReview:'NOT_PERFORMED',recoveryCompatibility:{},
   releaseReadiness:{freshAttemptReview:{mode,ownerAccepted:true,attemptBindingSha256:binding}}}:
   {attemptBindingSha256:binding,stageRecovery:{mode}};
+ mutate(body);
  const bytes=Buffer.from(JSON.stringify(body)), sha256=createHash('sha256').update(bytes).digest('hex');
  const pin={schema,kind,binding,generation:'123456',sha256};
  const comment={id:Number(id),user:{login:'Keikei-p',id:313776214},issue_url:'https://api.github.com/repos/Keikei-p/-/issues/832'};
@@ -115,5 +116,43 @@ test('reevaluates privacy and rejects changed payload hashes',async()=>{
  const wrongHash=setup('handoff');
  wrongHash.pin.sha256='0'.repeat(64);
  await assert.rejects(wrongHash.read(),/HASH_MISMATCH/);
+});
+
+function independent(kind,mutate=()=>{}){
+ return setup(kind,body=>{
+  if(kind==='release'){
+   delete body.releaseReadiness.freshAttemptReview.mode;
+   body.approvedForHosting=true;body.independentReview='PASS';
+   body.recoveryCompatibility.schema='nico-rr006-recovery-compatibility-v1';
+  }else{
+   delete body.stageRecovery.mode;
+   body.stageRecovery.schema='nico-rr006-stage-recovery-authorization-v1';
+   Object.assign(body,{operation:'functions-apply',previousOperatorStopped:true,independentReview:'PASS'});
+  }
+  mutate(body);
+ });
+}
+for(const kind of ['release','handoff'])test('private independent '+kind+' preserves exact pinned bytes',async()=>{
+ const f=independent(kind);assert.deepEqual(await f.read(),f.body);assert.equal(f.calls.length,3);
+});
+for(const [kind,name,mutate] of [
+ ['release','foreign binding',b=>b.releaseReadiness.freshAttemptReview.attemptBindingSha256='b'.repeat(64)],
+ ['release','unknown mode',b=>b.releaseReadiness.freshAttemptReview.mode='unknown'],
+ ['release','missing policy',b=>delete b.recoveryCompatibility],
+ ['release','not accepted',b=>b.releaseReadiness.freshAttemptReview.ownerAccepted=false],
+ ['release','not reviewed',b=>b.independentReview='NOT_PERFORMED'],
+ ['release','Functions-only flag',b=>b.approvedForHosting=false],
+ ['handoff','foreign binding',b=>b.attemptBindingSha256='b'.repeat(64)],
+ ['handoff','unknown mode',b=>b.stageRecovery.mode='unknown'],
+ ['handoff','wrong schema',b=>b.stageRecovery.schema='unknown'],
+ ['handoff','not reviewed',b=>b.independentReview='NOT_PERFORMED'],
+ ['handoff','operator running',b=>b.previousOperatorStopped=false],
+ ['handoff','wrong operation',b=>b.operation='rules-apply'],
+])test('private independent rejects '+kind+' '+name,async()=>{
+ await assert.rejects(independent(kind,mutate).read(),/PRIVATE_OWNER_APPROVAL_SCOPE_MISMATCH/);
+});
+test('private independent rejects public bucket and altered bytes',async()=>{
+ const f=independent('release');f.makePublic();await assert.rejects(f.read(),/PRIVATE_STORAGE_UNVERIFIED/);
+ const g=independent('handoff');g.pin.sha256='0'.repeat(64);await assert.rejects(g.read(),/HASH_MISMATCH/);
 });
 }
