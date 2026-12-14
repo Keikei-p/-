@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {readFileSync,writeFileSync,mkdirSync,existsSync,realpathSync,lstatSync,openSync,closeSync,fsyncSync,linkSync,unlinkSync} from 'node:fs';
 import {resolve,join,dirname,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
+import {bindOwnerBudget,fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
 import {freshReleaseCoordinator,functionTransport,readCompatibleHostingEvidence,validateFreshApproval,validateHandoffApproval} from './nico-release-003-functions.mjs';
 import {validateCommonRecovery} from './rr006-stage-handoff.mjs';
 import {collectStageDossier} from './rr006-stage-collect.mjs';
@@ -155,6 +155,7 @@ async function main(){
   check(res.status===200&&!res.redirected,'COMMON_RECOVERY_GET_FAILED');return res.json();
  };
  const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await readCompatibleHostingEvidence(request,release);
+ bindOwnerBudget(release,initialJournal,gh);
  const reviewedPr=collect?gh('repos/Keikei-p/-/pulls/849'):checkout(release,handoff);
  const authorization={reviewedPr,reportBytes,billingBytes,recoveryDesignBytes};
  validateFreshApproval({...authorization,approval:release,bundle,journal:initialJournal});

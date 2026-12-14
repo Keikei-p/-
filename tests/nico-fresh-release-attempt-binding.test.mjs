@@ -1074,3 +1074,80 @@ test('compatible successor review recovers a stopped pre-intent claim across Rul
  await assert.rejects(coordinator.handoff(argsFor(stopped)),/PENDING_DIRECTION_MISMATCH/);
  assert.deepEqual(await coordinator.read(),stopped);
 });
+
+test('uncapped ID alone, deleted or modified Owner comments fail closed',()=>{
+ const {bundle,journal}=successorFixture(),args=successorAuthorization(bundle,journal);
+ const cost=args.approval.costJpy;
+ Object.assign(cost,{incurred:2000,approvedCeiling:null,budgetAuthorization:{mode:'uncapped-owner-approved',ownerCommentId:'7672537233',project:'sales-management-cc116',scope:'nico-rr006-release-recovery'}});
+ const report=JSON.parse(args.reportBytes);report.costPlanSha256=fingerprint(cost);
+ args.reportBytes=Buffer.from(JSON.stringify(report));
+ args.approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(args.reportBytes);
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ const api=()=>{throw Error('deleted')};
+ assert.throws(()=>bindOwnerBudget(args.approval,journal,api),/deleted/);
+ for(const c of [null,{}, {id:7672537233,user:{login:'Keikei-p',id:313776214},issue_url:'https://api.github.com/repos/Keikei-p/-/issues/851',body:'税込1,700円は撤廃 sales-management-cc116'}])
+   assert.throws(()=>bindOwnerBudget(args.approval,journal,()=>c),/BUDGET_UNVERIFIED/);
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ const modified={...args,billingBytes:Buffer.from('changed invoice')};
+ assert.throws(()=>validateFreshApproval(modified),/FUNCTION_APPROVAL/);
+ cost.asOf='2020-01-01T00:00:00Z';
+ assert.throws(()=>validateFreshApproval(args));
+});
+
+import {bindOwnerBudget,costBudgetSatisfied} from '../tools/hosting/nico-release-003.mjs';
+const budgetAuth={mode:'uncapped-owner-approved',ownerCommentId:'7672537233',project:'sales-management-cc116',scope:'nico-rr006-release-recovery'};
+const cost={incurred:2000,remainingWithRollback:1600,approvedCeiling:null,budgetAuthorization:budgetAuth};
+test('legacy finite cap is retained',()=>{assert.equal(costBudgetSatisfied({incurred:76,remainingWithRollback:1538,approvedCeiling:1700}),true);assert.equal(costBudgetSatisfied({incurred:2000,remainingWithRollback:1,approvedCeiling:1700}),false)});
+test('uncapped arithmetic is independent of release authorization',()=>assert.equal(costBudgetSatisfied(cost),true));
+for(const [label,c] of Object.entries({wrongScope:{...cost,budgetAuthorization:{...budgetAuth,scope:"other"}},wrongMode:{...cost,budgetAuthorization:{...budgetAuth,mode:"other"}},unsafe:{...cost,incurred:Number.MAX_SAFE_INTEGER},missingMode:{...cost,budgetAuthorization:{...budgetAuth,mode:undefined}},nullAuth:{...cost,budgetAuthorization:null},array:{...cost,budgetAuthorization:[]},noAuthorization:{...cost,budgetAuthorization:undefined},numberCeiling:{...cost,approvedCeiling:1700},wrongProject:{...cost,budgetAuthorization:{...budgetAuth,project:'else'}},missingReserve:{...cost,remainingWithRollback:undefined},infinite:{...cost,incurred:Infinity},negative:{...cost,remainingWithRollback:-1}}))test('reject '+label,()=>assert.equal(costBudgetSatisfied(c),false));
+test('uncapped envelope retains computed recovery reserve',()=>{const args={forward:Array(11).fill(66),rollback:Array(11).fill(66),otherForward:175,otherRollback:175,incurred:2000};const old=compatibleSuccessorCostEnvelope(args);const next=compatibleSuccessorCostEnvelope({...args,ceiling:null,budgetAuthorization:budgetAuth});assert.equal(old.reserve,next.reserve);assert.equal(next.withinCeiling,null);assert.equal(next.releaseAuthorized,false);assert.throws(()=>compatibleSuccessorCostEnvelope({...args,ceiling:null}),/INVALID/)});
+
+// Supply a read-only API snapshot for this optional integration test. No billing data.
+test('RR006 Owner budget binds exact GitHub evidence to one reviewed attempt',
+ {skip:!process.env.NICO_TEST_OWNER_COMMENT},async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {ownerBudgetMatches,checkApproval:hostingApproval}=await import('../tools/hosting/nico-release-003.mjs');
+ const comment=JSON.parse(readFileSync(process.env.NICO_TEST_OWNER_COMMENT,'utf8'));
+ const {bundle,journal}=successorFixture(),args=successorAuthorization(bundle,journal);
+ const {approval}=args,plan=approval.costJpy;
+ Object.assign(plan,{incurred:2000,approvedCeiling:null,budgetAuthorization:{...budgetAuth}});
+ for(const key of ['existingAccountsAndRealSaves','physicalDevicesAndOldPwa',
+   'backupRestoreAndOriginalData','fixedSourcesAndFunctionStages','authenticatedRankingAndTabs'])
+   approval.evidence[key]='fixture';
+ const hosting=()=>hostingApproval(approval,approval.hostingPlanSha256);
+ assert.throws(hosting,/COST_EVIDENCE/);
+ const review=approval.releaseReadiness.freshAttemptReview;
+ function pinReport(){
+   const report=JSON.parse(args.reportBytes);
+   report.costPlanSha256=fingerprint(plan);
+   args.reportBytes=Buffer.from(JSON.stringify(report));
+   review.reportSha256=sha256(args.reportBytes);
+ }
+ const read=path=>{
+   assert.equal(path,'repos/Keikei-p/-/issues/comments/7672537233');
+   return comment;
+ };
+ for(const delta of [{id:1},{user:{...comment.user,login:'other'}},{user:{...comment.user,id:1}},
+   {issue_url:'https://api.github.com/repos/Keikei-p/-/issues/832'},{body:comment.body+' '}])
+   assert.throws(()=>bindOwnerBudget(approval,journal,()=>({...comment,...delta})),/BUDGET_UNVERIFIED/);
+ assert.throws(()=>bindOwnerBudget(approval,{attemptBindingSha256:'0'.repeat(64)},read),/BUDGET_UNVERIFIED/);
+ bindOwnerBudget(approval,journal,read);
+ assert.throws(()=>validateFreshApproval(args)); // Old independent cost fingerprint
+ pinReport();
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ assert.doesNotThrow(hosting);
+ assert.equal(ownerBudgetMatches(approval,'0'.repeat(64)),false);
+ assert.throws(()=>validateFreshApproval({...args,billingBytes:Buffer.from('changed')}),/BILLING_EVIDENCE_HASH/);
+ plan.incurred++;
+ assert.throws(hosting,/COST_EVIDENCE/);
+ pinReport();
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ bindOwnerBudget(approval,journal,read);
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ assert.throws(()=>bindOwnerBudget(approval,journal,()=>{throw Error('deleted')}),/deleted/);
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ plan.asOf='2020-01-01T00:00:00Z';
+ pinReport();
+ bindOwnerBudget(approval,journal,read);
+ assert.throws(()=>validateFreshApproval(args));
+});

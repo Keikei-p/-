@@ -153,6 +153,50 @@ export async function planHosting({request, publicGet, assets}) {
   return {plan, planHash: fingerprint(plan), files, uploads};
 }
 
+// Budget authorization is supplied only through the existing authenticated Owner
+// approval path. It does not replace invoice, freshness, reserve or cost review.
+export function budgetAuthorizationMode(cost) {
+  const auth=cost?.budgetAuthorization;
+  if(auth===undefined)return Number.isSafeInteger(cost?.approvedCeiling)&&cost.approvedCeiling>=0?'legacy':null;
+  if(!auth||typeof auth!=='object'||Array.isArray(auth)||
+    Object.keys(auth).sort().join(',')!=='mode,ownerCommentId,project,scope')return null;
+  return auth.mode==='uncapped-owner-approved'&&auth.ownerCommentId==='7672537233'&&
+    auth.project==='sales-management-cc116'&&auth.scope==='nico-rr006-release-recovery'&&
+    cost.approvedCeiling===null?'uncapped':null;
+}
+export function costBudgetSatisfied(cost) {
+  const mode=budgetAuthorizationMode(cost);
+  return mode!==null&&[cost.incurred,cost.remainingWithRollback].every(x=>Number.isSafeInteger(x)&&x>=0)&&
+    Number.isSafeInteger(cost.incurred+cost.remainingWithRollback)&&
+    (mode==='uncapped'||cost.incurred+cost.remainingWithRollback<=cost.approvedCeiling);
+}
+// PR 851 grants budget policy only. Issue 832 still controls each operation.
+// Never accept a serialized "verified" flag. Bind a live response to this process.
+const verifiedBudgets = new WeakMap();
+export function bindOwnerBudget(approval, journal, gh) {
+  const cost = approval?.costJpy;
+  if (!cost) return;
+  verifiedBudgets.delete(cost);
+  if (budgetAuthorizationMode(cost) !== 'uncapped') return;
+  const comment = gh('repos/Keikei-p/-/issues/comments/7672537233');
+  const binding = journal?.attemptBindingSha256;
+  requireCondition(comment?.user?.login === 'Keikei-p' && comment.user.id === 313776214 &&
+    comment.issue_url === 'https://api.github.com/repos/Keikei-p/-/issues/851' &&
+    comment.id === 7672537233 && typeof comment.body === 'string' &&
+    sha256(Buffer.from(comment.body,'utf8')) === '5637e43f119b77ca94b0d94aa0469aa80867d1e5185631f842108d9678e498c7' &&
+    comment.body.includes('税込1,700円は撤廃') && comment.body.includes(cost.budgetAuthorization.project) &&
+    hashPattern.test(binding ?? '') && binding === approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256,
+    'RR006_OWNER_BUDGET_UNVERIFIED');
+  verifiedBudgets.set(cost,{binding, digest:fingerprint(cost)});
+}
+
+export function ownerBudgetMatches(approval, binding) {
+  const cost = approval?.costJpy;
+  if (budgetAuthorizationMode(cost) !== 'uncapped') return false;
+  const proof = verifiedBudgets.get(cost);
+  return !!proof && proof.binding === binding && proof.digest === fingerprint(cost);
+}
+
 export function checkApproval(approval, planHash) {
   requireCondition(approval?.candidate === lock.candidate && approval.hostingPlanSha256 === planHash &&
     hashPattern.test(planHash) && approval.approvedForHosting === true && approval.recurringCostAdded === false &&
@@ -161,8 +205,9 @@ export function checkApproval(approval, planHash) {
       .every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim().length > 0) &&
     Number.isFinite(approval.costJpy?.incurred) && approval.costJpy.incurred >= 0 &&
     Number.isFinite(approval.costJpy?.remainingWithRollback) && approval.costJpy.remainingWithRollback >= 0 &&
-    Number.isFinite(approval.costJpy?.approvedCeiling) &&
-    approval.costJpy.incurred + approval.costJpy.remainingWithRollback <= approval.costJpy.approvedCeiling,
+    costBudgetSatisfied(approval.costJpy) &&
+    (budgetAuthorizationMode(approval.costJpy) === 'legacy' ||
+      ownerBudgetMatches(approval,approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256)),
   'RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
 }
 
@@ -415,6 +460,7 @@ async function main() {
     const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
     const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
+    bindOwnerBudget(approval,initialJournal,gh);
     const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval);
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
       authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});

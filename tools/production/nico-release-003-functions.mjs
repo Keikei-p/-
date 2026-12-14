@@ -4,7 +4,7 @@ import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
-import {fingerprint, origin, requireCondition as check, sha256} from '../hosting/nico-release-003.mjs';
+import {fingerprint, origin, requireCondition as check, sha256, bindOwnerBudget, ownerBudgetMatches, budgetAuthorizationMode, costBudgetSatisfied} from '../hosting/nico-release-003.mjs';
 import {validateRecoveryPolicy} from './rr006-recovery-policy.mjs';
 import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
 import {matchesRr006PlannedSource} from './rr006-source-lineage.mjs';
@@ -81,7 +81,7 @@ export function stagesFor(sourcePackages) {
 
 function paidCostPlan(approval, count, freshAttempt = false) {
   const cost = approval?.costJpy;
-  return cost?.mode === 'paid-no-free-minutes' && cost.approvedCeiling === 1700 &&
+  return cost?.mode === 'paid-no-free-minutes' && (budgetAuthorizationMode(cost)==='uncapped' || budgetAuthorizationMode(cost)==='legacy' && cost.approvedCeiling === 1700) &&
     approval.releaseReadiness?.attempt === (freshAttempt ? rr006Attempt : 'rr005-retry-20261205') &&
     /^\d+$/.test(approval.releaseReadiness?.diagnosticCommentId ?? '') &&
     (count === 9 || freshAttempt && count === 11 && cost.recoveryMode === 'compatible-retained-after-exposure') &&
@@ -99,8 +99,9 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
   check(approval?.candidate === candidate && approval.functionsPlanSha256 === planHash &&
     approval.approvedForFunctionSources === true && approval.approvedForFunctionFlags === true && approval.approvedForCombinedUpdates === true &&
     approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
-    [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
-    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling &&
+    costBudgetSatisfied(cost) &&
+    (budgetAuthorizationMode(cost)==='legacy' || freshAttempt && count===11 &&
+      ownerBudgetMatches(approval,approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256)) &&
     (freshAttempt ? paidCostPlan(approval,count,true) :
       cost.mode === undefined && cost.approvedCeiling <= 500 || paidCostPlan(approval,count)),
     'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
@@ -115,7 +116,7 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
     [cost.otherForward,cost.otherRollback].every(value=>Number.isFinite(value)&&value>=0) &&
     (freshAttempt&&count===11?compatibleSuccessorCostEnvelope({
       forward:cost.stages.map(x=>x.forward),rollback:cost.stages.map(x=>x.rollback),
-      otherForward:cost.otherForward,otherRollback:cost.otherRollback,incurred:cost.incurred
+      otherForward:cost.otherForward,otherRollback:cost.otherRollback,incurred:cost.incurred,ceiling:cost.approvedCeiling,budgetAuthorization:cost.budgetAuthorization
     }).reserve:cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback)) <= cost.remainingWithRollback &&
     hashPattern.test(cost.billingEvidenceSha256) && Date.now()-Date.parse(cost.asOf) >= 0 &&
     Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
@@ -753,10 +754,10 @@ const mutationFlag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
 // Reserve the maximum of mutually exclusive recovery paths, not their sum.
  // No retries or restoration of incompatible sources after exposure. This is
  // an offline estimate, never authority to deploy or to change the cost gate.
-export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,otherRollback,incurred,ceiling=1700}){
+export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,otherRollback,incurred,ceiling=1700,budgetAuthorization}){
   check(Array.isArray(forward)&&forward.length===11&&Array.isArray(rollback)&&rollback.length===11&&
     [...forward,...rollback,otherForward,otherRollback,incurred].every(x=>Number.isSafeInteger(x)&&x>=0)&&
-    ceiling===1700,'COMPATIBLE_COST_ENVELOPE_INVALID');
+    (budgetAuthorizationMode({approvedCeiling:ceiling,budgetAuthorization})==='uncapped'||budgetAuthorization===undefined&&ceiling===1700),'COMPATIBLE_COST_ENVELOPE_INVALID');
   const sum=values=>values.reduce((a,b)=>a+b,0);
   const other=otherForward+otherRollback;
   const beforeExposure=sum(forward.slice(0,9))+sum(rollback.slice(0,9))+other;
@@ -764,7 +765,7 @@ export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,o
   const reserve=Math.max(beforeExposure,afterExposure);
   check(Number.isSafeInteger(reserve)&&Number.isSafeInteger(incurred+reserve),'COMPATIBLE_COST_ENVELOPE_OVERFLOW');
   return {beforeExposure,afterExposure,reserve,incurred,ceiling,total:incurred+reserve,
-    withinCeiling:incurred+reserve<=ceiling,
+    withinCeiling:budgetAuthorizationMode({approvedCeiling:ceiling,budgetAuthorization})==='uncapped'?null:incurred+reserve<=ceiling,
     assumptions:{noBlindRetries:true,retainCompatibleBackendAfterExposure:true,additionalRepairRequiresNewBudgetReview:true},
     releaseAuthorized:false};
 }
@@ -1430,6 +1431,8 @@ async function compatibleCli(args){
   check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const approval=getApproval(approvalId);
+  bindOwnerBudget(approval,initialJournal,endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],
+    {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})));
   const token=operatorToken();
   const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
   const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
