@@ -1285,6 +1285,39 @@ function getApproval(id) {
   return JSON.parse(comment.body.trim());
 }
 
+export async function readOwnerFunctionsApproval(comment,id,binding,kind,request){
+  check(comment?.user?.login==='Keikei-p'&&comment.user.id===313776214&&
+    String(comment.id)===id&&comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832',
+    'OWNER_ISSUE_APPROVAL_REQUIRED');
+  const pin=JSON.parse(comment.body.trim());
+  if(pin?.schema!=='nico-rr006-private-owner-approval-v1')return pin;
+  check(['release','handoff'].includes(kind)&&hashPattern.test(binding??'')&&
+    Object.keys(pin).sort().join(',')==='binding,generation,kind,schema,sha256'&&
+    pin.kind===kind&&pin.binding===binding&&typeof pin.generation==='string'&&
+    generationPattern.test(pin.generation)&&hashPattern.test(pin.sha256??''),'PRIVATE_OWNER_APPROVAL_PIN_REQUIRED');
+  const object='nico-release-control/rr006-20261210/evidence/'+binding+'/approval-'+kind;
+  await bucketPrivacy(request);
+  const bytes=await pinnedEvidenceBytes(request,object,pin);
+  const approval=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
+  check(kind==='release'?(isOwnerFunctionsApproval(approval)&&
+    approval.releaseReadiness.freshAttemptReview.attemptBindingSha256===binding):
+    (approval?.attemptBindingSha256===binding&&approval.stageRecovery?.mode===ownerFunctionsMode),
+    'PRIVATE_OWNER_APPROVAL_SCOPE_MISMATCH');
+  return approval;
+}
+
+async function pinnedEvidenceBytes(request,object,pin){
+  const address='https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(object)+'?generation='+pin.generation;
+  const meta=await request('GET',address);
+  check(meta.bucket===bucket&&meta.name===object&&String(meta.generation)===pin.generation&&
+    Number.isSafeInteger(Number(meta.size))&&Number(meta.size)>0&&Number(meta.size)<=1024*1024,
+    'COMPATIBLE_HOSTING_EVIDENCE_METADATA_MISMATCH');
+  const bytes=await request('GET',address+'&alt=media',undefined,true);
+  check(Buffer.isBuffer(bytes)&&bytes.length===Number(meta.size)&&sha256(bytes)===pin.sha256,
+    'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
+  return bytes;
+}
+
 // Only the private existing release-control prefix and exact object
 // generation/hash from the Owner approval are accepted. Never log contents.
 export async function readCompatibleHostingEvidence(request,approval){
@@ -1300,15 +1333,7 @@ export async function readCompatibleHostingEvidence(request,approval){
     check(hashPattern.test(pin?.sha256??'')&&typeof pin.generation==='string'&&generationPattern.test(pin.generation),
       'COMPATIBLE_HOSTING_EVIDENCE_PIN_REQUIRED');
     const object='nico-release-control/rr006-20261210/evidence/'+binding+'/'+name;
-    const address='https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(object)+'?generation='+pin.generation;
-    const meta=await request('GET',address);
-    check(meta.bucket===bucket&&meta.name===object&&String(meta.generation)===pin.generation&&
-      Number.isSafeInteger(Number(meta.size))&&Number(meta.size)>0&&Number(meta.size)<=1024*1024,
-      'COMPATIBLE_HOSTING_EVIDENCE_METADATA_MISMATCH');
-    const bytes=await request('GET',address+'&alt=media',undefined,true);
-    check(Buffer.isBuffer(bytes)&&bytes.length===Number(meta.size)&&sha256(bytes)===pin.sha256,
-      'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
-    result[name]=bytes;
+    result[name]=await pinnedEvidenceBytes(request,object,pin);
   }
   check(sha256(result.review)===approval.releaseReadiness.freshAttemptReview.reportSha256&&
     sha256(result.billing)===approval.costJpy.billingEvidenceSha256,'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
@@ -1450,12 +1475,19 @@ async function compatibleCli(args){
   }
   check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
-  const approval=getApproval(approvalId);
+  const token=operatorToken();
+  const readOnly=functionTransport(token,false);
+  const readOwner=(id,kind)=>{
+    check(/^[1-9]\d*$/.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
+    const comment=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
+      {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}));
+    return readOwnerFunctionsApproval(comment,id,initialJournal.attemptBindingSha256,kind,readOnly);
+  };
+  const approval=await readOwner(approvalId,'release');
   check(!isOwnerFunctionsApproval(approval)||['functions-apply','functions-rollback'].includes(operation),
     'OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED');
   bindOwnerBudget(approval,initialJournal,endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],
     {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})));
-  const token=operatorToken();
   const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
   const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
     reviewedPr:approvedCompatibleCheckout(approval)};
@@ -1468,7 +1500,8 @@ async function compatibleCli(args){
   }
   validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
-  authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval);
+  authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
+    id=>readOwner(id,'handoff'));
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
   if(operation==='hosting-verify-rollback'){
     check(rest.length===5&&generationPattern.test(generation),'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
@@ -1489,7 +1522,7 @@ async function compatibleCli(args){
     const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
       ...(operation==='hosting-handoff'?{reconcile:({operation,journal})=>
         reconcileInterruptedHosting({request:hostingRequest,operation,journal})}:{}),
-      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:async()=>getApproval(extra)});
+      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:()=>readOwner(extra,'handoff')});
     console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
     return;
   }

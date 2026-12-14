@@ -6,7 +6,7 @@ import {readFileSync,writeFileSync,mkdirSync,existsSync,realpathSync,lstatSync,o
 import {resolve,join,dirname,isAbsolute,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {bindOwnerBudget,fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
-import {freshReleaseCoordinator,functionTransport,readCompatibleHostingEvidence,validateFreshApproval,validateHandoffApproval} from './nico-release-003-functions.mjs';
+import {freshReleaseCoordinator,functionTransport,readCompatibleHostingEvidence,readOwnerFunctionsApproval,validateFreshApproval,validateHandoffApproval} from './nico-release-003-functions.mjs';
 import {validateCommonRecovery} from './rr006-stage-handoff.mjs';
 import {collectStageDossier} from './rr006-stage-collect.mjs';
 import {observeRr006StageEvidence} from './rr006-stage-evidence.mjs';
@@ -166,7 +166,7 @@ function owner(id){
  check(/^[1-9]\d*$/.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
  const c=gh('repos/Keikei-p/-/issues/comments/'+id);
  check(c.user?.login==='Keikei-p'&&c.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832','OWNER_ISSUE_APPROVAL_REQUIRED');
- return JSON.parse(c.body.trim());
+ return c;
 }
 function checkout(release,handoff){
  check(handoff.stageRecovery?.codeRevision===release.recoveryCompatibility?.codeRevision&&
@@ -180,13 +180,19 @@ async function main(){
  check(collect?mode==='--collect'&&process.argv.length===5||mode==='--observe'&&process.argv.length===5:
   ['--verify','--execute'].includes(mode)&&process.argv.length===6,'COMMON_RECOVERY_ARGUMENTS');
  check(cleanRecoveryTree(git),'RECOVERY_CLEAN_REQUIRED');
- const release=owner(releaseId),handoff=collect?null:owner(extra),input=resolve(collect?extra:out);
+ const releaseComment=owner(releaseId),handoffComment=collect?null:owner(extra),input=resolve(collect?extra:out);
  const generation=process.env.NICO_EVIDENCE_GENERATION;
  check(collect||generation===undefined,'UNEXPECTED_EVIDENCE_GENERATION');
  const dir=mode==='--collect'&&generation!==undefined?generationPath(input,'collection',generation):input;
- check(fingerprint(release.trustedCommands)===fingerprint(commandPins),'OWNER_TRUSTED_COMMANDS_REQUIRED');
  const token=command('gcloud',['auth','application-default','print-access-token','--quiet']);
  const transport=functionTransport(token,false,mode==='--execute'),captured=[];
+ const readOnly=functionTransport(token,false);
+ const note=JSON.parse(releaseComment.body.trim());
+ const binding=note.schema==='nico-rr006-private-owner-approval-v1'?note.binding:
+  note.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
+ const release=await readOwnerFunctionsApproval(releaseComment,releaseId,binding,'release',readOnly);
+ const handoff=collect?null:await readOwnerFunctionsApproval(handoffComment,extra,binding,'handoff',readOnly);
+ check(fingerprint(release.trustedCommands)===fingerprint(commandPins),'OWNER_TRUSTED_COMMANDS_REQUIRED');
  const request=async(method,address,body,raw)=>{
   check(method==='GET'&&body===undefined,'COMMON_RECOVERY_GET_ONLY');
   const u=new URL(address);
@@ -258,7 +264,7 @@ async function main(){
  validateCommonRecovery(args);
  if(mode==='--verify'){console.log(JSON.stringify({state:'RECOVERY_AUTHORIZATION_VERIFIED',releaseAuthorized:false,journalWrites:0,deploys:0}));return;}
  const result=await coordinator.handoff({...context,manual:process.env.NICO_COMPATIBLE_CONFIRMATION,
-  readVerifiedApproval:async()=>owner(extra),stageEvidence:evidence});
+  readVerifiedApproval:()=>readOwnerFunctionsApproval(owner(extra),extra,binding,'handoff',readOnly),stageEvidence:evidence});
  const after=await coordinator.read();
  check(after.generation===result.generation&&after.state.phase==='idle'&&after.state.claim===null&&
   after.state.journal.done.length===held.state.journal.done.length+1&&!after.state.journal.pending&&
