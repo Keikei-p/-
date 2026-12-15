@@ -227,6 +227,16 @@ test('fresh approval refuses a different attempt, modified evidence, or a one-ye
  assert.throws(()=>validateFreshApproval(a),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
 });
 
+test('legacy capped release still rejects expired invoice evidence',()=>{
+ const args=approvalFixture();
+ args.approval.costJpy.asOf='2020-01-01T00:00:00Z';
+ const report=JSON.parse(args.reportBytes);
+ report.costPlanSha256=fingerprint(args.approval.costJpy);
+ args.reportBytes=Buffer.from(JSON.stringify(report));
+ args.approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(args.reportBytes);
+ assert.throws(()=>validateFreshApproval(args),/FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED/);
+});
+
 function isolatedJournalStore(){
  let generation=0;
  const versions=new Map();
@@ -1149,7 +1159,13 @@ test('RR006 Owner budget binds exact GitHub evidence to one reviewed attempt',
  plan.asOf='2020-01-01T00:00:00Z';
  pinReport();
  bindOwnerBudget(approval,journal,read);
- assert.throws(()=>validateFreshApproval(args));
+ assert.doesNotThrow(()=>validateFreshApproval(args)); // authenticated uncapped RR006, historical invoice retained
+ assert.throws(()=>validateFreshApproval({...args,billingBytes:Buffer.from('changed historical invoice')}),/BILLING_EVIDENCE_HASH/);
+ assert.throws(()=>validateFreshApproval({...args,reportBytes:Buffer.from('{}')}),/FRESH_REVIEW_HASH/);
+ plan.asOf='2999-01-01T00:00:00Z';
+ pinReport();
+ bindOwnerBudget(approval,journal,read);
+ assert.throws(()=>validateFreshApproval(args),/FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED/);
 });
 
 
