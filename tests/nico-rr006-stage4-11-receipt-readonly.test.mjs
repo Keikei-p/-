@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {technicalRecoveryFixture} from './fixtures/rr006-technical-recovery.mjs';
+import {verifyRr006StageEvidence} from '../tools/production/rr006-stage-evidence.mjs';
 import assert from 'node:assert/strict';
 import {selectExistingReceipt,checkpointExpectation,inspectUpcomingArchives} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
 import {checkBusiness} from '../tools/production/nico-release-003-functions.mjs';
@@ -133,3 +135,21 @@ test('public storage, unpinned archive, wrong stage kind and wrong plan cannot p
   [a=>a.b.planHash='b'.repeat(64),/ARCHIVE_PLAN_SCOPE_INVALID/]
  ]){const a=archiveFixture();mutate(a);await assert.rejects(inspectUpcomingArchives(a.b,a.request,sha256),code);assert.equal(a.calls.length,0);}
 });
+
+// Extend the original single-stage negative evidence tests to each remaining
+// function. The actual production evidence verifier is used, but all cloud
+// responses, identities and approvals are synthetic; not a live deploy.
+for(let stage=4;stage<=11;stage++){
+ for(const [label,mutate,code] of [
+  ['unexpected target settings',f=>f.records.inventory.functions[0].serviceConfig.environmentVariables.PRESERVE='changed',/PROTECTED_CONFIG_CHANGED/],
+  ['non-target drift',f=>f.records.inventory.functions[1].state='FAILED',/INVENTORY_CHANGED/],
+  ['incomplete traffic switch',f=>f.records.service.trafficStatuses=[{revision:f.dossier.revision,percent:99},{revision:'other',percent:1}],/TRAFFIC_UNVERIFIED/],
+  ['wrong source bytes',f=>f.archives.set(fingerprint(f.dossier.archives.after.source),Buffer.from('corrupt')),/ARCHIVE_BYTES_MISMATCH/]
+ ])test('stage '+stage+' refuses '+label+' without changing checkpoint or submitting PATCH',async()=>{
+  const f=technicalRecoveryFixture({stage,unsigned:false});mutate(f);
+  const before=structuredClone(f.journal);
+  await assert.rejects(verifyRr006StageEvidence(f),code);
+  assert.deepEqual(f.journal,before);
+  assert.ok(f.calls.every(c=>c.method==='GET'));
+ });
+}
