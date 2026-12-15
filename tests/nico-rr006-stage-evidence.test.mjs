@@ -10,12 +10,13 @@ const bucket='gcf-v2-sources-904932511564-asia-northeast1',t=x=>'2026-12-13T10:0
 const stageNames=['getPartnerPublishedTabs','getOwnerPartnerTabPublication','setOwnerPartnerTabPublication',
  'getPartnerPublishedOptionalTab','getVerifiedJointCountRanking','listHubPartnerCounts','getPartnerWorkspace',
  'submitPartnerWorkspaceCounts','correctHubPartnerCounts','submitPartnerWorkspaceCounts','correctHubPartnerCounts'];
-function fixture({stage=2,unsigned=false}={}){
+function fixture({stage=2,unsigned=false,managed=false}={}){
  const combined=stage>=4&&stage<=9;
  const name=stageNames[stage-1],target=root+'/functions/'+name,service=root+'/services/'+name.toLowerCase();
  const beforeBytes=Buffer.from('isolated original archive'),afterBytes=combined?Buffer.from('isolated approved replacement archive'):Buffer.from(beforeBytes);
  const beforeSource={bucket,object:name+'/function-source.zip',generation:'100'};
- const afterSource={bucket,object:combined?'approved/fixture.zip':beforeSource.object,generation:'200'};
+ const afterSource={bucket,object:combined&&!managed?'approved/fixture.zip':beforeSource.object,generation:'200'};
+ const plannedSource=managed&&combined?{bucket,object:'approved/fixture.zip',generation:'150'}:afterSource;
  const build=root+'/builds/679bb2b3-141c-489d-be3e-ee2426d6c952',revision=name.toLowerCase()+'-00002-fixture';
  const imageId=name.toLowerCase(),image=`${region}-docker.pkg.dev/${project}/gcf-artifacts/${imageId}@sha256:${'a'.repeat(64)}`;
  const before={name:target,state:'ACTIVE',environment:'GEN_2',updateTime:t('00'),
@@ -27,7 +28,7 @@ function fixture({stage=2,unsigned=false}={}){
  fn.buildConfig.source.storageSource=structuredClone(afterSource);fn.buildConfig.sourceProvenance.resolvedStorageSource=structuredClone(afterSource);
  const names=stageNames.map(n=>root+'/functions/'+n);
  const steps=names.map((n,i)=>({name:n,kind:i>=3&&i<=8?'combined':'flags',forward:{flags:{ENABLED:'enabled'},
-  ...(i>=3&&i<=8?{source:structuredClone(afterSource),sha256:sha256(afterBytes)}:{})}}));
+  ...(i>=3&&i<=8?{source:structuredClone(plannedSource),sha256:sha256(afterBytes)}:{})}}));
  const plan={project,stages:steps},bundle={plan,planHash:fingerprint(plan)},step=steps[stage-1];
  const other=Array.from({length:23},(_,i)=>({name:root+'/functions/isolatedFixture'+i,state:'ACTIVE'}));
  const normalize=structuredClone(before);delete normalize.updateTime;delete normalize.serviceConfig.revision;delete normalize.buildConfig.build;
@@ -62,13 +63,15 @@ function fixture({stage=2,unsigned=false}={}){
   registry:{name:root+'/repositories/gcf-artifacts/dockerImages/'+imageId+'@'+image.split('@')[1],uri:image,uploadTime:t('03')},
   revision:{name:service+'/revisions/'+revision,containers:[{image}],createTime:t('06')}};
  const calls=[],counts={},archives=new Map([[fingerprint(beforeSource),beforeBytes],[fingerprint(afterSource),afterBytes]]);
+ if(managed&&combined)archives.set(fingerprint(plannedSource),afterBytes);
  const f={bundle,journal,context,dossier,records,calls,counts,archives,later:{}};
  f.request=async(method,address,body,bytes)=>{
   assert.equal(method,'GET');assert.equal(body,undefined);calls.push({method,address,bytes});
   const u=new URL(address);
   if(u.hostname==='storage.googleapis.com'){
    if(!u.pathname.includes('/o/'))return {projectNumber:'904932511564',iamConfiguration:{publicAccessPrevention:'enforced',uniformBucketLevelAccess:{enabled:true}}};
-   const pin=[dossier.archives.before,dossier.archives.after].find(p=>p.source.generation===u.searchParams.get('generation')&&
+   const pin=[dossier.archives.before,dossier.archives.after,
+    ...(managed&&combined?[{source:plannedSource,bytes:afterBytes.length}]:[])].find(p=>p.source.generation===u.searchParams.get('generation')&&
     u.pathname.endsWith('/o/'+encodeURIComponent(p.source.object)));
    assert.ok(pin,'unexpected source URL');
    const value=archives.get(fingerprint(pin.source));
@@ -216,4 +219,30 @@ test('structured observer remains distinct from an execution verification result
  const result=await observeRr006StageEvidence(fixture());
  assert.equal(result.state,'OBSERVED_STRUCTURED');assert.equal(result.releaseAuthorized,false);
  assert.notEqual(result.state,'EVIDENCE_MATCHED');
+});
+
+// GCF managed copies have a different object name from the immutable approved pin.
+for(let stage=4;stage<=9;stage++)for(const unsigned of [false,true])
+ test('managed copy stage '+stage+' / '+(unsigned?'unsigned':'structured'),async()=>{
+  const f=fixture({stage,unsigned,managed:true}),before=structuredClone(f.journal);
+  const result=await verifyRr006StageEvidence(f);
+  assert.equal(result.state,'EVIDENCE_MATCHED');assert.equal(result.stage,stage);
+  assert.deepEqual(f.journal,before);
+  assert.equal(f.calls.filter(c=>c.bytes===true).length,3);
+ });
+for(const [label,mutate] of [
+ ['wrong function path',f=>f.dossier.archives.after.source.object='getPartnerWorkspace/function-source.zip'],
+ ['arbitrary alias',f=>f.dossier.archives.after.source.object='arbitrary.zip'],
+ ['generation equal to approved',f=>f.dossier.archives.after.source.generation='150'],
+ ['generation regressed',f=>f.dossier.archives.after.source.generation='99'],
+ ['archive digest mismatch',f=>f.dossier.archives.after.sha256='0'.repeat(64)],
+])test('managed copy rejects '+label,async()=>{
+ const f=fixture({stage:4,managed:true});mutate(f);
+ await assert.rejects(verifyRr006StageEvidence(f),/PLANNED_ARCHIVE_MISMATCH/);
+ assert.equal(f.calls.length,0);
+});
+test('managed copy must fetch and compare immutable approved bytes',async()=>{
+ const f=fixture({stage:4,managed:true});
+ f.archives.set(fingerprint(f.bundle.plan.stages[3].forward.source),Buffer.from('bad approved archive'));
+ await assert.rejects(verifyRr006StageEvidence(f),/ARCHIVE_BYTES_MISMATCH/);
 });
