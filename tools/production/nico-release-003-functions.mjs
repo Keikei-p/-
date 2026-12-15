@@ -106,6 +106,13 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
     (freshAttempt ? paidCostPlan(approval,count,true) :
       cost.mode === undefined && cost.approvedCeiling <= 500 || paidCostPlan(approval,count)),
     'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+  // RR006 only: the authenticated uncapped Owner policy does not expire on invoice age.
+  // Keep the original invoice/report hashes, reserve, zero complimentary minutes,
+  // nonfuture observation time and all operation-specific authorizations intact.
+  const historicalInvoiceAllowed = freshAttempt && count===11 &&
+    budgetAuthorizationMode(cost)==='uncapped' && ownerBudgetMatches(approval,approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256) &&
+    cost.mode==='paid-no-free-minutes' && cost.freeTier===undefined &&
+    Array.isArray(cost.stages) && cost.stages.every(s=>s.forwardFreeMinutes===0&&s.rollbackFreeMinutes===0);
   // Use zero complimentary minutes unless a fresh account-level allocation covers the plan.
   const floor = minutes => Math.ceil((60-minutes) * 0.006 * cost.usdJpy * (1+cost.taxRate));
   const free = item=>[item.forwardFreeMinutes ?? 0,item.rollbackFreeMinutes ?? 0];
@@ -120,7 +127,7 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
       otherForward:cost.otherForward,otherRollback:cost.otherRollback,incurred:cost.incurred,ceiling:cost.approvedCeiling,budgetAuthorization:cost.budgetAuthorization
     }).reserve:cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback)) <= cost.remainingWithRollback &&
     hashPattern.test(cost.billingEvidenceSha256) && Date.now()-Date.parse(cost.asOf) >= 0 &&
-    Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
+    (historicalInvoiceAllowed || Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000), 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
   const usedFree = cost.stages.flatMap(free).reduce((total,value)=>total+value,0);
   check(usedFree === 0 || cost.freeTier?.pool === 'e2-standard-2-default' &&
     Number.isInteger(cost.freeTier.confirmedAvailable) && cost.freeTier.confirmedAvailable >= usedFree &&
