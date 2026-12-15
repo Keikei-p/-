@@ -2,7 +2,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {fingerprint} from '../tools/hosting/nico-release-003.mjs';
-import {readRecoveryLineageAuthorities,matchesApprovedSource,readOwnerFunctionsApproval,matchesHistoricalRr006Stage2Policy} from '../tools/production/nico-release-003-functions.mjs';
+import {readRecoveryLineageAuthorities,matchesApprovedSource,readOwnerFunctionsApproval,matchesHistoricalRr006Stage2Policy,matchesHistoricalRr006Stage3Policy} from '../tools/production/nico-release-003-functions.mjs';
 
 function fixture(){
  const d={schema:'nico-rr006-stage-dossier-v1',stage:2,target:'target',generation:'123',claimId:'claim',
@@ -183,5 +183,48 @@ test('only the exact already-committed RR006 Stage2 policy survives a reviewed r
  ]){
   const altered=structuredClone(args);altered[key][field]=value;
   assert.equal(matchesHistoricalRr006Stage2Policy(altered),false,key+'.'+field);
+ }
+});
+
+
+test('only the exact committed RR006 Stage3 authority survives the reviewed runner change',()=>{
+ const fixedMain='628dc40bd39433cc6462292e1da65826191f06d3';
+ const journal={attemptBindingSha256:'a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c',
+  planHash:'5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'};
+ const entry={stage:3,ownerCommentId:'7725546453',
+  target:'projects/sales-management-cc116/locations/asia-northeast1/functions/setOwnerPartnerTabPublication',
+  codeRevision:'7ac4558a1392c4f1d552723671f6de7ed45348ba',
+  designReviewSha256:'243872fd08cd127754efc8e88bb5f299922f3aac0c4db210f1871325aecadb99',
+  dossierSha256:'b3b7c5b08d7ac2a48437d9f682de31860a0b01ad68a00b3f9f6116655a763fa0',
+  provenanceMode:'unsigned-reviewed',stageReviewSha256:'af6dc9be8348459dfb8675ca32cdfcf9fed47b59134f355a773d24e0474f3d3d'};
+ const stageRecovery={fixedMain,codeRevision:entry.codeRevision,designReviewSha256:entry.designReviewSha256,
+  dossierSha256:entry.dossierSha256,recoveryPr:851,explicitRiskAccepted:true,
+  residualRisk:'unsigned-source-to-image-same-build-window-upload-not-excluded',
+  costPlanSha256:'d21fed2fe2b6401c32228995ab6f504a3a93fe04ecc3e77eb4288490f72c8654',
+  independentReviewSha256:entry.stageReviewSha256};
+ const owner={operation:'functions-apply',previousOperatorStopped:true,independentReview:'PASS',
+  attemptBindingSha256:journal.attemptBindingSha256,evidenceSha256:entry.dossierSha256,
+  generation:'1797313861422518',claimId:'c34a3a9b-97b0-4857-8083-314cca62357c',
+  journalSha256:'cd3af69b31cd9439b972ade647cb601231d754621262f4b6ba1148039edbcf7e'};
+ const policy={fixedMain,codeRevision:'1708326acb0fd04adb580482292d6cb92e8963ce',
+  designReviewSha256:'b2f36a2ee80b87d41d517d18fbe9122a8b36b21c30121e7c9cf86c0e6f4cd575'};
+ const args={journal,entry,stageRecovery,policy,owner};
+ assert.equal(matchesHistoricalRr006Stage3Policy(args),true);
+ // These are unit fixtures for an already committed checkpoint, not approval.
+ for(const [key,value] of Object.entries(args))for(const field of Object.keys(value)){
+  const altered=structuredClone(args);altered[key][field]='invalid';
+  assert.equal(matchesHistoricalRr006Stage3Policy(altered),false,key+'.'+field);
+ }
+ for(const [key,field,value] of [
+  ['entry','stage',4],['entry','ownerCommentId','7720735129'],
+  ['entry','provenanceMode','unsigned-owner-accepted'],
+  ['stageRecovery','mode','owner-accepted-functions-only-v1'],
+  ['stageRecovery','ownerRiskAcceptanceSha256','f'.repeat(64)],
+  ['stageRecovery','explicitRiskAccepted',false],
+  ['owner','previousOperatorStopped',false],['owner','independentReview','NOT_PERFORMED'],
+  ['policy','codeRevision',entry.codeRevision]
+ ]){
+  const altered=structuredClone(args);altered[key][field]=value;
+  assert.equal(matchesHistoricalRr006Stage3Policy(altered),false,key+'.'+field);
  }
 });
