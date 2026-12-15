@@ -969,6 +969,26 @@ export function matchesApprovedSource({fn,expected,target,sourceStage,journal,au
 // Historical stage decisions are authenticated from their original Owner
 // comments, never from mutable journal fields. Their current cost authority is
 // checked separately by validateFreshApproval immediately before each write.
+// The already-committed RR006 stage-2 checkpoint predates the invoice-age
+// policy update. Only its exact authenticated historic decision can survive
+// a reviewed runner revision change; no other lineage can use this exception.
+export function matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy}){
+  return policy?.fixedMain==='628dc40bd39433cc6462292e1da65826191f06d3'&&
+    r?.fixedMain===policy.fixedMain&&
+    /^[a-f0-9]{40}$/.test(policy.codeRevision??'')&&hashPattern.test(policy.designReviewSha256??'')&&
+    policy.codeRevision!==r.codeRevision&&
+    journal.attemptBindingSha256==='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c'&&
+    journal.planHash==='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'&&
+    entry.stage===2&&entry.ownerCommentId==='7720735129'&&
+    entry.target===prefix+'/functions/getOwnerPartnerTabPublication'&&
+    entry.codeRevision==='201e149f92723713afe18c420cdb7842c4e44063'&&
+    r.codeRevision===entry.codeRevision&&
+    entry.designReviewSha256==='8e16fef646b92a01210da0fc132a906fce692b55ba3de993dc7547226d2d367f'&&
+    r.designReviewSha256===entry.designReviewSha256&&
+    entry.dossierSha256==='cff815962ac3698683cd579cd4f34541aae971e2a6bb683927c77f33e3ab37fa'&&
+    r.dossierSha256===entry.dossierSha256;
+}
+
 export async function readRecoveryLineageAuthorities(journal,approval,readOwner=getApproval){
   const result={},policy=approval?.recoveryCompatibility;
   check(Array.isArray(journal.sourceLineage??[]),'RECOVERY_LINEAGE_INVALID');
@@ -980,8 +1000,10 @@ export async function readRecoveryLineageAuthorities(journal,approval,readOwner=
     check(owner.operation==='functions-apply'&&owner.previousOperatorStopped===true&&
       owner.generation===d?.generation&&owner.claimId===d.claimId&&owner.journalSha256===d.journalSha256&&
       owner.evidenceSha256===fingerprint(d)&&r?.schema==='nico-rr006-stage-recovery-authorization-v1'&&
-      r.fixedMain===policy.fixedMain&&r.codeRevision===policy.codeRevision&&
-      r.designReviewSha256===policy.designReviewSha256&&r.dossierSha256===fingerprint(d)&&
+      r.fixedMain===policy.fixedMain&&
+      (r.codeRevision===policy.codeRevision&&r.designReviewSha256===policy.designReviewSha256||
+       matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy}))&&
+      r.dossierSha256===fingerprint(d)&&
       entry.dossierSha256===r.dossierSha256&&entry.codeRevision===r.codeRevision&&
       entry.designReviewSha256===r.designReviewSha256&&d.stage===entry.stage&&d.target===entry.target&&
       d.planHash===journal.planHash&&d.binding===journal.attemptBindingSha256,
