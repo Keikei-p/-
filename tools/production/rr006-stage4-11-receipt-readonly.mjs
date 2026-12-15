@@ -64,9 +64,58 @@ export function checkpointExpectation(held,bundle,fingerprint){
   nextFunction:n===11?null:bundle.plan.stages[n].name.split('/').at(-1)});
 }
 
+// Optional early check of all six combined stages' immutable source and rollback
+// archives. No live journal or Stage 3 receipt is needed. Cache only within one
+// invocation, by exact bucket/object/generation AND digest. Never create objects.
+// The production runner still revalidates the selected stage just before PATCH.
+export async function inspectUpcomingArchives(bundle,request,sha256){
+ const bucket='gcf-v2-sources-904932511564-asia-northeast1';
+ const prefix='https://storage.googleapis.com/storage/v1/b/'+bucket;
+ check(bundle?.planHash===PLAN&&bundle.plan?.stages?.length===11,'ARCHIVE_PLAN_SCOPE_INVALID');
+ const items=[],unique=new Map();
+ for(let stage=4;stage<=9;stage++){
+  const step=bundle.plan.stages[stage-1];
+  check(step.kind==='combined','ARCHIVE_STAGE_KIND_INVALID');
+  for(const direction of ['forward','reverse']){
+   const pin=step[direction],source=pin?.source;
+   check(source?.bucket===bucket&&typeof source.object==='string'&&source.object.length>0&&
+    !/[\\x00-\\x1f\\x7f]/.test(source.object)&&typeof source.generation==='string'&&idPattern.test(source.generation)&&
+    shaPattern.test(pin.sha256??''),'ARCHIVE_PIN_INVALID');
+   const key=JSON.stringify([source.bucket,source.object,source.generation]);
+   check(!unique.has(key)||unique.get(key).sha256===pin.sha256,'ARCHIVE_PIN_DIGEST_CONFLICT');
+   unique.set(key,pin);items.push({stage,direction,key});
+  }
+ }
+ const info=await request('GET',prefix);
+ check(String(info.projectNumber)==='904932511564'&&info.iamConfiguration?.publicAccessPrevention==='enforced'&&
+  info.iamConfiguration?.uniformBucketLevelAccess?.enabled===true,'PRIVATE_STORAGE_UNVERIFIED');
+ const outcomes=new Map();
+ for(const [key,pin] of unique){
+  const {object,generation}=pin.source;
+  const address=prefix+'/o/'+encodeURIComponent(object)+'?generation='+generation;
+  let code='VERIFIED';
+  try{
+   const m=await request('GET',address);
+   if(m?.bucket!==bucket||m.name!==object||String(m.generation)!==generation||
+    !Number.isSafeInteger(Number(m.size))||Number(m.size)<=0||Number(m.size)>=20*1024*1024) code='METADATA_MISMATCH';
+   else{
+    const bytes=await request('GET',address+'&alt=media',undefined,true);
+    if(!Buffer.isBuffer(bytes)||bytes.length!==Number(m.size)||sha256(bytes)!==pin.sha256)code='BYTES_MISMATCH';
+   }
+  }catch(e){
+   // Report each independently pinned archive once; no automatic retry.
+   code=/^FUNCTION_API_GET_[0-9]{3}$/.test(e?.message??'')?e.message:'READ_UNVERIFIED';
+  }
+  outcomes.set(key,code);
+ }
+ const stages=items.map(({stage,direction,key})=>({stage,direction,result:outcomes.get(key)}));
+ return result(stages.every(x=>x.result==='VERIFIED')?'ARCHIVES_VERIFIED':'ARCHIVE_FINDINGS',
+  {stages,uniqueArchives:unique.size,scope:'fixed archive availability and bytes only',fullDeploymentPreflight:false});
+}
+
 async function main(){
- const [repoArg,approvalId]=process.argv.slice(2);
- check(process.argv.length===4&&isAbsolute(repoArg??'')&&idPattern.test(approvalId??''),'REVIEWED_REPO_AND_EXISTING_APPROVAL_ID_REQUIRED');
+ const [repoArg,approvalId,mode]=process.argv.slice(2);
+ check((process.argv.length===4||process.argv.length===5&&mode==='--archives')&&isAbsolute(repoArg??'')&&idPattern.test(approvalId??''),'REVIEWED_REPO_AND_EXISTING_APPROVAL_ID_REQUIRED');
  const root=realpathSync(repoArg);
  const env={...process.env,GIT_OPTIONAL_LOCKS:'0'};
  for(const k of Object.keys(env))if(/^(NODE_OPTIONS|NODE_PATH|GIT_(?!OPTIONAL_LOCKS$).*|GH_HOST)$/i.test(k))delete env[k];
@@ -93,6 +142,11 @@ async function main(){
  const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await f.readCompatibleHostingEvidence(request,approval);
  h.bindOwnerBudget(approval,initialJournal,gh);
  const auth={approval,bundle,reportBytes,billingBytes,recoveryDesignBytes,reviewedPr};
+ if(mode==='--archives'){
+  f.validateFreshApproval({...auth,journal:initialJournal});
+  console.log(JSON.stringify(await inspectUpcomingArchives(bundle,request,h.sha256)));
+  return;
+ }
  const coordinator=f.freshReleaseCoordinator(request,bundle,initialJournal);
  const held=await coordinator.read();
  f.validateFreshApproval({...auth,journal:held.state.journal});
