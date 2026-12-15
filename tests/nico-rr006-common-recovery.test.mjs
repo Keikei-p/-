@@ -248,3 +248,39 @@ test('unknown profile and cross-profile expected digest are rejected',()=>{
  assert.throws(()=>reviewedToolProfile(officeProfileDigest,homeProfileDigest),/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
  assert.equal(reviewedToolProfile(homeProfileDigest,homeProfileDigest),reviewedToolProfile(homeProfileDigest));
 });
+
+// Exact historical Stage4/5 approvals remain bound to their original immutable
+// decisions; tests use the reported historical pins, not newly issued approvals.
+import {matchesHistoricalRr006Stage45Policy} from '../tools/production/nico-release-003-functions.mjs';
+const historical45Cases=[
+ [4,'7727690924','getPartnerPublishedOptionalTab','a87e5d45a45aa7f2ac734466f917b25426f85ce97468375b82b1dd8ddd13e957','0ed4a4337e9a7bfbc9b95cb0be45a44bd0adb778edcf3000efcf67aecd2be662','1797318809723774','4c14a556-c21c-49ec-b259-ca1ea09f83d0','0c274a17f1955fb0c40f14759340dba0cd8cca7d640721966803cc816d10e637'],
+ [5,'7728495119','getVerifiedJointCountRanking','a30450205ae5cb65763e960c8a22dfeac89a88c577c559f489dd2046fece9753','c3c6fcbd56984f512243dadec35f336c5d724a759b3d14daf8977458d4bafbda','1797322539587323','25f2cd50-5504-464e-b7ab-336990bced05','26053e42edb75728c0d75c33c29f70d673fd36ac5f0580d7c4be98789632f0b3']
+];
+function historical45Fixture([stage,ownerCommentId,name,dossierSha256,review,generation,claimId,journalSha256]){
+ const fixedMain='628dc40bd39433cc6462292e1da65826191f06d3',codeRevision='ba777d2205dd00c57a30b0d26226e43ec658741f',
+  designReviewSha256='0fc3ebec0a7dbfa496bc406e9e4defb0dbeaceb0dbdf05cd4797f9dc82e6d2e3',
+  attemptBindingSha256='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c';
+ return {
+  journal:{attemptBindingSha256,planHash:'5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'},
+  policy:{fixedMain,codeRevision:'a'.repeat(40),designReviewSha256:'b'.repeat(64)},
+  entry:{stage,ownerCommentId,target:'projects/sales-management-cc116/locations/asia-northeast1/functions/'+name,codeRevision,designReviewSha256,dossierSha256,provenanceMode:'unsigned-reviewed',stageReviewSha256:review},
+  stageRecovery:{fixedMain,codeRevision,designReviewSha256,dossierSha256,independentReviewSha256:review,recoveryPr:851,explicitRiskAccepted:true,residualRisk:'unsigned-source-to-image-same-build-window-upload-not-excluded',costPlanSha256:'d21fed2fe2b6401c32228995ab6f504a3a93fe04ecc3e77eb4288490f72c8654'},
+  owner:{operation:'functions-apply',previousOperatorStopped:true,independentReview:'PASS',attemptBindingSha256,evidenceSha256:dossierSha256,generation,claimId,journalSha256}
+ };
+}
+const historical45Mutations=[
+ ['stage',f=>f.entry.stage=6],['comment',f=>f.entry.ownerCommentId='123'],['target',f=>f.entry.target='other'],['head',f=>f.stageRecovery.codeRevision='0'.repeat(40)],
+ ['design',f=>f.entry.designReviewSha256='0'.repeat(64)],['dossier',f=>f.stageRecovery.dossierSha256='0'.repeat(64)],['stage review',f=>f.stageRecovery.independentReviewSha256='0'.repeat(64)],
+ ['binding',f=>f.journal.attemptBindingSha256='0'.repeat(64)],['plan',f=>f.journal.planHash='0'.repeat(64)],['cost',f=>f.stageRecovery.costPlanSha256='0'.repeat(64)],
+ ['generation',f=>f.owner.generation='1'],['claim',f=>f.owner.claimId='other'],['journal',f=>f.owner.journalSha256='0'.repeat(64)],
+ ['risk',f=>f.stageRecovery.explicitRiskAccepted=false],['operator',f=>f.owner.previousOperatorStopped=false],['mode',f=>f.stageRecovery.mode='other'],
+ ['unchanged revision',f=>f.policy.codeRevision=f.stageRecovery.codeRevision],['fixed main',f=>f.policy.fixedMain='0'.repeat(40)]
+];
+for(const row of historical45Cases){
+ test('exact checkpointed RR006 Stage'+row[0]+' historic decision survives a reviewed revision change',()=>{
+  assert.equal(matchesHistoricalRr006Stage45Policy(historical45Fixture(row)),true);
+ });
+ for(const [name,mutate] of historical45Mutations)test('historic Stage'+row[0]+' rejects changed '+name,()=>{
+  const f=historical45Fixture(row);mutate(f);assert.equal(matchesHistoricalRr006Stage45Policy(f),false);
+ });
+}
