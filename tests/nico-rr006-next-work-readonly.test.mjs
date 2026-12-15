@@ -80,6 +80,8 @@ test('Stage 11 is a flag-only individual correction step after writer exposure',
   assert.equal(result.writerExposure.individualWriterAlreadyExposed, true);
   assert.equal(result.writerExposure.legacySourceRollbackForbidden, true);
   assert.equal(result.technicalEvidence.exactBeforeAndAfterArchiveBytesMustMatch, true);
+  assert.equal(result.technicalEvidence.sourceObjectIdentityMustBePreserved, true);
+  assert.equal(result.technicalEvidence.sourceGenerationMustNotRegress, true);
 });
 
 test('Final hosting is prepared only after all eleven Functions checkpoints and final receipt', () => {
