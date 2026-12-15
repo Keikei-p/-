@@ -3,8 +3,10 @@
 import {createHash} from 'node:crypto';
 const project='sales-management-cc116';
 const prefix='asia-northeast1-docker.pkg.dev/'+project+'/gcf-artifacts/';
-const base='https://containeranalysis.googleapis.com/v1/projects/'+project+'/occurrences';
-export async function discoverBuildProvenance({image,request}){
+const root='https://containeranalysis.googleapis.com/v1/projects/'+project;
+export async function discoverBuildProvenance({image,request,scope='global'}){
+ if(!['global','asia-northeast1'].includes(scope))throw Error('UNSUPPORTED_PROVENANCE_SCOPE');
+ const base=root+(scope==='global'?'':'/locations/asia-northeast1')+'/occurrences';
  if(typeof image!=='string'||!image.startsWith(prefix)||
  !/^[a-z0-9_./-]+@sha256:[a-f0-9]{64}$/.test(image.slice(prefix.length))||
  image.includes('..')||typeof request!=='function')throw Error('EXACT_IMMUTABLE_IMAGE_REQUIRED');
@@ -25,17 +27,36 @@ export async function discoverBuildProvenance({image,request}){
     (response.occurrences!==undefined&&!Array.isArray(response.occurrences))||
     (response.nextPageToken!==undefined&&typeof response.nextPageToken!=='string'))
    return result('INVALID_METADATA_RESPONSE');
+  if(response.unreachable!==undefined&&(!Array.isArray(response.unreachable)||response.unreachable.length))
+   return result('INCOMPLETE_METADATA_REGIONS');
   pages.push(response);
   for(const row of response.occurrences??[]){
    if(row?.kind!=='BUILD'||row.resourceUri!==uri||typeof row.name!=='string'||
-    !row.name.startsWith('projects/'+project+'/occurrences/'))
+    ![ 'projects/'+project+'/occurrences/', 'projects/'+project+'/locations/asia-northeast1/occurrences/' ].some(p=>row.name.startsWith(p)&&/^[a-zA-Z0-9_-]+$/.test(row.name.slice(p.length))))
     return result('METADATA_SCOPE_MISMATCH');
    if(candidates.some(c=>c.name===row.name))return result('DUPLICATE_OCCURRENCE_STOP');
    candidates.push({name:row.name,hasBuildMetadata:!!row.build,
+    hasSignedEnvelope:typeof row.envelope?.payload==='string'&&row.envelope.payload.length>0&&Array.isArray(row.envelope.signatures)&&row.envelope.signatures.some(x=>typeof x?.keyid==='string'&&x.keyid.length>0&&typeof x.sig==='string'&&x.sig.length>0),
     rawSha256:createHash('sha256').update(JSON.stringify(row)).digest('hex')});
   }
   token=response.nextPageToken??'';
  }while(token);
  return result(candidates.length?'CANDIDATES_REQUIRE_CRYPTOGRAPHIC_AND_SOURCE_VERIFICATION':'NO_BUILD_OCCURRENCE_FOUND',
   {image,candidates,pageCount:pages.length});
+}
+
+// The legacy global and regional endpoints are advisory alternatives. Do not
+// repeat a successful positive lookup; do not turn a failed/partial lookup
+// into proof of absence or a release condition.
+export async function discoverAvailableBuildProvenance(input){
+ const global=await discoverBuildProvenance({...input,scope:'global'});
+ if(global.state==='CANDIDATES_REQUIRE_CRYPTOGRAPHIC_AND_SOURCE_VERIFICATION')
+  return {...global,checkedScopes:['global']};
+ const regional=await discoverBuildProvenance({...input,scope:'asia-northeast1'});
+ if(regional.state==='CANDIDATES_REQUIRE_CRYPTOGRAPHIC_AND_SOURCE_VERIFICATION')
+  return {...regional,checkedScopes:['global','asia-northeast1'],globalState:global.state};
+ const bothEmpty=global.state==='NO_BUILD_OCCURRENCE_FOUND'&&regional.state==='NO_BUILD_OCCURRENCE_FOUND';
+ return {state:bothEmpty?'NO_BUILD_OCCURRENCE_FOUND':'PROVENANCE_DISCOVERY_INCOMPLETE',
+  checkedScopes:['global','asia-northeast1'],globalState:global.state,regionalState:regional.state,
+  releaseAuthorized:false,writes:0,signatureVerified:false,residualRiskCleared:false};
 }
