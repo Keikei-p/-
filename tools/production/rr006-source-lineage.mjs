@@ -20,6 +20,20 @@ const validSource=s=>s!==null&&typeof s==='object'&&!Array.isArray(s)&&
  typeof s.generation==='string'&&/^[1-9]\d*$/.test(s.generation);
 const sameSource=(a,b)=>validSource(a)&&validSource(b)&&a.bucket===b.bucket&&a.object===b.object&&a.generation===b.generation;
 
+// A GCF-managed copy may change the object name, but only to the exact
+// per-function source path for a fixed combined stage. This checks location
+// only; the observer must separately compare generation-pinned archive bytes,
+// official operation/build/revision/image, configuration, and authority.
+export function matchesManagedCopyLocation({target,sourceStage,expectedSource,liveSource}){
+ const scope=stages[target];
+ return !!scope&&scope.sourceStage===sourceStage&&sourceStage>=4&&sourceStage<=9&&
+  validSource(expectedSource)&&validSource(liveSource)&&
+  expectedSource.bucket===liveSource.bucket&&
+  expectedSource.object!==liveSource.object&&
+  liveSource.object===target.slice(root.length)+'/function-source.zip'&&
+  BigInt(liveSource.generation)>BigInt(expectedSource.generation);
+}
+
 // This guard proves only that a live source still denotes the planned archive.
 // It grants no checkpoint or deployment authority. authorization must come from
 // the retained, approved common-recovery audit, not from the entry being tested.
@@ -32,7 +46,8 @@ export function matchesRr006PlannedSource({expectedSource,expectedSha256,target,
  const validStage=scope&&(stage===scope.stage||stage===sourceStage&&sourceStage===scope.sourceStage);
  if(!validStage||sourceStage!==scope.sourceStage||e?.stage!==stage||e.target!==target||
   !validSource(e.priorSource)||!sameSource(e.plannedSource,expectedSource)||!sameSource(e.currentSource,liveSource)||
-  expectedSource.bucket!==e.currentSource.bucket||expectedSource.object!==e.currentSource.object||
+  expectedSource.bucket!==e.currentSource.bucket||
+  (expectedSource.object!==e.currentSource.object&&!matchesManagedCopyLocation({target,sourceStage,expectedSource,liveSource}))||
   BigInt(e.currentSource.generation)<=BigInt(expectedSource.generation)||e.archiveSha256!==expectedSha256||
   !hash.test(e.dossierSha256??'')||e.dossierSha256!==a?.dossierSha256||
   !commit.test(e.codeRevision??'')||e.codeRevision!==a?.codeRevision||
@@ -48,6 +63,11 @@ export function matchesRr006PlannedSource({expectedSource,expectedSha256,target,
  // separately adopted lineage from the earlier combined source stage.
  const combined=stage>=4&&stage<=9;
  if(!combined&&(d.archives.before.sha256!==expectedSha256||d.archives.before.bytes!==d.archives.after.bytes))return false;
+ // A later flags-only recovery may retain the adopted managed path, but
+ // cannot introduce a new object or regress the managed generation.
+ if(expectedSource.object!==liveSource.object&&
+  (combined?(e.priorSource.object===liveSource.object&&BigInt(liveSource.generation)<=BigInt(e.priorSource.generation)):
+   e.priorSource.object!==liveSource.object||BigInt(liveSource.generation)<BigInt(e.priorSource.generation)))return false;
  if(['unsigned-reviewed','unsigned-owner-accepted'].includes(e.provenanceMode))return d.provenancePolicy==='unsigned-reviewed'&&
   (e.provenanceMode==='unsigned-owner-accepted'?a.provenanceMode===e.provenanceMode:a.provenanceMode===undefined||a.provenanceMode===e.provenanceMode)&&
   hash.test(e.stageReviewSha256??'')&&e.stageReviewSha256===a.stageReviewSha256;
