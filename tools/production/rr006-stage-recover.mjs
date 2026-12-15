@@ -15,6 +15,10 @@ const root=realpathSync(fileURLToPath(new URL('../../',import.meta.url)));
 // Insert only a separately authenticated manifest digest in a reviewed revision.
 // No environment value or response from gh can authorize its own executable.
 const reviewedManifestSha256='b68eea2d7bd0cccf14e255cc03d7ab1916d72b193f306bb45ebfb9d181494adc';
+// Draft alternate host profile: activation still requires the separately reviewed
+// revision and the exact authenticated Owner release manifest. No host discovery,
+// environment-provided digest, or fallback from a failed executable check.
+const homeManifestSha256='a28a4fb1042233df04bed7672f3e837eb4da8c9428dcb22334c1f3e846d76b83';
 const windowsPowerShell=Object.freeze({
  path:'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
  sha256:'95ce2acbc6cd9d7f4a22759d39a8d40fc2a53ceeecf068ef856849f0d2076961',
@@ -25,12 +29,27 @@ function matchesExecutableHash(pin,digest){
 const windowsGitCoreSha256='9bf8ee81d79f38a11eaf7799499a634c46a718e009a4a9b2b20b115804643302';
 const windowsSdkSha256='f2c139111eb3fbee0a39dd0aef132930bd626a065ee09f14ec51b40c1c119869';
 const sdkExecutableExtensions=new Set(['.py','.pyd','.exe','.dll','.zip','.pth']);
-export function validatedManifest(raw,expected=reviewedManifestSha256){
+const toolProfiles=Object.freeze({
+ [reviewedManifestSha256]:Object.freeze({gitCore:Object.freeze(['ucrt64','bin','git.exe']),gitCoreSha256:windowsGitCoreSha256,sdkSha256:windowsSdkSha256}),
+ [homeManifestSha256]:Object.freeze({gitCore:Object.freeze(['mingw64','bin','git.exe']),gitCoreSha256:'1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9',sdkSha256:windowsSdkSha256})
+});
+export function reviewedToolProfile(digest,expected){
+ check(typeof digest==='string'&&Object.hasOwn(toolProfiles,digest)&&(expected===undefined||digest===expected),'REVIEWED_COMMAND_MANIFEST_REQUIRED');
+ return toolProfiles[digest];
+}
+export function validatedManifest(raw,expected){
  const pins=JSON.parse(raw??'null');
- check(pins&&expected&&fingerprint(pins)===expected,'REVIEWED_COMMAND_MANIFEST_REQUIRED');
+ check(pins&&typeof pins==='object'&&!Array.isArray(pins),'REVIEWED_COMMAND_MANIFEST_REQUIRED');
+ const profile=reviewedToolProfile(fingerprint(pins),expected);
  for(const key of ['git','gh','gcloud']){
   verifyExecutable(pins[key]);
   if(pins[key].script)verifyExecutable(pins[key].script);
+ }
+ if(process.platform==='win32'){
+  verifyExecutable({path:join(dirname(dirname(pins.git.path)),...profile.gitCore),sha256:profile.gitCoreSha256});
+  const sdk=dirname(dirname(pins.gcloud.script?.path??''));
+  check(pins.gcloud.script?.path===join(sdk,'lib','gcloud.py')&&pins.gcloud.path===join(sdk,'platform','bundledpython','python.exe'),'TRUSTED_SDK_ENTRY_POINT_REQUIRED');
+  check(sdkDependencyFingerprint(sdk)===profile.sdkSha256,'TRUSTED_SDK_MISMATCH');
  }
  return pins;
 }
@@ -70,17 +89,18 @@ export function sdkDependencyFingerprint(sdk){
 let commandPins;
 function command(name,args){
  commandPins??=validatedManifest(process.env.NICO_TRUSTED_COMMANDS);
+ const profile=reviewedToolProfile(fingerprint(commandPins));
  const pin=commandPins?.[name],exe=verifyExecutable(pin);
  let prefix=pin.script?[verifyExecutable(pin.script)]:[];
  if(process.platform==='win32'&&name==='git'){
-  verifyExecutable({path:join(dirname(dirname(exe)),'ucrt64','bin','git.exe'),sha256:windowsGitCoreSha256});
+  verifyExecutable({path:join(dirname(dirname(exe)),...profile.gitCore),sha256:profile.gitCoreSha256});
  }
  if(process.platform==='win32'&&name==='gcloud'){
   check(prefix.length===1,'TRUSTED_SDK_ENTRY_POINT_REQUIRED');
   const sdk=dirname(dirname(prefix[0]));
   check(prefix[0]===join(sdk,'lib','gcloud.py')&&
    exe===join(sdk,'platform','bundledpython','python.exe'),'TRUSTED_SDK_ENTRY_POINT_REQUIRED');
-  check(sdkDependencyFingerprint(sdk)===windowsSdkSha256,'TRUSTED_SDK_MISMATCH');
+  check(sdkDependencyFingerprint(sdk)===profile.sdkSha256,'TRUSTED_SDK_MISMATCH');
   prefix=['-I','-S','-B',...prefix];
  }
  const env={...process.env,PATH:process.platform==='win32'?'C:\\Windows\\System32':'/usr/bin:/bin',GIT_OPTIONAL_LOCKS:'0'};
