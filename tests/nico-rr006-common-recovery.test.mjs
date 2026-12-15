@@ -2,7 +2,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {fingerprint} from '../tools/hosting/nico-release-003.mjs';
-import {readRecoveryLineageAuthorities,matchesApprovedSource,readOwnerFunctionsApproval} from '../tools/production/nico-release-003-functions.mjs';
+import {readRecoveryLineageAuthorities,matchesApprovedSource,readOwnerFunctionsApproval,matchesHistoricalRr006Stage2Policy} from '../tools/production/nico-release-003-functions.mjs';
 
 function fixture(){
  const d={schema:'nico-rr006-stage-dossier-v1',stage:2,target:'target',generation:'123',claimId:'claim',
@@ -156,3 +156,32 @@ test('private independent rejects public bucket and altered bytes',async()=>{
  const g=independent('handoff');g.pin.sha256='0'.repeat(64);await assert.rejects(g.read(),/HASH_MISMATCH/);
 });
 }
+
+test('only the exact already-committed RR006 Stage2 policy survives a reviewed runner update',()=>{
+ const fixedMain='628dc40bd39433cc6462292e1da65826191f06d3';
+ const journal={attemptBindingSha256:'a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c',
+  planHash:'5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'};
+ const entry={stage:2,ownerCommentId:'7720735129',
+  target:'projects/sales-management-cc116/locations/asia-northeast1/functions/getOwnerPartnerTabPublication',
+  codeRevision:'201e149f92723713afe18c420cdb7842c4e44063',
+  designReviewSha256:'8e16fef646b92a01210da0fc132a906fce692b55ba3de993dc7547226d2d367f',
+  dossierSha256:'cff815962ac3698683cd579cd4f34541aae971e2a6bb683927c77f33e3ab37fa'};
+ const stageRecovery={fixedMain,codeRevision:entry.codeRevision,designReviewSha256:entry.designReviewSha256,dossierSha256:entry.dossierSha256};
+ const policy={fixedMain,codeRevision:'7daa8f021d56112f18058fa22b6133fa525c35f3',
+  designReviewSha256:'72992770a63e4ff86acc38c6f1a3c0f8b1a25eba7c7b40428bd0b5c2fa843c86'};
+ const args={journal,entry,stageRecovery,policy};
+ assert.equal(matchesHistoricalRr006Stage2Policy(args),true);
+ for(const k of Object.keys(args))for(const field of Object.keys(args[k])){
+  const altered=structuredClone(args);altered[k][field]='invalid';
+  assert.equal(matchesHistoricalRr006Stage2Policy(altered),false,k+'.'+field);
+ }
+ for(const [key,field,value] of [
+  ['entry','stage',3],['entry','ownerCommentId','7720734482'],
+  ['journal','attemptBindingSha256','0'.repeat(64)],['entry','dossierSha256','0'.repeat(64)],
+  ['stageRecovery','designReviewSha256','0'.repeat(64)],
+  ['policy','codeRevision',entry.codeRevision]
+ ]){
+  const altered=structuredClone(args);altered[key][field]=value;
+  assert.equal(matchesHistoricalRr006Stage2Policy(altered),false,key+'.'+field);
+ }
+});
