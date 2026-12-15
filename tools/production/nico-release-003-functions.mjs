@@ -1382,7 +1382,17 @@ function getApproval(id) {
   return JSON.parse(comment.body.trim());
 }
 
-export async function readOwnerFunctionsApproval(comment,id,binding,kind,request){
+export function readOwnerFunctionsApproval(comment,id,binding,kind,request){
+  return readPinnedOwnerApproval(comment,id,binding,kind,request,false);
+}
+
+// Only a checkpointed lineage reader may use an immutable backup. Current
+// release/handoff approvals retain their exact-generation-only contract.
+export function readHistoricalOwnerHandoff(comment,id,binding,request){
+  return readPinnedOwnerApproval(comment,id,binding,'handoff',request,true);
+}
+
+async function readPinnedOwnerApproval(comment,id,binding,kind,request,historical){
   check(comment?.user?.login==='Keikei-p'&&comment.user.id===313776214&&
     String(comment.id)===id&&comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832',
     'OWNER_ISSUE_APPROVAL_REQUIRED');
@@ -1394,7 +1404,22 @@ export async function readOwnerFunctionsApproval(comment,id,binding,kind,request
     generationPattern.test(pin.generation)&&hashPattern.test(pin.sha256??''),'PRIVATE_OWNER_APPROVAL_PIN_REQUIRED');
   const object='nico-release-control/rr006-20261210/evidence/'+binding+'/approval-'+kind;
   await bucketPrivacy(request);
-  const bytes=await pinnedEvidenceBytes(request,object,pin);
+  let bytes;
+  try {
+    bytes=await pinnedEvidenceBytes(request,object,pin);
+  } catch(error) {
+    // A missing old generation is not permission to use the current object.
+    // Fail closed on permission, integrity, transport and all other failures.
+    if(!historical||kind!=='handoff'||error?.message!=='FUNCTION_API_GET_404')throw error;
+    const archived=object+'-history/'+id+'/'+pin.generation+'/'+pin.sha256;
+    const meta=await request('GET','https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(archived));
+    check(meta.bucket===bucket&&meta.name===archived&&generationPattern.test(String(meta.generation??''))&&
+      meta.metadata?.originalGeneration===pin.generation&&meta.metadata?.originalSha256===pin.sha256&&
+      meta.metadata?.ownerCommentId===id,'HISTORICAL_HANDOFF_ARCHIVE_METADATA_MISMATCH');
+    // Pin the backup generation for the actual byte read; the original,
+    // authenticated Owner comment still supplies the expected SHA-256.
+    bytes=await pinnedEvidenceBytes(request,archived,{generation:String(meta.generation),sha256:pin.sha256});
+  }
   const approval=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
   // Private storage is a transport, not a review-mode exemption. Both modes
   // still require the exact Owner comment, generation, hash and downstream validators.
@@ -1584,11 +1609,12 @@ async function compatibleCli(args){
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const token=operatorToken();
   const readOnly=functionTransport(token,false);
-  const readOwner=(id,kind)=>{
+  const readOwner=(id,kind,historical=false)=>{
     check(/^[1-9]\d*$/.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
     const comment=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
       {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}));
-    return readOwnerFunctionsApproval(comment,id,initialJournal.attemptBindingSha256,kind,readOnly);
+    return historical?readHistoricalOwnerHandoff(comment,id,initialJournal.attemptBindingSha256,readOnly):
+      readOwnerFunctionsApproval(comment,id,initialJournal.attemptBindingSha256,kind,readOnly);
   };
   const approval=await readOwner(approvalId,'release');
   check(!isOwnerFunctionsApproval(approval)||['functions-apply','functions-rollback'].includes(operation),
@@ -1608,7 +1634,7 @@ async function compatibleCli(args){
   validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
   authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
-    id=>readOwner(id,'handoff'));
+    id=>readOwner(id,'handoff',true));
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
   if(operation==='hosting-verify-rollback'){
     check(rest.length===5&&generationPattern.test(generation),'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
