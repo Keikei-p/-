@@ -14,6 +14,7 @@ export const recoveryCheckoutAllowedFiles=Object.freeze([
  'tests/nico-rr006-stage-evidence.test.mjs','tests/nico-rr006-common-recovery.test.mjs','tests/nico-rr006-release-assist.test.mjs',
  'tools/production/rr006-recovery-policy.mjs','tools/production/rr006-source-lineage.mjs','tools/production/rr006-recovery-checkout.mjs',
  'tests/nico-rr006-recovery-policy.test.mjs','tests/nico-rr006-source-lineage.test.mjs','tests/nico-rr006-recovery-checkout.test.mjs',
+ 'tests/nico-rr006-handoff-archive.test.mjs',
  'docs/RR006_COMMON_RECOVERY.md','tools/hosting/nico-release-003.mjs',
  'tests/nico-fresh-release-attempt-binding.test.mjs','tests/fixtures/rr006-technical-recovery.mjs',
  '.github/workflows/nico-shared-hosting-release-003.yml'
