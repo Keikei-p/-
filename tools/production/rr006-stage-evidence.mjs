@@ -1,4 +1,5 @@
 import {ownerFunctionsMode,stageAcceptanceDigest} from './rr006-recovery-policy.mjs';
+import {matchesManagedCopyLocation} from './rr006-source-lineage.mjs';
 import {fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
 
 export const rr006EvidenceFixedMain='628dc40bd39433cc6462292e1da65826191f06d3';
@@ -47,7 +48,9 @@ export function validateRr006StageDossier({bundle,journal,context,dossier:d}){
    d.archives[k].bytes>0&&d.archives[k].bytes<=20*1024*1024), 'STAGE_EVIDENCE_SOURCE_PIN_MISMATCH');
  if(step.kind==='combined'){
   check(objectPin(step.forward.source)&&d.archives.after.source.bucket===step.forward.source.bucket&&
-   d.archives.after.source.object===step.forward.source.object&&
+   (d.archives.after.source.object===step.forward.source.object||
+    (matchesManagedCopyLocation({target:d.target,sourceStage:stage,expectedSource:step.forward.source,liveSource:d.archives.after.source})&&
+     (p.priorSource.object!==d.archives.after.source.object||BigInt(d.archives.after.source.generation)>BigInt(p.priorSource.generation))))&&
    BigInt(d.archives.after.source.generation)>=BigInt(step.forward.source.generation)&&d.archives.after.sha256===step.forward.sha256,
    'STAGE_EVIDENCE_PLANNED_ARCHIVE_MISMATCH');
  }else{
