@@ -185,3 +185,9 @@ test('append generations without replacing a partial collection or observation',
  assert.equal(fs.readFileSync(join(previous,'partial.json'),'utf8'),'keep');
  assert.throws(()=>reserveObservation(fresh,'../other'),/INVALID_EVIDENCE_GENERATION/);
 });
+
+test('accepts only the exact historical handoff archive test path',()=>{
+ const x=setup();x.gitValues.set('diff --name-only '+fixed+' '+head,'tests/nico-rr006-handoff-archive.test.mjs');
+ assert.equal(validateRecoveryCheckout(x.args),x.prior);
+});
+reject('rejects a neighboring unreviewed historical handoff test path',x=>x.gitValues.set('diff --name-only '+fixed+' '+head,'tests/nico-rr006-handoff-archive-other.test.mjs'),/CHECKOUT_SCOPE_CHANGED/);
