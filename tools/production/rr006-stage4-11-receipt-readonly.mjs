@@ -79,7 +79,7 @@ export async function inspectUpcomingArchives(bundle,request,sha256){
   for(const direction of ['forward','reverse']){
    const pin=step[direction],source=pin?.source;
    check(source?.bucket===bucket&&typeof source.object==='string'&&source.object.length>0&&
-    !/[\\x00-\\x1f\\x7f]/.test(source.object)&&typeof source.generation==='string'&&idPattern.test(source.generation)&&
+    !Array.from(source.object).some(ch=>ch.codePointAt(0)<32||ch.codePointAt(0)===127)&&typeof source.generation==='string'&&idPattern.test(source.generation)&&
     shaPattern.test(pin.sha256??''),'ARCHIVE_PIN_INVALID');
    const key=JSON.stringify([source.bucket,source.object,source.generation]);
    check(!unique.has(key)||unique.get(key).sha256===pin.sha256,'ARCHIVE_PIN_DIGEST_CONFLICT');
