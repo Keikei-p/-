@@ -75,3 +75,42 @@ test('Owner-accepted unsigned lineage must match the authenticated provenance mo
  f.authorization.provenanceMode='unsigned-owner-accepted';assert.equal(matchesRr006PlannedSource(f),true);
  f.lineage.provenanceMode='unsigned-reviewed';assert.equal(matchesRr006PlannedSource(f),false);
 });
+
+function managedFixture(stage=10){
+ const f=fixture(stage);
+ if(stage===4){f.stage=4;f.sourceStage=4;f.target=root+'getPartnerPublishedOptionalTab';}
+ const prior={...f.expectedSource,object:f.target.slice(root.length)+'/function-source.zip',generation:'175'};
+ f.liveSource={...prior,generation:'200'};
+ const d=f.authorization.dossier;
+ d.stage=f.stage;d.target=f.target;d.archives.before.source=structuredClone(prior);
+ if(stage===4)d.archives.before.sha256='1'.repeat(64);
+ d.archives.after.source=structuredClone(f.liveSource);
+ Object.assign(f.lineage,{stage:f.stage,target:f.target,priorSource:structuredClone(prior),currentSource:structuredClone(f.liveSource),dossierSha256:fingerprint(d)});
+ f.authorization.dossierSha256=f.lineage.dossierSha256;
+ return f;
+}
+for(const stage of [4,10,11])test('authenticated managed source lineage '+stage,()=>{
+ const f=managedFixture(stage);assert.equal(matchesRr006PlannedSource(f),true);
+});
+test('managed source lineage rejects a different function even with rebound evidence',()=>{
+ const f=managedFixture(4);
+ f.liveSource.object='getPartnerWorkspace/function-source.zip';
+ f.lineage.currentSource=structuredClone(f.liveSource);
+ f.authorization.dossier.archives.after.source=structuredClone(f.liveSource);
+ f.lineage.dossierSha256=f.authorization.dossierSha256=fingerprint(f.authorization.dossier);
+ assert.equal(matchesRr006PlannedSource(f),false);
+});
+test('managed flags lineage cannot introduce a new object',()=>{
+ const f=managedFixture(10);
+ f.lineage.priorSource.object='approved/fixed-archive.zip';
+ f.authorization.dossier.archives.before.source=structuredClone(f.lineage.priorSource);
+ f.lineage.dossierSha256=f.authorization.dossierSha256=fingerprint(f.authorization.dossier);
+ assert.equal(matchesRr006PlannedSource(f),false);
+});
+test('managed source lineage cannot move backwards from the prior managed generation',()=>{
+ const f=managedFixture(4);
+ f.liveSource.generation='170';f.lineage.currentSource=structuredClone(f.liveSource);
+ f.authorization.dossier.archives.after.source=structuredClone(f.liveSource);
+ f.lineage.dossierSha256=f.authorization.dossierSha256=fingerprint(f.authorization.dossier);
+ assert.equal(matchesRr006PlannedSource(f),false);
+});
