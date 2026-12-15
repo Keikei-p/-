@@ -11,6 +11,7 @@ on:
       - 'tools/readonly-backup/backup.test.mjs'
       - 'tools/production/Verify-NicoFixedArchives003.ps1'
       - 'tools/production/Invoke-NicoRelease003.ps1'
+      - 'tools/production/Invoke-NicoRR006Stages6To11.ps1'
       - 'tests/nico-release-003*'
       - 'tests/nico-fresh-release-attempt-binding.test.mjs'
       - '.github/workflows/nico-shared-hosting-release-003.yml'
@@ -68,7 +69,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($file in @('tools/production/Invoke-NicoRelease003.ps1','tools/production/Verify-NicoFixedArchives003.ps1')) {
+          foreach ($file in @('tools/production/Invoke-NicoRelease003.ps1','tools/production/Verify-NicoFixedArchives003.ps1','tools/production/Invoke-NicoRR006Stages6To11.ps1')) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $file), [ref]$tokens, [ref]$errors)
