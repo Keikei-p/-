@@ -1,0 +1,117 @@
+// Optional GET-only operator aid. Run OUTSIDE the fixed recovery checkout:
+// node rr006-stage4-11-receipt-readonly.mjs <absolute reviewed checkout> <existing Owner release comment ID>
+// No approval creation, journal writes, apply invocation or fabricated business receipt.
+import {execFileSync} from 'node:child_process';
+import {realpathSync} from 'node:fs';
+import {isAbsolute,resolve,join} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+const HEAD='7ac4558a1392c4f1d552723671f6de7ed45348ba';
+const PLAN='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f';
+const BIND='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c';
+const ISSUE='https://api.github.com/repos/Keikei-p/-/issues/832';
+const REPO='repos/Keikei-p/-';
+const legacy=['legacySaveAfterCompatibility','legacyCorrectionAfterCompatibility','compatibleReadersAndRankings'];
+const idPattern=/^[1-9][0-9]*$/;
+const check=(ok,code)=>{if(!ok)throw Error(code);};
+const result=(action,details={})=>({action,...details,releaseAuthorized:false,writes:0});
+const owner=c=>c?.user?.login==='Keikei-p'&&c.user.id===313776214&&c.issue_url===ISSUE&&idPattern.test(String(c.id));
+const shaPattern=/^[a-f0-9]{64}$/;
+
+// The actual production checkBusiness is injected, not reimplemented.
+// Only exact authenticated Owner issue comments are candidates.
+export function selectExistingReceipt(comments,expected,checkBusiness){
+ check(Array.isArray(comments)&&typeof checkBusiness==='function'&&expected?.planHash===PLAN&&
+  Number.isInteger(expected.stage)&&expected.stage>=3&&expected.stage<=11&&
+  typeof expected.revision==='string'&&expected.revision.length>0&&
+  shaPattern.test(expected.inventorySha256??'')&&Number.isFinite(Date.parse(expected.checkpointAt)),
+ 'RECEIPT_EXPECTATION_INVALID');
+ const accepted=new Map();
+ for(const c of comments){
+  if(!owner(c)||typeof c.body!=='string')continue;
+  let receipt;
+  try{receipt=JSON.parse(c.body.trim());}catch{continue;}
+  if(receipt?.stage!==expected.stage)continue;
+  try{checkBusiness(receipt,expected);}catch(e){
+   if(e?.message!=='PREVIOUS_STAGE_AUTHENTICATED_BUSINESS_EVIDENCE_REQUIRED')throw e;
+   continue;
+  }
+  if(expected.stage===9&&!legacy.every(k=>receipt.checks?.[k]==='PASS'))continue;
+  // Identical text duplicates are safe to select deterministically; distinct
+  // passing receipts are left to the operator, not silently chosen.
+  const body=c.body.trim(),id=String(c.id),prior=accepted.get(body);
+  if(!prior||BigInt(id)>BigInt(prior))accepted.set(body,id);
+ }
+ if(accepted.size===0)return result('AUTHENTICATED_RECEIPT_REQUIRED',{stage:expected.stage});
+ if(accepted.size>1)return result('MULTIPLE_VALID_RECEIPTS_REVIEW',{stage:expected.stage,commentIds:[...accepted.values()]});
+ return result('EXISTING_RECEIPT_FOUND',{stage:expected.stage,commentId:[...accepted.values()][0]});
+}
+
+export function checkpointExpectation(held,bundle,fingerprint){
+ const s=held?.state,j=s?.journal,n=j?.done?.length;
+ check(bundle?.planHash===PLAN&&j?.planHash===PLAN&&s?.binding===BIND&&j?.attemptBindingSha256===BIND&&
+  typeof held.generation==='string'&&idPattern.test(held.generation),'CHECKPOINT_BINDING_INVALID');
+ if(s.phase!=='idle'||s.claim!==null||j.pending)return result('RECONCILE_EXISTING_CLAIM');
+ if(j.rules?.state!=='RULES_VERIFIED'||j.hosting)return result('STOP_RULES_OR_HOSTING');
+ if(!Number.isInteger(n)||n<3||n>11)return result('OUTSIDE_STAGE4_11_SCOPE',{completed:n});
+ if(!Array.isArray(j.attemptedStages)||j.attemptedStages.some(x=>x.direction==='rollback'||(x.direction==='apply'&&x.stage===n+1)))
+  return result('STOP_ATTEMPT_HISTORY');
+ if((n>=10)!==(j.individualWriterExposed===true))return result('STOP_WRITER_EXPOSURE');
+ const expected={planHash:PLAN,stage:n,revision:j.done[n-1]?.proof?.revision,
+  checkpointAt:j.checkpointAt,inventorySha256:fingerprint(j.inventory)};
+ check(typeof expected.revision==='string'&&expected.revision.length>0&&Number.isFinite(Date.parse(expected.checkpointAt))&&
+  shaPattern.test(expected.inventorySha256),'CHECKPOINT_RECEIPT_FIELDS_INVALID');
+ return result('CHECK_RECEIPT',{expected,generation:held.generation,nextStage:n===11?null:n+1,
+  nextFunction:n===11?null:bundle.plan.stages[n].name.split('/').at(-1)});
+}
+
+async function main(){
+ const [repoArg,approvalId]=process.argv.slice(2);
+ check(process.argv.length===4&&isAbsolute(repoArg??'')&&idPattern.test(approvalId??''),'REVIEWED_REPO_AND_EXISTING_APPROVAL_ID_REQUIRED');
+ const root=realpathSync(repoArg);
+ const env={...process.env,GIT_OPTIONAL_LOCKS:'0'};
+ for(const k of Object.keys(env))if(/^(NODE_OPTIONS|NODE_PATH|GIT_(?!OPTIONAL_LOCKS$).*|GH_HOST)$/i.test(k))delete env[k];
+ const cmd=(exe,args,extra={})=>execFileSync(exe,args,{cwd:root,env,encoding:'utf8',timeout:90000,maxBuffer:64*1024*1024,windowsHide:true,stdio:['ignore','pipe','ignore'],...extra}).trim();
+ const git=(...args)=>cmd('git',['-c','core.fsmonitor=false',...args]);
+ const gh=endpoint=>JSON.parse(cmd('gh',['api',endpoint]));
+ // Before importing any repository code, require the exact reviewed tree.
+ check(git('rev-parse','HEAD')===HEAD&&resolve(git('rev-parse','--show-toplevel'))===resolve(root)&&
+  git('status','--porcelain','--untracked-files=all','--ignored')==='','REVIEWED_CLEAN_CHECKOUT_REQUIRED');
+ const entries=git('ls-files','-v','-z').split('\0');
+ check(entries.pop()===''&&entries.length>0&&entries.every(x=>x.startsWith('H ')),'HIDDEN_INDEX_ENTRIES');
+ const load=rel=>import(pathToFileURL(join(root,rel)).href);
+ const f=await load('tools/production/nico-release-003-functions.mjs');
+ const h=await load('tools/hosting/nico-release-003.mjs');
+ const c=await load('tools/production/rr006-recovery-checkout.mjs');
+ const token=cmd(process.platform==='win32'?'gcloud.cmd':'gcloud',['auth','application-default','print-access-token','--quiet'],{shell:process.platform==='win32'});
+ check(token.length>30&&!/\s/.test(token),'OPERATOR_ADC_REQUIRED');
+ const transport=f.functionTransport(token,false,false);
+ const request=(method,...args)=>{check(method==='GET','WRITE_BLOCKED');return transport(method,...args);};
+ const readOwner=id=>gh(REPO+'/issues/comments/'+id);
+ const approval=await f.readOwnerFunctionsApproval(readOwner(approvalId),approvalId,BIND,'release',request);
+ check(approval.recoveryCompatibility?.codeRevision===HEAD,'RELEASE_PIN_NOT_CURRENT_HEAD');
+ const reviewedPr=c.validateRecoveryCheckout({root,policy:approval.recoveryCompatibility,releaseApproval:approval,git,gh});
+ const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await f.readCompatibleHostingEvidence(request,approval);
+ h.bindOwnerBudget(approval,initialJournal,gh);
+ const auth={approval,bundle,reportBytes,billingBytes,recoveryDesignBytes,reviewedPr};
+ const coordinator=f.freshReleaseCoordinator(request,bundle,initialJournal);
+ const held=await coordinator.read();
+ f.validateFreshApproval({...auth,journal:held.state.journal});
+ const next=checkpointExpectation(held,bundle,h.fingerprint);
+ if(next.action!=='CHECK_RECEIPT'){console.log(JSON.stringify(next));return;}
+ await f.readRecoveryLineageAuthorities(held.state.journal,approval,id=>f.readOwnerFunctionsApproval(readOwner(id),id,BIND,'handoff',request));
+ // The exact existing issue, all pages, never POST. No comment bodies printed.
+ const pages=JSON.parse(cmd('gh',['api',REPO+'/issues/832/comments?per_page=100','--paginate','--slurp']));
+ check(Array.isArray(pages)&&pages.every(Array.isArray),'ISSUE_COMMENTS_INCOMPLETE');
+ let selected=selectExistingReceipt(pages.flat(),next.expected,f.checkBusiness);
+ if(selected.action==='EXISTING_RECEIPT_FOUND'){
+  const id=selected.commentId,original=pages.flat().find(x=>String(x.id)===id),fresh=readOwner(id);
+  check(original?.body===fresh.body&&String(fresh.id)===id,'RECEIPT_CHANGED_STOP');
+  selected=selectExistingReceipt([fresh],next.expected,f.checkBusiness);
+ }
+ const after=await coordinator.read();
+ check(after.generation===held.generation&&h.fingerprint(after.state)===h.fingerprint(held.state),'JOURNAL_MOVED_STOP');
+ console.log(JSON.stringify({...selected,generation:next.generation,checkpoint:next.expected,nextStage:next.nextStage,
+  nextFunction:next.nextFunction,existingReleaseCommentId:approvalId,fullDeploymentPreflight:false}));
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))
+ main().catch(e=>{console.error('STOP '+(/^[A-Z0-9_]{1,100}$/.test(e?.message??'')?e.message:'READ_ONLY_PREFLIGHT_UNVERIFIED'));process.exitCode=1;});
