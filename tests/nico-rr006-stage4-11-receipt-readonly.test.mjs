@@ -399,3 +399,37 @@ test('busy claim, absent receipt, distinct receipts and optional baseline findin
  assert.equal(operatorNextAction(cases[0][0]).repeatDeploy,false);
  assert.equal(operatorNextAction(cases[0][0]).reuseExistingEvidence,true);
 });
+
+
+// Compile the actual two embedded modules, without invoking the Windows
+// wrapper, network, approval writes or the official deployment runner.
+import {readFileSync as readStageWrapper} from 'node:fs';
+import {spawnSync as checkStageModule} from 'node:child_process';
+const batchSource=readStageWrapper(new URL('../tools/production/Invoke-NicoRR006Stages6To11.ps1',import.meta.url),'utf8');
+const embeddedBatch=[...batchSource.matchAll(/@'\r?\n([\s\S]*?)\r?\n'@/g)].map(m=>m[1]);
+test('reusable stages 6–11 wrapper embedded Node modules parse without cloud calls',()=>{
+ assert.equal(embeddedBatch.length,2);
+ for(const code of embeddedBatch){
+  const r=checkStageModule(process.execPath,['--check','--input-type=module'],{input:code,encoding:'utf8',timeout:10000});
+  assert.equal(r.status,0,r.stderr);
+ }
+});
+test('common stage wrapper routes 6–11 to one apply, pending observation or completed stop and refuses invalid transitions',()=>{
+ const code=embeddedBatch[0].slice(embeddedBatch[0].indexOf('function stageRoute('),embeddedBatch[0].indexOf('async function main(){'));
+ const route=new Function('names','ck',code+';return stageRoute')(names,(v,m)=>{if(!v)throw Error(m)});
+ for(let stage=6;stage<=11;stage++){
+  const fresh=()=>held(stage-1);
+  assert.equal(route(fresh(),stage),'READY');
+  const complete=held(stage);assert.equal(route(complete,stage),'ALREADY_COMPLETE');
+  const pending=fresh();pending.state.phase='running';pending.state.claim={operation:'functions-apply',id:'fixture'};
+  pending.state.journal.pending={index:stage-1,direction:'apply',name:names[stage-1]};
+  assert.equal(route(pending,stage),'PENDING_OBSERVATION_REQUIRED');
+  pending.state.journal.pending.name='wrong';assert.throws(()=>route(pending,stage),/OTHER_CLAIM_STOP/);
+  const attempted=fresh();attempted.state.journal.attemptedStages.push({direction:'apply',stage});
+  assert.throws(()=>route(attempted,stage),/PREDECESSOR_OR_ATTEMPT_STOP/);
+  const rolled=fresh();rolled.state.journal.attemptedStages.push({direction:'rollback',stage:2});
+  assert.throws(()=>route(rolled,stage),/STAGE_SCOPE_OR_JOURNAL_STOP/);
+  const exposed=fresh();exposed.state.journal.individualWriterExposed=stage!==11;
+  assert.throws(()=>route(exposed,stage),/WRITER_EXPOSURE_STOP/);
+ }
+});
