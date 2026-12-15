@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {realpathSync} from 'node:fs';
 import {isAbsolute,resolve,join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-const HEAD='7ac4558a1392c4f1d552723671f6de7ed45348ba';
+const HEAD='ba777d2205dd00c57a30b0d26226e43ec658741f';
 const PLAN='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f';
 const BIND='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c';
 const ISSUE='https://api.github.com/repos/Keikei-p/-/issues/832';
@@ -202,6 +202,21 @@ export async function inspectStageBaseline({held,bundle,approval,authorization,r
   archiveAvailabilityChecked:false,fullDeploymentPreflight:false});
 }
 
+// Return one actionable next step from authenticated checks. Advisory only;
+// no new release condition and never interpret an observation as completion.
+export function operatorNextAction(next,selected,baseline=null){
+ if(next?.action!=='CHECK_RECEIPT')return result(next?.action==='RECONCILE_EXISTING_CLAIM'?'RESUME_EXISTING_CLAIM':'STOP_AND_INSPECT',{
+  reason:next?.action??'STATUS_UNVERIFIED',reuseExistingEvidence:true,repeatDeploy:false});
+ if(baseline&&baseline.action!=='BASELINE_OBSERVED')return result('RESOLVE_BASELINE_FINDINGS',{reason:baseline.action,repeatDeploy:false});
+ if(selected?.action==='MULTIPLE_VALID_RECEIPTS_REVIEW')return result('SELECT_EXISTING_RECEIPT',{commentIds:selected.commentIds,repeatBusinessTest:false});
+ if(selected?.action==='AUTHENTICATED_RECEIPT_REQUIRED')return result('CAPTURE_MISSING_BUSINESS_RECEIPT',{stage:next.expected.stage});
+ if(selected?.action!=='EXISTING_RECEIPT_FOUND'||!idPattern.test(selected.commentId??'')||selected.stage!==next.expected.stage)
+  return result('STOP_AND_INSPECT',{reason:'RECEIPT_UNVERIFIED',repeatDeploy:false});
+ if(next.nextStage===null)return result('PREPARE_EXISTING_FINAL_HOSTING_GATE',{receiptId:selected.commentId,repeatBusinessTest:false});
+ return result('USE_EXISTING_STAGE_RUNNER',{stage:next.nextStage,name:next.nextFunction,receiptId:selected.commentId,generation:next.generation,
+  confirmation:'CONFIRM_NICO_FUNCTION_STAGE '+next.nextStage+' '+next.nextFunction+' '+PLAN,repeatBusinessTest:false});
+}
+
 async function main(){
  const [repoArg,approvalId,mode]=process.argv.slice(2);
  check((process.argv.length===4||process.argv.length===5&&['--archives','--baseline'].includes(mode))&&isAbsolute(repoArg??'')&&idPattern.test(approvalId??''),'REVIEWED_REPO_AND_EXISTING_APPROVAL_ID_REQUIRED');
@@ -240,7 +255,7 @@ async function main(){
  const held=await coordinator.read();
  f.validateFreshApproval({...auth,journal:held.state.journal});
  const next=checkpointExpectation(held,bundle,h.fingerprint);
- if(next.action!=='CHECK_RECEIPT'){console.log(JSON.stringify(next));return;}
+ if(next.action!=='CHECK_RECEIPT'){console.log(JSON.stringify({...next,nextAction:operatorNextAction(next)}));return;}
  const lineageAuthorities=await f.readRecoveryLineageAuthorities(held.state.journal,approval,id=>f.readOwnerFunctionsApproval(readOwner(id),id,BIND,'handoff',request));
  const baseline=mode==='--baseline'?await inspectStageBaseline({held,bundle,approval,authorization:{...auth,lineageAuthorities},request,fingerprint:h.fingerprint,validators:f}):null;
  // The exact existing issue, all pages, never POST. No comment bodies printed.
@@ -255,7 +270,7 @@ async function main(){
  const after=await coordinator.read();
  check(after.generation===held.generation&&h.fingerprint(after.state)===h.fingerprint(held.state),'JOURNAL_MOVED_STOP');
  console.log(JSON.stringify({...selected,generation:next.generation,checkpoint:next.expected,nextStage:next.nextStage,
-  nextFunction:next.nextFunction,existingReleaseCommentId:approvalId,...(baseline?{baseline}:{}),fullDeploymentPreflight:false}));
+  nextFunction:next.nextFunction,existingReleaseCommentId:approvalId,...(baseline?{baseline}:{}),nextAction:operatorNextAction(next,selected,baseline),fullDeploymentPreflight:false}));
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))
  main().catch(e=>{console.error('STOP '+(/^[A-Z0-9_]{1,100}$/.test(e?.message??'')?e.message:'READ_ONLY_PREFLIGHT_UNVERIFIED'));process.exitCode=1;});
