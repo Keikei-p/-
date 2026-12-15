@@ -2,8 +2,8 @@ import test from 'node:test';
 import {technicalRecoveryFixture} from './fixtures/rr006-technical-recovery.mjs';
 import {verifyRr006StageEvidence} from '../tools/production/rr006-stage-evidence.mjs';
 import assert from 'node:assert/strict';
-import {selectExistingReceipt,checkpointExpectation,inspectUpcomingArchives} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
-import {checkBusiness} from '../tools/production/nico-release-003-functions.mjs';
+import {selectExistingReceipt,checkpointExpectation,inspectUpcomingArchives,inspectStageBaseline} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
+import {checkBusiness,lock,patchFor,matchesApprovedSource,rulesPlanHash} from '../tools/production/nico-release-003-functions.mjs';
 import {fingerprint,sha256} from '../tools/hosting/nico-release-003.mjs';
 
 const PLAN='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f';
@@ -272,4 +272,95 @@ test('continuous rehearsal stops at stage 10 on changed writer archive bytes wit
  assert.deepEqual(r.progress,[4,5,6,7,8,9]);assert.equal(r.stopped,10);
  assert.equal(r.j.done.length,9);assert.equal(r.j.individualWriterExposed,false);
  assert.equal(r.history.at(-1).inventorySha256,fingerprint(r.j.inventory));
+});
+
+function baselineFixture(stage=4){
+ const b=structuredClone(bundle),h=held(stage-1),j=h.state.journal;
+ const root='projects/'+lock.project+'/locations/'+lock.region,mutation='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
+ const image='fixture@sha256:'+'a'.repeat(64),build=root+'/builds/fixture';
+ const source={bucket:lock.bucket,object:'fixture/archive.zip',generation:'100'};
+ for(let i=0;i<11;i++){
+  const step=b.plan.stages[i];step.kind=i>=3&&i<=8?'combined':'flags';
+  step.forward={flags:i>=9?{[mutation]:'enabled'}:{ENABLED:'enabled',...(i>=5?{[mutation]:'disabled'}:{})}};
+  step.reverse={flags:i>=9?{[mutation]:'disabled'}:{ENABLED:'disabled',...(i>=5?{[mutation]:null}:{})}};
+  if(step.kind==='combined')Object.assign(step.forward,{source:structuredClone(source),sha256:'a'.repeat(64)});
+ }
+ const rows=lock.functionNames.map(name=>{
+  const done=b.plan.stages.slice(0,stage-1).filter(s=>s.name===name);
+  const pending=b.plan.stages[stage-1];
+  const flags=Object.assign({KEEP:'private-fixture-value'},pending.name===name?pending.reverse.flags:{},...done.map(s=>s.forward.flags));
+  return {name,state:'ACTIVE',environment:'GEN_2',serviceConfig:{service:root+'/services/'+name.split('/').at(-1).toLowerCase(),
+   revision:'fixture-00001',environmentVariables:flags},buildConfig:{build,source:{storageSource:structuredClone(source)},
+    sourceProvenance:{resolvedStorageSource:structuredClone(source)}}};
+ });
+ const hashRows=()=>Object.fromEntries(rows.map(row=>[row.name,fingerprint(row)]));
+ j.inventory=hashRows();
+ for(const saved of j.done)saved.proof={revision:'fixture-00001',image,build,trafficPercent:100};
+ const proof='b'.repeat(64),appliedRuleset='fixture-ruleset';
+ Object.assign(j.rules,{rulesPlanHash,functionsPlanSha256:PLAN,appliedRuleset,proofSha256:proof});
+ const approval={rulesCutover:{appliedRuleset,authenticatedPostCutover:{evidenceSha256:proof}}};
+ const control={rulesFail:false,trafficTarget:null,lateDrift:false,duplicate:false},calls=[];
+ let reads=0;
+ const request=async(method,address)=>{
+  assert.equal(method,'GET');calls.push(address);
+  if(address.includes('/locations/-/functions')){
+   reads++;
+   const out=structuredClone(rows);
+   if(control.lateDrift&&reads===2)out[0].state='FAILED';
+   if(control.duplicate)out[1]=structuredClone(out[0]);
+   return {functions:out};
+  }
+  const fn=rows.find(x=>address.includes('/'+x.serviceConfig.service));
+  assert.ok(fn,'unknown URL');
+  if(address.includes('/revisions/'))return {containers:[{image}]};
+  return {latestReadyRevision:fn.serviceConfig.service+'/revisions/'+fn.serviceConfig.revision,
+   trafficStatuses:[{revision:fn.serviceConfig.revision,percent:control.trafficTarget===fn.name?99:100}]};
+ };
+ const validators={lock,patchFor,matchesApprovedSource,rulesPlanHash,
+  verifyActivationRules:async()=>{if(control.rulesFail)throw Error('RULES_RELEASE_CHANGED_SINCE_CHECKPOINT');}};
+ return {args:{held:h,bundle:b,approval,authorization:{lineageAuthorities:{}},request,fingerprint,validators},rows,control,calls,hashRows};
+}
+test('pre-claim baseline observes all eight remaining stages without a mutation or environment disclosure',async()=>{
+ for(let stage=4;stage<=11;stage++){
+  const f=baselineFixture(stage),before=structuredClone(f.args.held);
+  const r=await inspectStageBaseline(f.args);
+  assert.equal(r.action,'BASELINE_OBSERVED',JSON.stringify(r));
+  assert.equal(r.stage,stage);assert.equal(r.writes,0);assert.equal(r.releaseAuthorized,false);
+  assert.equal(r.fullDeploymentPreflight,false);assert.equal(r.archiveAvailabilityChecked,false);
+  assert.ok(!JSON.stringify(r).includes('private-fixture-value'));
+  assert.deepEqual(f.args.held,before);
+ }
+});
+test('pre-claim baseline lists inventory, flag, Rules and runtime problems without a PATCH',async()=>{
+ const f=baselineFixture(4),target=f.args.bundle.plan.stages[3].name,fn=f.rows.find(x=>x.name===target);
+ fn.serviceConfig.environmentVariables.ENABLED='changed';f.control.rulesFail=true;f.control.trafficTarget=target;
+ const r=await inspectStageBaseline(f.args);
+ assert.equal(r.action,'BASELINE_FINDINGS');
+ for(const code of ['FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT','FLAG_STAGE_BASELINE_CHANGED','RULES_RELEASE_CHANGED_SINCE_CHECKPOINT','FUNCTION_TRAFFIC_UNVERIFIED'])
+  assert.ok(r.findings.some(x=>x.code===code),JSON.stringify(r));
+ assert.equal(r.writes,0);
+});
+test('pre-claim baseline rejects late inventory drift and duplicate records',async()=>{
+ const f=baselineFixture(5);f.control.lateDrift=true;
+ assert.ok((await inspectStageBaseline(f.args)).findings.some(x=>x.code==='FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH'));
+ const g=baselineFixture(5);g.control.duplicate=true;
+ assert.ok((await inspectStageBaseline(g.args)).findings.some(x=>x.code==='FUNCTION_INVENTORY_CHANGED'));
+});
+test('stage ten and eleven baseline reuses actual source lineage validator and checks previous runtime proof',async()=>{
+ for(const stage of [10,11]){
+  const f=baselineFixture(stage),target=f.args.bundle.plan.stages[5].name,fn=f.rows.find(x=>x.name===target);
+  fn.buildConfig.source.storageSource.generation='101';fn.buildConfig.sourceProvenance.resolvedStorageSource.generation='101';
+  f.args.held.state.journal.inventory=f.hashRows();
+  f.args.held.state.journal.done[5].proof.revision='changed-proof';
+  const r=await inspectStageBaseline(f.args);
+  assert.equal(r.action,'BASELINE_FINDINGS');
+  for(const code of ['COMPATIBLE_ACTIVATION_SOURCE_OR_FLAGS_UNVERIFIED','COMPATIBLE_ACTIVATION_RUNTIME_UNVERIFIED'])
+   assert.ok(r.findings.some(x=>x.code===code),JSON.stringify(r));
+ }
+});
+test('pending claim or stage outside this helper scope cannot trigger baseline cloud reads',async()=>{
+ const f=baselineFixture(4);f.args.held.state.phase='running';
+ assert.equal((await inspectStageBaseline(f.args)).action,'RECONCILE_EXISTING_CLAIM');assert.equal(f.calls.length,0);
+ const g=baselineFixture(4);g.args.held=held(2);
+ assert.equal((await inspectStageBaseline(g.args)).action,'OUTSIDE_STAGE4_11_SCOPE');assert.equal(g.calls.length,0);
 });
