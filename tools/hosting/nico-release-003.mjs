@@ -456,12 +456,13 @@ async function main() {
     for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
     requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
       'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
-    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities}=await import('../production/nico-release-003-functions.mjs');
+    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities,readHistoricalOwnerHandoff}=await import('../production/nico-release-003-functions.mjs');
     const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
     const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
     bindOwnerBudget(approval,initialJournal,gh);
-    const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval);
+    const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
+      id=>readHistoricalOwnerHandoff(gh('repos/Keikei-p/-/issues/comments/'+id),id,initialJournal.attemptBindingSha256,functionRequest));
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
       authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
     console.log(JSON.stringify(result));
