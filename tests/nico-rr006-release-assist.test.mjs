@@ -44,3 +44,17 @@ test('live status reader only invokes bounded status, and pending blocks preview
  assert.equal(calls,1);assert.equal(previewNextRelease(actual,inputs).reason,'RECONCILE_EXISTING_CLAIM');
  assert.throws(()=>readLatestStatus(inputs,()=>'{"generation":"bad"}'),/UNVERIFIED_STATUS/);
 });
+
+test('stage 3 preview uses the owner publication writer and keeps Stage 2 receipt separate',()=>{
+ const stage2={...status,completed:2,generation:'1797301548910091'};
+ const r=previewNextRelease(stage2,{...inputs,previousBusinessId:'1234567890'});
+ assert.equal(r.readyToReview,true);
+ assert.equal(r.stage,3);
+ assert.equal(r.name,'setOwnerPartnerTabPublication');
+ assert.equal(r.argv[8],stage2.generation);
+ assert.equal(r.argv[9],'1234567890');
+ assert.equal(r.manualConfirmation,'CONFIRM_NICO_FUNCTION_STAGE 3 setOwnerPartnerTabPublication 5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f');
+ assert.equal(r.releaseAuthorized,false);
+ assert.equal(r.writes,0);
+ assert.ok(r.notes.some(note=>note.includes('clean recovery checkout')&&note.includes('immutable main anchor')));
+});
