@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {selectExistingReceipt,checkpointExpectation} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
+import {selectExistingReceipt,checkpointExpectation,inspectUpcomingArchives} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
 import {checkBusiness} from '../tools/production/nico-release-003-functions.mjs';
-import {fingerprint} from '../tools/hosting/nico-release-003.mjs';
+import {fingerprint,sha256} from '../tools/hosting/nico-release-003.mjs';
 
 const PLAN='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f';
 const BIND='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c';
@@ -74,4 +74,62 @@ test('wrong binding and missing checkpoint fields fail closed; Stage 3 remains s
 });
 test('unexpected error from the actual validator is not treated as an absent receipt',()=>{
  const e=expectation(3);assert.throws(()=>selectExistingReceipt([comment(receipt(e))],e,()=>{throw Error('UNEXPECTED');}),/UNEXPECTED/);
+});
+
+const bucket='gcf-v2-sources-904932511564-asia-northeast1';
+function archiveFixture(){
+ const b=structuredClone(bundle),data=new Map(),calls=[];
+ for(let stage=4;stage<=9;stage++){
+  const step=b.plan.stages[stage-1];step.kind='combined';
+  for(const direction of ['forward','reverse']){
+   // Two stages share the exact same immutable archive per direction.
+   const object='fixture/'+direction+'/'+Math.floor((stage-4)/2)+'.zip';
+   const generation=String(100+Math.floor((stage-4)/2));
+   const bytes=Buffer.from(object);
+   step[direction]={source:{bucket,object,generation},sha256:sha256(bytes)};
+   data.set(object,{generation,bytes});
+  }
+ }
+ const privacy={projectNumber:'904932511564',iamConfiguration:{publicAccessPrevention:'enforced',uniformBucketLevelAccess:{enabled:true}}};
+ const request=async(method,address,body,bytes)=>{
+  assert.equal(method,'GET');assert.equal(body,undefined);
+  calls.push(address);const url=new URL(address);
+  if(!url.pathname.includes('/o/'))return privacy;
+  const object=decodeURIComponent(url.pathname.split('/o/')[1]),item=data.get(object);
+  assert.ok(item);assert.equal(url.searchParams.get('generation'),item.generation);
+  if(item.fail)throw Error(item.fail);
+  return bytes?item.bytes:{bucket,name:object,generation:item.generation,size:item.size??String(item.bytes.length)};
+ };
+ return {b,data,calls,privacy,request};
+}
+test('all 12 forward/rollback checks for stages 4–9 reuse six exact immutable archive reads and never write',async()=>{
+ const f=archiveFixture(),before=structuredClone(f.b);
+ const r=await inspectUpcomingArchives(f.b,f.request,sha256);
+ assert.equal(r.action,'ARCHIVES_VERIFIED');assert.equal(r.uniqueArchives,6);assert.equal(r.stages.length,12);
+ assert.deepEqual([...new Set(r.stages.map(x=>x.stage))],[4,5,6,7,8,9]);
+ assert.equal(f.calls.length,13);assert.equal(r.writes,0);assert.equal(r.releaseAuthorized,false);
+ assert.deepEqual(f.b,before);
+});
+test('missing source, wrong metadata and corrupted ZIP are all listed without retry or hiding other stages',async()=>{
+ const f=archiveFixture(),items=[...f.data.values()];
+ items[0].fail='FUNCTION_API_GET_404';items[1].size='0';items[2].bytes=Buffer.from('changed');
+ const r=await inspectUpcomingArchives(f.b,f.request,sha256);
+ assert.equal(r.action,'ARCHIVE_FINDINGS');
+ for(const code of ['FUNCTION_API_GET_404','METADATA_MISMATCH','BYTES_MISMATCH','VERIFIED'])
+  assert.ok(r.stages.some(x=>x.result===code),code);
+ assert.equal(f.calls.length,11);assert.equal(r.writes,0);
+});
+test('contradictory digest for the same object generation is rejected before any cloud request',async()=>{
+ const f=archiveFixture();f.b.plan.stages[4].forward.sha256='f'.repeat(64);
+ await assert.rejects(inspectUpcomingArchives(f.b,f.request,sha256),/ARCHIVE_PIN_DIGEST_CONFLICT/);
+ assert.equal(f.calls.length,0);
+});
+test('public storage, unpinned archive, wrong stage kind and wrong plan cannot pass',async()=>{
+ const f=archiveFixture();f.privacy.iamConfiguration.publicAccessPrevention='inherited';
+ await assert.rejects(inspectUpcomingArchives(f.b,f.request,sha256),/PRIVATE_STORAGE_UNVERIFIED/);assert.equal(f.calls.length,1);
+ for(const [mutate,code] of [
+  [a=>a.b.plan.stages[3].forward.source.generation='latest',/ARCHIVE_PIN_INVALID/],
+  [a=>a.b.plan.stages[8].kind='flags',/ARCHIVE_STAGE_KIND_INVALID/],
+  [a=>a.b.planHash='b'.repeat(64),/ARCHIVE_PLAN_SCOPE_INVALID/]
+ ]){const a=archiveFixture();mutate(a);await assert.rejects(inspectUpcomingArchives(a.b,a.request,sha256),code);assert.equal(a.calls.length,0);}
 });
