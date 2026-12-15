@@ -93,11 +93,12 @@ test('CLI bootstrap stops before invoking any command without independent trust'
  assert.equal(result.status,1);
  assert.match(result.stderr,/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
 });
-test('manifest rejects substitutions and accepts exact bytes under a path with spaces',()=>{
+test('manifest rejects unregistered profiles even with caller digest; executable accepts exact bytes under a path with spaces',()=>{
  const path=join(temp(),'test fixture.exe');
  fs.writeFileSync(path,'fixture');
  const pin={path,sha256:sha256('fixture')},pins={git:pin,gh:pin,gcloud:pin};
- assert.deepEqual(validatedManifest(JSON.stringify(pins),fingerprint(pins)),pins);
+ assert.equal(verifyExecutable(pin),path);
+ assert.throws(()=>validatedManifest(JSON.stringify(pins),fingerprint(pins)),/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
  assert.throws(()=>validatedManifest('{}',fingerprint(pins)),/MANIFEST/);
  assert.throws(()=>verifyExecutable({...pin,path:'gh'}),/PIN_REQUIRED/);
  fs.writeFileSync(path,'changed');
