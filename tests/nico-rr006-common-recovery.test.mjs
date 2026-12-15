@@ -228,3 +228,23 @@ test('only the exact committed RR006 Stage3 authority survives the reviewed runn
   assert.equal(matchesHistoricalRr006Stage3Policy(altered),false,key+'.'+field);
  }
 });
+
+// Host migration must select a whole reviewed manifest, never mix profile pins.
+import {reviewedToolProfile} from '../tools/production/rr006-stage-recover.mjs';
+const officeProfileDigest='b68eea2d7bd0cccf14e255cc03d7ab1916d72b193f306bb45ebfb9d181494adc';
+const homeProfileDigest='a28a4fb1042233df04bed7672f3e837eb4da8c9428dcb22334c1f3e846d76b83';
+test('host profiles retain existing pins and select the exact home Git core',()=>{
+ const office=reviewedToolProfile(officeProfileDigest),home=reviewedToolProfile(homeProfileDigest);
+ assert.deepEqual(office.gitCore,['ucrt64','bin','git.exe']);
+ assert.equal(office.gitCoreSha256,'9bf8ee81d79f38a11eaf7799499a634c46a718e009a4a9b2b20b115804643302');
+ assert.deepEqual(home.gitCore,['mingw64','bin','git.exe']);
+ assert.equal(home.gitCoreSha256,'1a0043555d254618f2d56c936c3d9a1fbfb878bc878416a133c346bc7835eda9');
+ assert.equal(home.sdkSha256,office.sdkSha256);
+ assert.equal(Object.isFrozen(home.gitCore),true);
+});
+test('unknown profile and cross-profile expected digest are rejected',()=>{
+ for(const digest of [null,'0'.repeat(64),'__proto__','constructor']) assert.throws(()=>reviewedToolProfile(digest),/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
+ assert.throws(()=>reviewedToolProfile(homeProfileDigest,officeProfileDigest),/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
+ assert.throws(()=>reviewedToolProfile(officeProfileDigest,homeProfileDigest),/REVIEWED_COMMAND_MANIFEST_REQUIRED/);
+ assert.equal(reviewedToolProfile(homeProfileDigest,homeProfileDigest),reviewedToolProfile(homeProfileDigest));
+});
