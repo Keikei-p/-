@@ -1018,6 +1018,43 @@ export function matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:
     owner.journalSha256==='cd3af69b31cd9439b972ade647cb601231d754621262f4b6ba1148039edbcf7e';
 }
 
+// Preserve only the exact previously checkpointed Stage4/5 decisions when a
+// separately reviewed runner revision changes. Never re-authorize old writes.
+const rr006Historical45=Object.freeze({
+  4:Object.freeze({comment:'7727690924',name:'getPartnerPublishedOptionalTab',
+    dossier:'a87e5d45a45aa7f2ac734466f917b25426f85ce97468375b82b1dd8ddd13e957',
+    review:'0ed4a4337e9a7bfbc9b95cb0be45a44bd0adb778edcf3000efcf67aecd2be662',
+    generation:'1797318809723774',claim:'4c14a556-c21c-49ec-b259-ca1ea09f83d0',
+    journal:'0c274a17f1955fb0c40f14759340dba0cd8cca7d640721966803cc816d10e637'}),
+  5:Object.freeze({comment:'7728495119',name:'getVerifiedJointCountRanking',
+    dossier:'a30450205ae5cb65763e960c8a22dfeac89a88c577c559f489dd2046fece9753',
+    review:'c3c6fcbd56984f512243dadec35f336c5d724a759b3d14daf8977458d4bafbda',
+    generation:'1797322539587323',claim:'25f2cd50-5504-464e-b7ab-336990bced05',
+    journal:'26053e42edb75728c0d75c33c29f70d673fd36ac5f0580d7c4be98789632f0b3'})
+});
+export function matchesHistoricalRr006Stage45Policy({journal,entry,stageRecovery:r,policy,owner}){
+  if(!Number.isInteger(entry?.stage)||![4,5].includes(entry.stage))return false;
+  const p=rr006Historical45[entry.stage],oldHead='ba777d2205dd00c57a30b0d26226e43ec658741f',
+    oldDesign='0fc3ebec0a7dbfa496bc406e9e4defb0dbeaceb0dbdf05cd4797f9dc82e6d2e3';
+  return policy?.fixedMain==='628dc40bd39433cc6462292e1da65826191f06d3'&&
+    r?.fixedMain===policy.fixedMain&&/^[a-f0-9]{40}$/.test(policy.codeRevision??'')&&
+    hashPattern.test(policy.designReviewSha256??'')&&policy.codeRevision!==oldHead&&
+    journal.attemptBindingSha256==='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c'&&
+    journal.planHash==='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'&&
+    entry.ownerCommentId===p.comment&&entry.target===prefix+'/functions/'+p.name&&
+    entry.codeRevision===oldHead&&r.codeRevision===oldHead&&
+    entry.designReviewSha256===oldDesign&&r.designReviewSha256===oldDesign&&
+    entry.dossierSha256===p.dossier&&r.dossierSha256===p.dossier&&
+    entry.provenanceMode==='unsigned-reviewed'&&r.mode===undefined&&
+    entry.stageReviewSha256===p.review&&r.independentReviewSha256===p.review&&r.ownerRiskAcceptanceSha256===undefined&&
+    r.recoveryPr===851&&r.explicitRiskAccepted===true&&
+    r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
+    r.costPlanSha256==='d21fed2fe2b6401c32228995ab6f504a3a93fe04ecc3e77eb4288490f72c8654'&&
+    owner?.operation==='functions-apply'&&owner.previousOperatorStopped===true&&owner.independentReview==='PASS'&&
+    owner.attemptBindingSha256===journal.attemptBindingSha256&&owner.evidenceSha256===p.dossier&&
+    owner.generation===p.generation&&owner.claimId===p.claim&&owner.journalSha256===p.journal;
+}
+
 export async function readRecoveryLineageAuthorities(journal,approval,readOwner=getApproval){
   const result={},policy=approval?.recoveryCompatibility;
   check(Array.isArray(journal.sourceLineage??[]),'RECOVERY_LINEAGE_INVALID');
@@ -1032,7 +1069,8 @@ export async function readRecoveryLineageAuthorities(journal,approval,readOwner=
       r.fixedMain===policy.fixedMain&&
       (r.codeRevision===policy.codeRevision&&r.designReviewSha256===policy.designReviewSha256||
        matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy})||
-       matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:r,policy,owner}))&&
+       matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:r,policy,owner})||
+       matchesHistoricalRr006Stage45Policy({journal,entry,stageRecovery:r,policy,owner}))&&
       r.dossierSha256===fingerprint(d)&&
       entry.dossierSha256===r.dossierSha256&&entry.codeRevision===r.codeRevision&&
       entry.designReviewSha256===r.designReviewSha256&&d.stage===entry.stage&&d.target===entry.target&&
