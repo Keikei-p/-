@@ -37,7 +37,8 @@ function stageEvidence(stage, kind) {
   return {
     ...base,
     exactBeforeAndAfterArchiveBytesMustMatch: true,
-    sourceGenerationMustBePreserved: true,
+    sourceObjectIdentityMustBePreserved: true,
+    sourceGenerationMustNotRegress: true,
     newFunctionRevisionAnd100PercentTrafficMustBeVerified: true
   };
 }
@@ -53,7 +54,7 @@ export function describeNextWork(status) {
   if (!status || status.attemptBindingSha256 !== binding || status.total !== 11 ||
       !Number.isInteger(status.completed) || status.completed < 0 || status.completed > 11 ||
       !["idle", "running"].includes(status.phase) ||
-      !/^[1-9]\\d*$/.test(status.generation ?? "") ||
+      !/^[1-9]\d*$/.test(status.generation ?? "") ||
       !/^[a-f0-9]{64}$/.test(status.journalSha256 ?? "") || status.writes !== 0) {
     return result("RECHECK_STATUS");
   }
