@@ -989,6 +989,35 @@ export function matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:
     r.dossierSha256===entry.dossierSha256;
 }
 
+// The already-committed Stage3 decision predates managed-copy recovery.
+// Keep its exact authenticated historical authority, not a new approval.
+// The caller still reads the original Owner pin and checks the full dossier.
+export function matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:r,policy,owner}){
+  return policy?.fixedMain==='628dc40bd39433cc6462292e1da65826191f06d3'&&
+    r?.fixedMain===policy.fixedMain&&
+    /^[a-f0-9]{40}$/.test(policy.codeRevision??'')&&hashPattern.test(policy.designReviewSha256??'')&&
+    policy.codeRevision!==r.codeRevision&&
+    journal.attemptBindingSha256==='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c'&&
+    journal.planHash==='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'&&
+    entry.stage===3&&entry.ownerCommentId==='7725546453'&&
+    entry.target===prefix+'/functions/setOwnerPartnerTabPublication'&&
+    entry.codeRevision==='7ac4558a1392c4f1d552723671f6de7ed45348ba'&&r.codeRevision===entry.codeRevision&&
+    entry.designReviewSha256==='243872fd08cd127754efc8e88bb5f299922f3aac0c4db210f1871325aecadb99'&&
+    r.designReviewSha256===entry.designReviewSha256&&
+    entry.dossierSha256==='b3b7c5b08d7ac2a48437d9f682de31860a0b01ad68a00b3f9f6116655a763fa0'&&
+    r.dossierSha256===entry.dossierSha256&&
+    entry.provenanceMode==='unsigned-reviewed'&&r.mode===undefined&&
+    entry.stageReviewSha256==='af6dc9be8348459dfb8675ca32cdfcf9fed47b59134f355a773d24e0474f3d3d'&&
+    r.independentReviewSha256===entry.stageReviewSha256&&r.ownerRiskAcceptanceSha256===undefined&&
+    r.recoveryPr===851&&r.explicitRiskAccepted===true&&
+    r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
+    r.costPlanSha256==='d21fed2fe2b6401c32228995ab6f504a3a93fe04ecc3e77eb4288490f72c8654'&&
+    owner?.operation==='functions-apply'&&owner.previousOperatorStopped===true&&owner.independentReview==='PASS'&&
+    owner.attemptBindingSha256===journal.attemptBindingSha256&&owner.evidenceSha256===entry.dossierSha256&&
+    owner.generation==='1797313861422518'&&owner.claimId==='c34a3a9b-97b0-4857-8083-314cca62357c'&&
+    owner.journalSha256==='cd3af69b31cd9439b972ade647cb601231d754621262f4b6ba1148039edbcf7e';
+}
+
 export async function readRecoveryLineageAuthorities(journal,approval,readOwner=getApproval){
   const result={},policy=approval?.recoveryCompatibility;
   check(Array.isArray(journal.sourceLineage??[]),'RECOVERY_LINEAGE_INVALID');
@@ -1002,7 +1031,8 @@ export async function readRecoveryLineageAuthorities(journal,approval,readOwner=
       owner.evidenceSha256===fingerprint(d)&&r?.schema==='nico-rr006-stage-recovery-authorization-v1'&&
       r.fixedMain===policy.fixedMain&&
       (r.codeRevision===policy.codeRevision&&r.designReviewSha256===policy.designReviewSha256||
-       matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy}))&&
+       matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy})||
+       matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:r,policy,owner}))&&
       r.dossierSha256===fingerprint(d)&&
       entry.dossierSha256===r.dossierSha256&&entry.codeRevision===r.codeRevision&&
       entry.designReviewSha256===r.designReviewSha256&&d.stage===entry.stage&&d.target===entry.target&&
