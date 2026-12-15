@@ -113,9 +113,98 @@ export async function inspectUpcomingArchives(bundle,request,sha256){
   {stages,uniqueArchives:unique.size,scope:'fixed archive availability and bytes only',fullDeploymentPreflight:false});
 }
 
+// Advisory baseline inspection before the existing runner acquires a claim.
+// Uses the exact pinned production validators for Rules, patch shape and
+// source lineage. Runtime/inventory reads mirror the runner; never submit PATCH.
+export async function inspectStageBaseline({held,bundle,approval,authorization,request,fingerprint,validators}){
+ const next=checkpointExpectation(held,bundle,fingerprint);
+ if(next.action!=='CHECK_RECEIPT'||next.nextStage===null)return next;
+ const j=held.state.journal,stage=next.nextStage,step=bundle.plan.stages[stage-1];
+ const {lock,patchFor,verifyActivationRules,matchesApprovedSource,rulesPlanHash}=validators;
+ const findings=[];
+ const add=(code,target)=>findings.push({code,...(target?{target:target.split('/').at(-1)}:{})});
+ const get=(url)=>request('GET',url);
+ const fp=fingerprint;
+ const names=lock.functionNames;
+ const inventoryUrl='https://cloudfunctions.googleapis.com/v2/projects/'+lock.project+'/locations/-/functions?pageSize=100';
+ const loadInventory=async()=>{
+  const response=await get(inventoryUrl),rows=response?.functions;
+  check(Array.isArray(rows)&&!response.nextPageToken&&!response.unreachable?.length&&
+   rows.every(x=>typeof x?.name==='string'),'INCOMPLETE_FUNCTION_INVENTORY');
+  const map=new Map(rows.map(x=>[x.name,x]));
+  check(rows.length===names.length&&map.size===names.length&&names.every(n=>map.has(n)),'FUNCTION_INVENTORY_CHANGED');
+  return map;
+ };
+ const compare=map=>{
+  check(j.inventory&&Object.keys(j.inventory).length===names.length&&names.every(n=>shaPattern.test(j.inventory[n]??'')),'CHECKPOINT_INVENTORY_INVALID');
+  return names.filter(n=>fp(map.get(n))!==j.inventory[n]);
+ };
+ const rules=async()=>{
+  check(j.rules.rulesPlanHash===rulesPlanHash&&j.rules.functionsPlanSha256===bundle.planHash&&
+   j.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset&&
+   j.rules.proofSha256===approval.rulesCutover?.authenticatedPostCutover?.evidenceSha256&&
+   shaPattern.test(j.rules.proofSha256??''),'RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
+  await verifyActivationRules(request,approval.rulesCutover,j.rules);
+ };
+ const runtime=async fn=>{
+  const svc=fn?.serviceConfig?.service,revision=fn?.serviceConfig?.revision;
+  check(typeof svc==='string'&&[lock.project,String(lock.number)].some(project=>
+   svc.startsWith('projects/'+project+'/locations/'+lock.region+'/services/')&&
+   /^[a-z0-9-]+$/.test(svc.split('/').at(-1))&&svc.split('/').length===6),'INVALID_RUN_SERVICE');
+  check(typeof revision==='string'&&/^[a-z0-9-]+$/.test(revision)&&fn.state==='ACTIVE','FUNCTION_REVISION_UNVERIFIED');
+  const url='https://run.googleapis.com/v2/'+svc,service=await get(url);
+  const traffic=(service.trafficStatuses??[]).filter(row=>Number(row.percent)>0);
+  check(!service.reconciling&&service.latestReadyRevision?.endsWith('/revisions/'+revision)&&
+   traffic.length===1&&Number(traffic[0].percent)===100&&
+   (traffic[0].revision===revision||traffic[0].revision?.endsWith('/revisions/'+revision)||
+    (!traffic[0].revision&&traffic[0].type==='TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST')),'FUNCTION_TRAFFIC_UNVERIFIED');
+  const running=await get(url+'/revisions/'+revision),image=running.containers?.[0]?.image;
+  check(typeof image==='string'&&/@sha256:[a-f0-9]{64}$/.test(image),'RUN_IMAGE_DIGEST_UNVERIFIED');
+  return {revision,image,build:fn.buildConfig.build,trafficPercent:100};
+ };
+ const observe=async(fn,target)=>{
+  try{return await fn();}catch(e){add(/^[A-Z0-9_]{1,100}$/.test(e?.message??'')?e.message:'BASELINE_READ_UNVERIFIED',target);}
+ };
+ const current=await observe(loadInventory);
+ await observe(rules);
+ if(current){
+  const drift=await observe(()=>compare(current));
+  if(drift)for(const name of drift)add('FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT',name);
+  const prior=current.get(step.name);
+  if(!step.reverse?.flags||!Object.entries(step.reverse.flags).every(([key,value])=>
+   (prior?.serviceConfig?.environmentVariables?.[key]??null)===value))add('FLAG_STAGE_BASELINE_CHANGED',step.name);
+  await observe(()=>patchFor(step,prior,step.forward),step.name);
+  // Do not return the PATCH body: it may contain existing environment values.
+  await observe(()=>runtime(prior),step.name);
+  if(stage>=10){
+   for(const [i,sourceStep] of bundle.plan.stages.slice(5,9).entries()){
+    const fn=current.get(sourceStep.name),flags={...sourceStep.forward.flags};
+    if(stage===11&&sourceStep.name.endsWith('/submitPartnerWorkspaceCounts'))
+     flags.NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED='enabled';
+    if(!matchesApprovedSource({fn,expected:sourceStep.forward,target:sourceStep.name,sourceStage:i+6,journal:j,authorization})||
+     !Object.entries(flags).every(([key,value])=>fn?.serviceConfig?.environmentVariables?.[key]===value))
+     add('COMPATIBLE_ACTIVATION_SOURCE_OR_FLAGS_UNVERIFIED',sourceStep.name);
+    await observe(async()=>{
+     const saved=j.done.findLast(x=>x.name===sourceStep.name.split('/').at(-1));
+     check(saved?.proof&&fp(await runtime(fn))===fp(saved.proof),'COMPATIBLE_ACTIVATION_RUNTIME_UNVERIFIED');
+    },sourceStep.name);
+   }
+  }
+  await observe(rules);
+  const after=await observe(loadInventory);
+  if(after){
+   const drift=await observe(()=>compare(after));
+   if(drift)for(const name of drift)add('FUNCTION_INVENTORY_CHANGED_BEFORE_PATCH',name);
+  }
+ }
+ return result(findings.length?'BASELINE_FINDINGS':'BASELINE_OBSERVED',{stage,target:step.name.split('/').at(-1),findings,
+  generation:held.generation,scope:'read-only pre-claim inventory, Rules, target flags, runtime and writer activation only',
+  archiveAvailabilityChecked:false,fullDeploymentPreflight:false});
+}
+
 async function main(){
  const [repoArg,approvalId,mode]=process.argv.slice(2);
- check((process.argv.length===4||process.argv.length===5&&mode==='--archives')&&isAbsolute(repoArg??'')&&idPattern.test(approvalId??''),'REVIEWED_REPO_AND_EXISTING_APPROVAL_ID_REQUIRED');
+ check((process.argv.length===4||process.argv.length===5&&['--archives','--baseline'].includes(mode))&&isAbsolute(repoArg??'')&&idPattern.test(approvalId??''),'REVIEWED_REPO_AND_EXISTING_APPROVAL_ID_REQUIRED');
  const root=realpathSync(repoArg);
  const env={...process.env,GIT_OPTIONAL_LOCKS:'0'};
  for(const k of Object.keys(env))if(/^(NODE_OPTIONS|NODE_PATH|GIT_(?!OPTIONAL_LOCKS$).*|GH_HOST)$/i.test(k))delete env[k];
@@ -152,7 +241,8 @@ async function main(){
  f.validateFreshApproval({...auth,journal:held.state.journal});
  const next=checkpointExpectation(held,bundle,h.fingerprint);
  if(next.action!=='CHECK_RECEIPT'){console.log(JSON.stringify(next));return;}
- await f.readRecoveryLineageAuthorities(held.state.journal,approval,id=>f.readOwnerFunctionsApproval(readOwner(id),id,BIND,'handoff',request));
+ const lineageAuthorities=await f.readRecoveryLineageAuthorities(held.state.journal,approval,id=>f.readOwnerFunctionsApproval(readOwner(id),id,BIND,'handoff',request));
+ const baseline=mode==='--baseline'?await inspectStageBaseline({held,bundle,approval,authorization:{...auth,lineageAuthorities},request,fingerprint:h.fingerprint,validators:f}):null;
  // The exact existing issue, all pages, never POST. No comment bodies printed.
  const pages=JSON.parse(cmd('gh',['api',REPO+'/issues/832/comments?per_page=100','--paginate','--slurp']));
  check(Array.isArray(pages)&&pages.every(Array.isArray),'ISSUE_COMMENTS_INCOMPLETE');
@@ -165,7 +255,7 @@ async function main(){
  const after=await coordinator.read();
  check(after.generation===held.generation&&h.fingerprint(after.state)===h.fingerprint(held.state),'JOURNAL_MOVED_STOP');
  console.log(JSON.stringify({...selected,generation:next.generation,checkpoint:next.expected,nextStage:next.nextStage,
-  nextFunction:next.nextFunction,existingReleaseCommentId:approvalId,fullDeploymentPreflight:false}));
+  nextFunction:next.nextFunction,existingReleaseCommentId:approvalId,...(baseline?{baseline}:{}),fullDeploymentPreflight:false}));
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))
  main().catch(e=>{console.error('STOP '+(/^[A-Z0-9_]{1,100}$/.test(e?.message??'')?e.message:'READ_ONLY_PREFLIGHT_UNVERIFIED'));process.exitCode=1;});
