@@ -2,7 +2,7 @@ import test from 'node:test';
 import {technicalRecoveryFixture} from './fixtures/rr006-technical-recovery.mjs';
 import {verifyRr006StageEvidence} from '../tools/production/rr006-stage-evidence.mjs';
 import assert from 'node:assert/strict';
-import {selectExistingReceipt,checkpointExpectation,inspectUpcomingArchives,inspectStageBaseline} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
+import {selectExistingReceipt,checkpointExpectation,inspectUpcomingArchives,inspectStageBaseline,operatorNextAction} from '../tools/production/rr006-stage4-11-receipt-readonly.mjs';
 import {checkBusiness,lock,patchFor,matchesApprovedSource,rulesPlanHash} from '../tools/production/nico-release-003-functions.mjs';
 import {fingerprint,sha256} from '../tools/hosting/nico-release-003.mjs';
 
@@ -363,4 +363,39 @@ test('pending claim or stage outside this helper scope cannot trigger baseline c
  assert.equal((await inspectStageBaseline(f.args)).action,'RECONCILE_EXISTING_CLAIM');assert.equal(f.calls.length,0);
  const g=baselineFixture(4);g.args.held=held(2);
  assert.equal((await inspectStageBaseline(g.args)).action,'OUTSIDE_STAGE4_11_SCOPE');assert.equal(g.calls.length,0);
+});
+
+test('one advisory action per checkpoint reuses authenticated receipt and never grants release permission',()=>{
+ for(let n=3;n<=11;n++){
+  const next=checkpointExpectation(held(n),bundle,fingerprint);
+  const selected=select([comment(receipt(next.expected))],next.expected);
+  const action=operatorNextAction(next,selected);
+  assert.equal(action.action,n===11?'PREPARE_EXISTING_FINAL_HOSTING_GATE':'USE_EXISTING_STAGE_RUNNER');
+  assert.equal(action.receiptId,'123');assert.equal(action.repeatBusinessTest,false);
+  assert.equal(action.writes,0);assert.equal(action.releaseAuthorized,false);
+  if(n<11){
+   assert.equal(action.stage,n+1);assert.equal(action.generation,'123');
+   assert.equal(action.confirmation,'CONFIRM_NICO_FUNCTION_STAGE '+(n+1)+' '+names[n]+' '+PLAN);
+  }
+ }
+});
+test('busy claim, absent receipt, distinct receipts and optional baseline findings each report only the missing action',()=>{
+ const h=held(4);h.state.phase='running';
+ const next=checkpointExpectation(held(4),bundle,fingerprint),e=next.expected;
+ const found=select([comment(receipt(e))],e);
+ const cases=[
+  [checkpointExpectation(h,bundle,fingerprint),null,null,'RESUME_EXISTING_CLAIM'],
+  [next,select([],e),null,'CAPTURE_MISSING_BUSINESS_RECEIPT'],
+  [next,select([comment(receipt(e)),comment({...receipt(e),evidenceSha256:'b'.repeat(64)},124)],e),null,'SELECT_EXISTING_RECEIPT'],
+  [next,found,{action:'BASELINE_FINDINGS'},'RESOLVE_BASELINE_FINDINGS'],
+  [next,{...found,stage:3},null,'STOP_AND_INSPECT'],
+  [next,{...found,commentId:'bad'},null,'STOP_AND_INSPECT'],
+  [{action:'STOP_RULES_OR_HOSTING'},found,null,'STOP_AND_INSPECT']
+ ];
+ for(const [n,r,b,expected] of cases){
+  const a=operatorNextAction(n,r,b);
+  assert.equal(a.action,expected);assert.equal(a.writes,0);assert.equal(a.releaseAuthorized,false);
+ }
+ assert.equal(operatorNextAction(cases[0][0]).repeatDeploy,false);
+ assert.equal(operatorNextAction(cases[0][0]).reuseExistingEvidence,true);
 });
