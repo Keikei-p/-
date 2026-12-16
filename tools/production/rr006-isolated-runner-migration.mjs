@@ -1,0 +1,96 @@
+import {resolve} from 'node:path';
+import {fingerprint,sha256,requireCondition as check} from '../hosting/nico-release-003.mjs';
+import {cleanRecoveryTree,recoveryCheckoutAllowedFiles} from './rr006-recovery-checkout.mjs';
+const fixedMain='628dc40bd39433cc6462292e1da65826191f06d3';
+const priorRunner='cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0';
+const adoptedRunner='6648e45e9678bbc113bc5d72ba39230c431be016';
+const adoptionHash='42cd1995d6918a80ae29b3df2abf093c6b192c1e59af38ff13d37561662df1a2';
+const commit=/^[a-f0-9]{40}$/,hash=/^[a-f0-9]{64}$/;
+const exact=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).sort().join(',')===keys.slice().sort().join(',');
+const additionalFiles=Object.freeze([
+ 'tools/production/rr006-isolated-business-candidate.mjs','tools/production/rr006-isolated-business-evidence.mjs',
+ 'tools/production/rr006-isolated-checkpoint.mjs','tools/production/rr006-isolated-runner-migration.mjs',
+ 'tests/nico-rr006-isolated-business-candidate.test.mjs','tests/nico-rr006-isolated-business-evidence.test.mjs',
+ 'tests/nico-rr006-isolated-checkpoint.test.mjs','tests/nico-rr006-isolated-gate-integration.test.mjs',
+ 'tests/nico-rr006-isolated-runner-migration.test.mjs','tools/production/nico-release-003-functions.mjs',
+ 'tools/hosting/nico-release-003.mjs'
+]);
+const origins=['https://github.com/Keikei-p/-.git','https://github.com/Keikei-p/-','git@github.com/Keikei-p/-.git'];
+function migrationScope(approval){
+ const m=approval?.isolatedRunnerMigration,p=approval?.isolatedBusinessPolicy,r=approval?.recoveryCompatibility;
+ check(exact(m,['schema','priorRunnerSha','reviewedRunnerSha','reviewSha256','adoptionSha256','pr','hostingMainSha'])&&
+  m.schema==='nico-rr006-isolated-runner-migration-v1'&&m.pr===859&&m.priorRunnerSha===priorRunner&&
+  commit.test(m.reviewedRunnerSha??'')&&hash.test(m.reviewSha256??'')&&m.adoptionSha256===adoptionHash&&
+  (m.hostingMainSha===null||commit.test(m.hostingMainSha??''))&&p?.reviewedRunnerSha===m.reviewedRunnerSha&&
+  r?.fixedMain===fixedMain&&r.codeRevision===priorRunner&&r.recoveryPr===851&&
+  approval.rulesCutover?.reviewedMainSha===fixedMain,'ISOLATED_MIGRATION_APPROVAL_REQUIRED');
+ return m;
+}
+export function validateIsolatedMigrationReview({approval,planHash,binding,reviewBytes,adoptionBytes,now=Date.now()}){
+ const m=migrationScope(approval),p=approval.isolatedBusinessPolicy;
+ check(p.mode==='isolated-plus-live-readonly-v1'&&p.planHash===planHash&&p.binding===binding&&
+  hash.test(p.policySha256??'')&&Buffer.isBuffer(reviewBytes)&&reviewBytes.length>0&&reviewBytes.length<=1048576&&
+  sha256(reviewBytes)===m.reviewSha256&&Buffer.isBuffer(adoptionBytes)&&sha256(adoptionBytes)===adoptionHash,
+  'ISOLATED_MIGRATION_ORIGINAL_BYTES_REQUIRED');
+ const adoption=JSON.parse(adoptionBytes.toString('utf8')),review=JSON.parse(reviewBytes.toString('utf8'));
+ check(adoption.schema==='nico-rr006-isolated-business-policy-adoption-v1'&&adoption.reviewer==='Muse'&&
+  adoption.independentOfImplementation===true&&adoption.result==='PASS'&&Array.isArray(adoption.blockingFindings)&&
+  adoption.blockingFindings.length===0&&adoption.codeRevision===adoptedRunner&&adoption.pullRequest===859&&
+  adoption.deferRealBusinessReceipt===true&&Object.values(adoption.checks??{}).length===4&&
+  ['isolatedSaveCorrection','productionReadonly','failClosedTicket','dataProtection'].every(k=>adoption.checks[k]==='PASS'),
+  'ISOLATED_MIGRATION_ADOPTION_INVALID');
+ const scope={priorRunnerSha:priorRunner,reviewedRunnerSha:m.reviewedRunnerSha,adoptionSha256:adoptionHash,
+  pr:859,binding,planHash,policySha256:p.policySha256,priorDesignSha256:approval.recoveryCompatibility.designReviewSha256};
+ check(review.schema==='nico-rr006-isolated-runner-migration-review-v1'&&review.reviewer==='Muse'&&
+  review.independentOfImplementation===true&&review.result==='PASS'&&Array.isArray(review.blockingFindings)&&
+  review.blockingFindings.length===0&&fingerprint(review.scope)===fingerprint(scope)&&
+  Number.isFinite(Date.parse(review.reviewedAt))&&Date.parse(review.reviewedAt)<=now&&
+  ['historicalAuthorityPreserved','exactRunnerTree','stagePolicyBinding','hostingManualGate','dataProtection'].every(k=>review.checks?.[k]==='PASS'),
+  'ISOLATED_MIGRATION_REVIEW_REQUIRED');
+ return scope;
+}
+function checkReviewStates(gh,number){
+ const rows=gh('repos/Keikei-p/-/pulls/'+number+'/reviews?per_page=100');
+ check(Array.isArray(rows)&&rows.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+ const latest=new Map();
+ for(const row of rows)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row?.state)){
+  check(typeof row.user?.login==='string'&&row.user.login.length>0,'INDEPENDENT_REVIEW_INCOMPLETE');
+  latest.set(row.user.login,row.state);
+ }
+ check(![...latest.values()].includes('CHANGES_REQUESTED'),'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+}
+function checkPaths(git,from,to,allowed){
+ const paths=git('diff','--name-only',from,to).split('\n');
+ check(paths.length>0&&paths.every(p=>allowed.includes(p)),'ISOLATED_MIGRATION_SCOPE_CHANGED');
+}
+export function validateIsolatedMigrationCheckout({root,approval,git,gh,hosting=false,workflowSha}){
+ const m=migrationScope(approval),head=git('rev-parse','HEAD');
+ check(resolve(git('rev-parse','--show-toplevel'))===resolve(root)&&origins.includes(git('remote','get-url','origin')),
+  'ISOLATED_MIGRATION_CHECKOUT_REQUIRED');
+ const old=gh('repos/Keikei-p/-/pulls/849'),oldRecovery=gh('repos/Keikei-p/-/pulls/851'),next=gh('repos/Keikei-p/-/pulls/859');
+ check(old?.merged===true&&old.merge_commit_sha===fixedMain&&oldRecovery?.head?.sha===priorRunner&&
+  oldRecovery.base?.sha===fixedMain&&oldRecovery.base?.ref==='main'&&oldRecovery.head?.repo?.full_name==='Keikei-p/-'&&
+  next?.head?.sha===m.reviewedRunnerSha&&next.head?.repo?.full_name==='Keikei-p/-'&&
+  [priorRunner,fixedMain].includes(next.base?.sha),'ISOLATED_MIGRATION_PR_REQUIRED');
+ check(git('rev-parse',fixedMain+'^{tree}')===gh('repos/Keikei-p/-/git/commits/'+old.head.sha).tree?.sha,
+  'ISOLATED_MIGRATION_PRIOR_TREE_REQUIRED');
+ git('merge-base','--is-ancestor',fixedMain,priorRunner);
+ git('merge-base','--is-ancestor',priorRunner,adoptedRunner);
+ git('merge-base','--is-ancestor',adoptedRunner,m.reviewedRunnerSha);
+ checkPaths(git,fixedMain,priorRunner,recoveryCheckoutAllowedFiles);
+ checkPaths(git,priorRunner,m.reviewedRunnerSha,additionalFiles);
+ const main=gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha;
+ if(hosting){
+  // The only Hosting writer remains the manual main workflow. Installed SDK
+  // files are ignored by Git; tracked sources and index flags must be clean.
+  const entries=git('ls-files','-v','-z').split('\0');
+  check(entries.pop()===''&&entries.length>0&&entries.every(x=>x.startsWith('H '))&&
+   git('status','--porcelain','--untracked-files=no')===''&&m.hostingMainSha&&head===m.hostingMainSha&&
+   workflowSha===head&&main===head&&next.merged===true&&next.base?.ref==='main'&&next.merge_commit_sha===head&&
+   git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+m.reviewedRunnerSha).tree?.sha,
+   'ISOLATED_MIGRATION_HOSTING_MAIN_REQUIRED');
+ }else check(cleanRecoveryTree(git)&&head===m.reviewedRunnerSha&&main===fixedMain&&
+   git('rev-parse','origin/main')===fixedMain,'ISOLATED_MIGRATION_FUNCTIONS_CHECKOUT_REQUIRED');
+ for(const number of [849,851,859])checkReviewStates(gh,number);
+ return old;
+}
