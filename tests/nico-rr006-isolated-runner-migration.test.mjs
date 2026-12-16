@@ -1,0 +1,31 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {validateIsolatedMigrationCheckout} from '../tools/production/rr006-isolated-runner-migration.mjs';
+const fixed='628dc40bd39433cc6462292e1da65826191f06d3',prior='cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',adopted='6648e45e9678bbc113bc5d72ba39230c431be016',next='b'.repeat(40),main='c'.repeat(40),H='a'.repeat(64);
+function fixture(hosting=false){
+ const approval={rulesCutover:{reviewedMainSha:fixed},recoveryCompatibility:{fixedMain:fixed,codeRevision:prior,recoveryPr:851},
+  isolatedBusinessPolicy:{reviewedRunnerSha:next},isolatedRunnerMigration:{schema:'nico-rr006-isolated-runner-migration-v1',pr:859,priorRunnerSha:prior,reviewedRunnerSha:next,reviewSha256:H,adoptionSha256:'42cd1995d6918a80ae29b3df2abf093c6b192c1e59af38ff13d37561662df1a2',hostingMainSha:hosting?main:null}};
+ const repo={full_name:'Keikei-p/-'},p849={merged:true,merge_commit_sha:fixed,head:{sha:fixed,repo}};
+ const p851={head:{sha:prior,repo},base:{sha:fixed,ref:'main'}};
+ const p859={head:{sha:next,repo},base:{sha:hosting?fixed:prior,ref:hosting?'main':'old'},merged:hosting,merge_commit_sha:hosting?main:null};
+ const state={head:hosting?main:next,main:hosting?main:fixed,changed:'tools/production/nico-release-003-functions.mjs',review:[],dirty:'',index:'H file\0',tree:H,p849,p851,p859};
+ const git=(...a)=>{const key=a.join(' ');if(key==='rev-parse --show-toplevel')return '/repo';if(key==='rev-parse HEAD')return state.head;if(key==='rev-parse origin/main')return state.main;if(key==='remote get-url origin')return 'https://github.com/Keikei-p/-.git';if(key.includes('^{tree}'))return state.tree;if(a[0]==='status')return state.dirty;if(a[0]==='ls-files')return state.index;if(a[0]==='merge-base')return '';if(a[0]==='diff')return state.changed;throw Error('UNEXPECTED_GIT '+key)};
+ const gh=e=>{if(e.includes('/reviews?'))return state.review;if(e.endsWith('/pulls/849'))return state.p849;if(e.endsWith('/pulls/851'))return state.p851;if(e.endsWith('/pulls/859'))return state.p859;if(e.endsWith('/git/ref/heads/main'))return {object:{sha:state.main}};if(e.includes('/git/commits/'))return {tree:{sha:H}};throw Error('UNEXPECTED_GH')};
+ return {state,args:{root:'/repo',approval,git,gh,hosting,workflowSha:hosting?main:undefined}};
+}
+test('preserve old PR849 authority with separately reviewed Functions runner',()=>{const f=fixture();assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849)});
+test('Hosting requires exact manually merged main tree',()=>{const f=fixture(true);assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849)});
+const bad=[
+ f=>f.args.approval.recoveryCompatibility.codeRevision=next,
+ f=>f.args.approval.isolatedRunnerMigration.adoptionSha256=H,
+ f=>f.state.p851.head.sha=next,
+ f=>f.state.p859.head.sha=prior,
+ f=>f.state.main=main,
+ f=>f.state.changed='firestore.rules',
+ f=>f.state.review=[{user:{login:'reviewer'},state:'CHANGES_REQUESTED'}],
+ f=>f.state.dirty=' M file',
+ f=>f.state.index='S file\0',
+ f=>f.state.head=prior
+];
+for(let i=0;i<bad.length;i++)test('reject invalid migration '+i,()=>{const f=fixture();bad[i](f);assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
+for(const [name,mutate] of [['unmerged',f=>f.state.p859.merged=false],['wrong workflow',f=>f.args.workflowSha=next],['wrong tree',f=>f.state.tree='d'.repeat(64)],['wrong main',f=>f.state.main=fixed]])test('reject Hosting '+name,()=>{const f=fixture(true);mutate(f);assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
