@@ -69,9 +69,9 @@ export function validateIsolatedMigrationCheckout({root,approval,git,gh,hosting=
   'ISOLATED_MIGRATION_CHECKOUT_REQUIRED');
  const old=gh('repos/Keikei-p/-/pulls/849'),oldRecovery=gh('repos/Keikei-p/-/pulls/851'),next=gh('repos/Keikei-p/-/pulls/859');
  check(old?.merged===true&&old.merge_commit_sha===fixedMain&&oldRecovery?.head?.sha===priorRunner&&
-  oldRecovery.base?.sha===fixedMain&&oldRecovery.base?.ref==='main'&&oldRecovery.head?.repo?.full_name==='Keikei-p/-'&&
+  (oldRecovery.base?.sha===fixedMain||hosting&&oldRecovery.base?.sha===head)&&oldRecovery.base?.ref==='main'&&oldRecovery.head?.repo?.full_name==='Keikei-p/-'&&
   next?.head?.sha===m.reviewedRunnerSha&&next.head?.repo?.full_name==='Keikei-p/-'&&
-  [priorRunner,fixedMain].includes(next.base?.sha),'ISOLATED_MIGRATION_PR_REQUIRED');
+  ([priorRunner,fixedMain].includes(next.base?.sha)||hosting&&next.base?.sha===head),'ISOLATED_MIGRATION_PR_REQUIRED');
  check(git('rev-parse',fixedMain+'^{tree}')===gh('repos/Keikei-p/-/git/commits/'+old.head.sha).tree?.sha,
   'ISOLATED_MIGRATION_PRIOR_TREE_REQUIRED');
  git('merge-base','--is-ancestor',fixedMain,priorRunner);
@@ -87,6 +87,7 @@ export function validateIsolatedMigrationCheckout({root,approval,git,gh,hosting=
   check(entries.pop()===''&&entries.length>0&&entries.every(x=>x.startsWith('H '))&&
    git('status','--porcelain','--untracked-files=no')===''&&m.hostingMainSha&&head===m.hostingMainSha&&
    workflowSha===head&&main===head&&next.merged===true&&next.base?.ref==='main'&&next.merge_commit_sha===head&&
+   git('rev-list','--parents','-n','1','HEAD')===head+' '+fixedMain+' '+m.reviewedRunnerSha&&
    git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+m.reviewedRunnerSha).tree?.sha,
    'ISOLATED_MIGRATION_HOSTING_MAIN_REQUIRED');
  }else check(cleanRecoveryTree(git)&&head===m.reviewedRunnerSha&&main===fixedMain&&
