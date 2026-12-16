@@ -8,8 +8,8 @@ function fixture(hosting=false){
  const repo={full_name:'Keikei-p/-'},p849={merged:true,merge_commit_sha:fixed,head:{sha:fixed,repo}};
  const p851={head:{sha:prior,repo},base:{sha:fixed,ref:'main'}};
  const p859={head:{sha:next,repo},base:{sha:hosting?fixed:prior,ref:hosting?'main':'old'},merged:hosting,merge_commit_sha:hosting?main:null};
- const state={head:hosting?main:next,main:hosting?main:fixed,changed:'tools/production/nico-release-003-functions.mjs',review:[],dirty:'',index:'H file\0',tree:H,p849,p851,p859};
- const git=(...a)=>{const key=a.join(' ');if(key==='rev-parse --show-toplevel')return '/repo';if(key==='rev-parse HEAD')return state.head;if(key==='rev-parse origin/main')return state.main;if(key==='remote get-url origin')return 'https://github.com/Keikei-p/-.git';if(key.includes('^{tree}'))return state.tree;if(a[0]==='status')return state.dirty;if(a[0]==='ls-files')return state.index;if(a[0]==='merge-base')return '';if(a[0]==='diff')return state.changed;throw Error('UNEXPECTED_GIT '+key)};
+ const state={head:hosting?main:next,main:hosting?main:fixed,changed:'tools/production/nico-release-003-functions.mjs',review:[],dirty:'',index:'H file\0',tree:H,parents:main+' '+fixed+' '+next,p849,p851,p859};
+ const git=(...a)=>{const key=a.join(' ');if(key==='rev-parse --show-toplevel')return '/repo';if(key==='rev-parse HEAD')return state.head;if(key==='rev-parse origin/main')return state.main;if(key==='remote get-url origin')return 'https://github.com/Keikei-p/-.git';if(key.includes('^{tree}'))return state.tree;if(a[0]==='rev-list')return state.parents;if(a[0]==='status')return state.dirty;if(a[0]==='ls-files')return state.index;if(a[0]==='merge-base')return '';if(a[0]==='diff')return state.changed;throw Error('UNEXPECTED_GIT '+key)};
  const gh=e=>{if(e.includes('/reviews?'))return state.review;if(e.endsWith('/pulls/849'))return state.p849;if(e.endsWith('/pulls/851'))return state.p851;if(e.endsWith('/pulls/859'))return state.p859;if(e.endsWith('/git/ref/heads/main'))return {object:{sha:state.main}};if(e.includes('/git/commits/'))return {tree:{sha:H}};throw Error('UNEXPECTED_GH')};
  return {state,args:{root:'/repo',approval,git,gh,hosting,workflowSha:hosting?main:undefined}};
 }
@@ -29,3 +29,6 @@ const bad=[
 ];
 for(let i=0;i<bad.length;i++)test('reject invalid migration '+i,()=>{const f=fixture();bad[i](f);assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
 for(const [name,mutate] of [['unmerged',f=>f.state.p859.merged=false],['wrong workflow',f=>f.args.workflowSha=next],['wrong tree',f=>f.state.tree='d'.repeat(64)],['wrong main',f=>f.state.main=fixed]])test('reject Hosting '+name,()=>{const f=fixture(true);mutate(f);assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
+
+test('preserve historical fixed base even when GitHub reports advanced main on old open PR',()=>{const f=fixture(true);f.state.p851.base.sha=main;f.state.p859.base.sha=main;assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849)});
+test('reject unexpected merge parents despite matching tree',()=>{const f=fixture(true);f.state.parents=main+' '+prior+' '+next;assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
