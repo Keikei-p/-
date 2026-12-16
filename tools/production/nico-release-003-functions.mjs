@@ -1316,6 +1316,49 @@ export function functionTransport(token, writable=false, journalWritable=false) 
   };
 }
 
+// Draft-only preview of the alternate evidence path. The current write gates
+// remain unchanged until an independently reviewed runner is authorized.
+// This uses the existing exact-generation journal, full inventory and lineage
+// adapters; no caller-supplied checkpoint or evidence PASS flags are accepted.
+export async function previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
+  expectedGeneration,policyCommentId,stageCommentId,readOwnerComment}){
+  check(typeof readOwnerComment==='function','ISOLATED_OWNER_COMMENT_READER_REQUIRED');
+  const readOnly=async(method,address,body,bytes)=>{
+    check(method==='GET'&&body===undefined,'ISOLATED_PREVIEW_GET_ONLY');
+    return request(method,address,undefined,bytes);
+  };
+  const coordinator=freshReleaseCoordinator(readOnly,bundle,initialJournal);
+  const observed=await coordinator.read(),journal=observed.state.journal;
+  check(observed.generation===expectedGeneration&&observed.state.phase==='idle'&&!observed.state.claim,
+    'RELEASE_JOURNAL_STALE_OR_BUSY');
+  validateFreshApproval({...authorization,approval,bundle,journal});
+  await bucketPrivacy(readOnly);
+  const readComment=async id=>{
+    check(generationPattern.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
+    const comment=await readOwnerComment(id);
+    check(comment?.user?.login==='Keikei-p'&&comment.user.id===313776214&&String(comment.id)===id&&
+      comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832','OWNER_ISSUE_APPROVAL_REQUIRED');
+    return comment;
+  };
+  const verifiedAuthorization={...authorization,lineageAuthorities:await readRecoveryLineageAuthorities(journal,approval,
+    async id=>readHistoricalOwnerHandoff(await readComment(id),id,journal.attemptBindingSha256,readOnly))};
+  const {observeIsolatedCheckpoint}=await import('./rr006-isolated-checkpoint.mjs');
+  const {loadIsolatedBusinessEvidence}=await import('./rr006-isolated-business-evidence.mjs');
+  const checkpoint=await observeIsolatedCheckpoint({bundle,journal,generation:observed.generation,
+    records:await inventory(readOnly),authorization:verifiedAuthorization,
+    adapters:{fingerprint,hashInventory,matchesApprovedSource,sourceOf,
+      runningProof:fn=>runningProof(readOnly,fn),verifyArchive:artifact=>verifyArchive(readOnly,artifact)}});
+  await verifyActivationRules(readOnly,approval.rulesCutover,journal.rules);
+  const result=await loadIsolatedBusinessEvidence({checkpoint,policyComment:await readComment(policyCommentId),policyCommentId,
+    stageComment:await readComment(stageCommentId),stageCommentId,
+    readPinnedPrivate:(object,pin)=>pinnedEvidenceBytes(readOnly,object,pin)});
+  const latest=await coordinator.read();
+  check(latest.generation===observed.generation&&same(latest.state,observed.state)&&
+    same(hashInventory(await inventory(readOnly)),journal.inventory),'ISOLATED_PREVIEW_CHECKPOINT_CHANGED');
+  return {state:'ISOLATED_EVIDENCE_REVIEW_CANDIDATE',stage:checkpoint.stage,checkpoint,result,
+    productionMutation:'NOT_TESTED',releaseAuthorized:false,writes:0};
+}
+
 // Verify all final sources and flags (including the two additional writers)
 // against the shared checkpoint. Called immediately before each Hosting write.
 export async function verifyCompatibleFinalInventory({request,bundle,journal,approval,authorization}){
