@@ -1417,8 +1417,29 @@ export async function previewIsolatedBusinessEvidence({request,bundle,initialJou
   const policyComment=await readComment(policyCommentId);
   if(expectedPolicySha256!==undefined)check(hashPattern.test(expectedPolicySha256)&&
     JSON.parse(policyComment.body).sha256===expectedPolicySha256,'ISOLATED_POLICY_APPROVAL_PIN_CHANGED');
-  const result=await loadIsolatedBusinessEvidence({checkpoint,policyComment,policyCommentId,
-    stageComment:await readComment(stageCommentId),stageCommentId,
+  const stageComment=await readComment(stageCommentId);
+  let ownerRiskAdoptionComment,ownerRiskAdoptionPin,stage10IndependentReviewPin;
+  if(checkpoint.stage===10){
+    const adoption=approval?.stage10OwnerRiskAdoption;
+    const review=approval?.stage10IndependentReview;
+    check(adoption&&Object.keys(adoption).sort().join(',')==='commentBodySha256,commentId,generation,schema,sha256'&&
+      adoption.schema==='nico-rr006-stage10-owner-risk-adoption-pin-v1'&&
+      generationPattern.test(adoption.commentId??'')&&generationPattern.test(adoption.generation??'')&&
+      hashPattern.test(adoption.commentBodySha256??'')&&hashPattern.test(adoption.sha256??''),
+      'STAGE10_OWNER_RISK_ADOPTION_PIN_REQUIRED');
+    check(review&&Object.keys(review).sort().join(',')==='generation,reviewedRunnerSha,schema,sha256'&&
+      review.schema==='nico-rr006-stage10-independent-review-pin-v1'&&
+      generationPattern.test(review.generation??'')&&hashPattern.test(review.sha256??'')&&
+      /^[a-f0-9]{40}$/.test(review.reviewedRunnerSha??'')&&
+      review.reviewedRunnerSha===approval.isolatedBusinessPolicy?.reviewedRunnerSha,
+      'STAGE10_MUSE_REVIEW_PIN_REQUIRED');
+    ownerRiskAdoptionPin=adoption;
+    stage10IndependentReviewPin=review;
+    ownerRiskAdoptionComment=await readComment(adoption.commentId);
+  }
+  const result=await loadIsolatedBusinessEvidence({checkpoint,policyComment,policyCommentId,stageComment,stageCommentId,
+    ownerRiskAdoptionComment,ownerRiskAdoptionPin,stage10IndependentReviewPin,
+    reviewedRunnerSha:approval.isolatedBusinessPolicy?.reviewedRunnerSha,
     readPinnedPrivate:(object,pin)=>pinnedEvidenceBytes(readOnly,object,pin)});
   const latest=await coordinator.read();
   check(latest.generation===observed.generation&&same(latest.state,observed.state)&&
