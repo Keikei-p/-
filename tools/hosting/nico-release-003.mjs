@@ -451,28 +451,40 @@ async function main() {
     const approval=ownerApproval(approvalFile);
     const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
     const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
-    const reviewedPr=gh('repos/Keikei-p/-/pulls/849');
-    const head=git('rev-parse','HEAD');
-    requireCondition(head===process.env.GITHUB_SHA&&head===approval.rulesCutover?.reviewedMainSha&&
-      reviewedPr.merged===true&&reviewedPr.merge_commit_sha===head&&
-      gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head&&
-      git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+reviewedPr.head.sha).tree?.sha&&
-      git('status','--porcelain','--untracked-files=no')==='','COMPATIBLE_HOSTING_REVIEWED_MAIN_REQUIRED');
-    const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
-    requireCondition(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
-    const latestReviews=new Map();
-    for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
-    requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
-      'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+    let reviewedPr;
+    if(approval.isolatedRunnerMigration){
+      const {validateIsolatedMigrationCheckout}=await import('../production/rr006-isolated-runner-migration.mjs');
+      // Shallow Actions checkouts need the three immutable review commits for
+      // ancestry and exact path checks, not a new build or production write.
+      execFileSync('git',['-C',root,'fetch','--no-tags','origin',
+        '628dc40bd39433cc6462292e1da65826191f06d3',
+        'cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',
+        '6648e45e9678bbc113bc5d72ba39230c431be016'],{stdio:['ignore','pipe','ignore']});
+      reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA});
+    }else{
+      reviewedPr=gh('repos/Keikei-p/-/pulls/849');
+      const head=git('rev-parse','HEAD');
+      requireCondition(head===process.env.GITHUB_SHA&&head===approval.rulesCutover?.reviewedMainSha&&
+        reviewedPr.merged===true&&reviewedPr.merge_commit_sha===head&&
+        gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head&&
+        git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+reviewedPr.head.sha).tree?.sha&&
+        git('status','--porcelain','--untracked-files=no')==='','COMPATIBLE_HOSTING_REVIEWED_MAIN_REQUIRED');
+      const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
+      requireCondition(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+      const latestReviews=new Map();
+      for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
+      requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
+        'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+    }
     const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities,readHistoricalOwnerHandoff}=await import('../production/nico-release-003-functions.mjs');
     const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
-    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
     bindOwnerBudget(approval,initialJournal,gh);
     const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
       id=>readHistoricalOwnerHandoff(gh('repos/Keikei-p/-/issues/comments/'+id),id,initialJournal.attemptBindingSha256,functionRequest));
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
-      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
+      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities,isolatedMigrationReviewBytes,isolatedAdoptionBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
       readOwnerComment:id=>gh('repos/Keikei-p/-/issues/comments/'+id)});
     console.log(JSON.stringify(result));
     return;
