@@ -456,10 +456,14 @@ async function main() {
       const {validateIsolatedMigrationCheckout}=await import('../production/rr006-isolated-runner-migration.mjs');
       // Shallow Actions checkouts need the three immutable review commits for
       // ancestry and exact path checks, not a new build or production write.
-      execFileSync('git',['-C',root,'fetch','--no-tags','origin',
+      const reviewedRunner=approval.isolatedRunnerMigration.reviewedRunnerSha;
+      requireCondition(/^[a-f0-9]{40}$/.test(reviewedRunner??''),'ISOLATED_MIGRATION_REVIEWED_SHA_REQUIRED');
+      const shallow=git('rev-parse','--is-shallow-repository');
+      requireCondition(['true','false'].includes(shallow),'ISOLATED_MIGRATION_REPOSITORY_REQUIRED');
+      execFileSync('git',['-C',root,'fetch','--no-tags',...(shallow==='true'?['--unshallow']:[]),'origin',
         '628dc40bd39433cc6462292e1da65826191f06d3',
         'cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',
-        '6648e45e9678bbc113bc5d72ba39230c431be016'],{stdio:['ignore','pipe','ignore']});
+        '6648e45e9678bbc113bc5d72ba39230c431be016',reviewedRunner],{stdio:['ignore','pipe','ignore']});
       reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA});
     }else{
       reviewedPr=gh('repos/Keikei-p/-/pulls/849');
