@@ -7,6 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {fingerprint, origin, requireCondition as check, sha256, bindOwnerBudget, ownerBudgetMatches, budgetAuthorizationMode, costBudgetSatisfied} from '../hosting/nico-release-003.mjs';
 import {validateRecoveryPolicy,isOwnerFunctionsApproval,ownerFunctionsMode,stageAcceptanceDigest} from './rr006-recovery-policy.mjs';
 import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
+import {validateIsolatedMigrationReview,validateIsolatedMigrationCheckout} from './rr006-isolated-runner-migration.mjs';
 import {matchesRr006PlannedSource} from './rr006-source-lineage.mjs';
 
 export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-functions-lock.json', import.meta.url)));
@@ -403,7 +404,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback};
 }
 
-export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes}){
+export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}){
   validateJournal(bundle,journal);
   const binding=journal.attemptBinding;
   const review=approval?.releaseReadiness?.freshAttemptReview;
@@ -411,6 +412,11 @@ export function validateFreshApproval({approval,bundle,journal,reportBytes,billi
   check(review?.mode===undefined||ownerAcceptance&&isCompatiblePlan(bundle.plan),'OWNER_FUNCTIONS_REVIEW_SCOPE_REQUIRED');
   if(approval?.recoveryCompatibility)validateRecoveryPolicy({policy:approval.recoveryCompatibility,
     auditBytes:recoveryDesignBytes,planHash:bundle.planHash,binding:journal.attemptBindingSha256,ownerAcceptance});
+  if(approval?.isolatedBusinessPolicy||approval?.isolatedRunnerMigration){
+    check(isCompatiblePlan(bundle.plan)&&!ownerAcceptance,'ISOLATED_MIGRATION_SCOPE_REQUIRED');
+    validateIsolatedMigrationReview({approval,planHash:bundle.planHash,binding:journal.attemptBindingSha256,
+      reviewBytes:isolatedMigrationReviewBytes,adoptionBytes:isolatedAdoptionBytes});
+  }
   check(binding?.attempt===rr006Attempt&&
     approval?.releaseReadiness?.attempt===rr006Attempt&&review?.attemptBindingSha256===journal.attemptBindingSha256&&
     approval.hostingPlanSha256===binding.hostingPlanSha256&&
@@ -488,7 +494,7 @@ function isolatedApprovalPolicy(approval,journal){
   check(p&&Object.keys(p).sort().join(',')==='binding,mode,planHash,policyCommentId,policySha256,reviewedRunnerSha'&&
     p.mode===isolatedMode&&p.binding===journal.attemptBindingSha256&&p.planHash===journal.planHash&&
     generationPattern.test(p.policyCommentId??'')&&hashPattern.test(p.policySha256??'')&&
-    /^[a-f0-9]{40}$/.test(p.reviewedRunnerSha??'')&&p.reviewedRunnerSha===approval.recoveryCompatibility?.codeRevision,
+    /^[a-f0-9]{40}$/.test(p.reviewedRunnerSha??'')&&p.reviewedRunnerSha===approval.isolatedRunnerMigration?.reviewedRunnerSha,
     'ISOLATED_POLICY_FORMAL_APPROVAL_REQUIRED');
   return p;
 }
@@ -1563,6 +1569,7 @@ export async function readCompatibleHostingEvidence(request,approval){
   const binding=approval?.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
   const evidence=approval?.compatibleHostingEvidence;
   const names=approval?.recoveryCompatibility?['bound','review','billing','recoveryDesign']:['bound','review','billing'];
+  if(approval?.isolatedRunnerMigration)names.push('isolatedMigrationReview','isolatedAdoption');
   check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')===[...names].sort().join(','),
     'COMPATIBLE_HOSTING_EVIDENCE_REQUIRED');
   await bucketPrivacy(request);
@@ -1581,7 +1588,8 @@ export async function readCompatibleHostingEvidence(request,approval){
   check(isCompatiblePlan(bundle.plan)&&initialJournal.attemptBindingSha256===binding&&initialJournal.done.length===0&&
     !initialJournal.rules&&!initialJournal.pending&&same(initialJournal.inventory,bundle.plan.before),
     'COMPATIBLE_HOSTING_BINDING_MISMATCH');
-  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing,recoveryDesignBytes:result.recoveryDesign};
+  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing,recoveryDesignBytes:result.recoveryDesign,
+    ...(approval?.isolatedRunnerMigration?{isolatedMigrationReviewBytes:result.isolatedMigrationReview,isolatedAdoptionBytes:result.isolatedAdoption}:{})};
 }
 
 function readEvidenceFile(path){
@@ -1594,6 +1602,7 @@ function approvedCompatibleCheckout(approval){
   const root=resolve(fileURLToPath(new URL('../../',import.meta.url)));
   const git=(...args)=>execFileSync('git',['-c','safe.directory='+root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
   const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  if(approval.isolatedRunnerMigration)return validateIsolatedMigrationCheckout({root,approval,git,gh});
   if(approval.recoveryCompatibility)return validateRecoveryCheckout({root,policy:approval.recoveryCompatibility,releaseApproval:approval,git,gh});
   const head=git('rev-parse','HEAD');
   check(resolve(git('rev-parse','--show-toplevel'))===resolve(fileURLToPath(new URL('../../',import.meta.url)))&&
@@ -1742,6 +1751,10 @@ async function compatibleCli(args){
       pinned.reportBytes.equals(authorization.reportBytes)&&pinned.billingBytes.equals(authorization.billingBytes),
       'RECOVERY_APPROVAL_EVIDENCE_CHANGED');
     authorization.recoveryDesignBytes=pinned.recoveryDesignBytes;
+    if(approval.isolatedRunnerMigration){
+      authorization.isolatedMigrationReviewBytes=pinned.isolatedMigrationReviewBytes;
+      authorization.isolatedAdoptionBytes=pinned.isolatedAdoptionBytes;
+    }
   }
   validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
