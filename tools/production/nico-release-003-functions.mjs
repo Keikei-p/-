@@ -475,6 +475,58 @@ export function checkBusiness(receipt, expected) {
     required.every(key=>key && receipt.checks?.[key] === 'PASS'), 'PREVIOUS_STAGE_AUTHENTICATED_BUSINESS_EVIDENCE_REQUIRED');
 }
 
+// Draft alternate mode: an in-process ticket cannot be supplied as JSON or
+// manufactured from a legacy receipt. Existing real-business mode is unchanged.
+const isolatedTickets=new WeakMap();
+const isolatedMode='isolated-plus-live-readonly-v1';
+function isolatedJournalDigest(journal){
+  const {hosting,...rest}=journal;
+  return fingerprint(rest);
+}
+function isolatedApprovalPolicy(approval,journal){
+  const p=approval?.isolatedBusinessPolicy;
+  check(p&&Object.keys(p).sort().join(',')==='binding,mode,planHash,policyCommentId,policySha256,reviewedRunnerSha'&&
+    p.mode===isolatedMode&&p.binding===journal.attemptBindingSha256&&p.planHash===journal.planHash&&
+    generationPattern.test(p.policyCommentId??'')&&hashPattern.test(p.policySha256??'')&&
+    /^[a-f0-9]{40}$/.test(p.reviewedRunnerSha??'')&&p.reviewedRunnerSha===approval.recoveryCompatibility?.codeRevision,
+    'ISOLATED_POLICY_FORMAL_APPROVAL_REQUIRED');
+  return p;
+}
+export async function prepareIsolatedBusinessTicket({request,bundle,initialJournal,approval,authorization,
+  expectedGeneration,stageCommentId,readOwnerComment}){
+  // The existing checkout/approval path remains mandatory. This draft does not
+  // update the fixed runner checkout authority or publish an approval.
+  const p=isolatedApprovalPolicy(approval,initialJournal);
+  check(generationPattern.test(stageCommentId??''),'ISOLATED_STAGE_COMMENT_REQUIRED');
+  const preview=await previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
+    expectedGeneration,policyCommentId:p.policyCommentId,stageCommentId,readOwnerComment,
+    expectedPolicySha256:p.policySha256});
+  check(preview.state==='ISOLATED_EVIDENCE_REVIEW_CANDIDATE'&&preview.result?.mode===isolatedMode&&
+    preview.result.stage===preview.checkpoint.stage&&preview.result.productionMutation==='NOT_TESTED'&&
+    preview.result.deferredRealReceiptRequired===true&&preview.checkpoint.journalGeneration===expectedGeneration,
+    'ISOLATED_VERIFIED_PREVIEW_REQUIRED');
+  const ticket=Object.freeze({});
+  isolatedTickets.set(ticket,{stage:preview.checkpoint.stage,binding:p.binding,planHash:p.planHash,
+    approvalDigest:fingerprint(approval),journalDigest:preview.journalDigest,generation:expectedGeneration,
+    inventorySha256:preview.checkpoint.inventorySha256,revision:preview.checkpoint.revision});
+  return ticket;
+}
+function checkCompatibleBusiness(receipt,{bundle,journal,approval,generation}){
+  const stage=journal.done.length,expected={planHash:bundle.planHash,stage,revision:journal.done[stage-1]?.proof.revision,
+    checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)};
+  const t=receipt&&typeof receipt==='object'?isolatedTickets.get(receipt):undefined;
+  if(!t){checkBusiness(receipt,expected);return false;}
+  isolatedApprovalPolicy(approval,journal);
+  check(isCompatiblePlan(bundle.plan)&&[8,9,10,11].includes(stage)&&!journal.pending&&
+    journal.rules?.state==='RULES_VERIFIED'&&!journal.attemptedStages.some(x=>x.direction==='rollback')&&
+    (stage===11||!journal.hosting)&&t.stage===stage&&t.binding===journal.attemptBindingSha256&&
+    t.planHash===bundle.planHash&&t.approvalDigest===fingerprint(approval)&&
+    t.journalDigest===isolatedJournalDigest(journal)&&t.inventorySha256===expected.inventorySha256&&
+    t.revision===expected.revision&&(generation===undefined||t.generation===generation),
+    'ISOLATED_TICKET_CHECKPOINT_MISMATCH');
+  return true;
+}
+
 function compatibilityVerified(proof) {
   const value = proof?.compatibility;
   return proof?.rulesPlanHash === rulesPlanHash && proof.baselineRuleset === liveRuleset &&
@@ -1147,9 +1199,16 @@ export async function executeStep({request, bundle, journal, direction, manual, 
       journal.rules.functionsPlanSha256===planHash && journal.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset &&
       journal.rules.proofSha256===approval.rulesCutover?.authenticatedPostCutover?.evidenceSha256 &&
       hashPattern.test(journal.rules.proofSha256), 'RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
-    if (next > 0) checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
-      checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
-    if(compatible&&next===9){
+    let isolatedBusiness=false;
+    if(next>0){
+      if(compatible)isolatedBusiness=checkCompatibleBusiness(previousBusiness,{bundle,journal,approval});
+      else checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
+        checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+    }
+    // The alternate loader already requires all three legacy compatibility
+    // checks in separate isolated/live evidence at stage 9; never fake a PASS
+    // property on the old production receipt.
+    if(compatible&&next===9&&!isolatedBusiness){
       check(['legacySaveAfterCompatibility','legacyCorrectionAfterCompatibility','compatibleReadersAndRankings']
         .every(key=>previousBusiness?.checks?.[key]==='PASS'),'COMPATIBLE_LEGACY_BUSINESS_PROOF_REQUIRED');
     }
@@ -1321,7 +1380,7 @@ export function functionTransport(token, writable=false, journalWritable=false) 
 // This uses the existing exact-generation journal, full inventory and lineage
 // adapters; no caller-supplied checkpoint or evidence PASS flags are accepted.
 export async function previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
-  expectedGeneration,policyCommentId,stageCommentId,readOwnerComment}){
+  expectedGeneration,policyCommentId,stageCommentId,readOwnerComment,expectedPolicySha256}){
   check(typeof readOwnerComment==='function','ISOLATED_OWNER_COMMENT_READER_REQUIRED');
   const readOnly=async(method,address,body,bytes)=>{
     check(method==='GET'&&body===undefined,'ISOLATED_PREVIEW_GET_ONLY');
@@ -1349,19 +1408,22 @@ export async function previewIsolatedBusinessEvidence({request,bundle,initialJou
     adapters:{fingerprint,hashInventory,matchesApprovedSource,sourceOf,
       runningProof:fn=>runningProof(readOnly,fn),verifyArchive:artifact=>verifyArchive(readOnly,artifact)}});
   await verifyActivationRules(readOnly,approval.rulesCutover,journal.rules);
-  const result=await loadIsolatedBusinessEvidence({checkpoint,policyComment:await readComment(policyCommentId),policyCommentId,
+  const policyComment=await readComment(policyCommentId);
+  if(expectedPolicySha256!==undefined)check(hashPattern.test(expectedPolicySha256)&&
+    JSON.parse(policyComment.body).sha256===expectedPolicySha256,'ISOLATED_POLICY_APPROVAL_PIN_CHANGED');
+  const result=await loadIsolatedBusinessEvidence({checkpoint,policyComment,policyCommentId,
     stageComment:await readComment(stageCommentId),stageCommentId,
     readPinnedPrivate:(object,pin)=>pinnedEvidenceBytes(readOnly,object,pin)});
   const latest=await coordinator.read();
   check(latest.generation===observed.generation&&same(latest.state,observed.state)&&
     same(hashInventory(await inventory(readOnly)),journal.inventory),'ISOLATED_PREVIEW_CHECKPOINT_CHANGED');
   return {state:'ISOLATED_EVIDENCE_REVIEW_CANDIDATE',stage:checkpoint.stage,checkpoint,result,
-    productionMutation:'NOT_TESTED',releaseAuthorized:false,writes:0};
+    journalDigest:isolatedJournalDigest(journal),productionMutation:'NOT_TESTED',releaseAuthorized:false,writes:0};
 }
 
 // Verify all final sources and flags (including the two additional writers)
 // against the shared checkpoint. Called immediately before each Hosting write.
-export async function verifyCompatibleFinalInventory({request,bundle,journal,approval,authorization}){
+export async function verifyCompatibleFinalInventory({request,bundle,journal,approval,authorization,isolatedFinalBusiness}){
   validateJournal(bundle,journal);
   check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
   validateFreshApproval({...authorization,approval,bundle,journal});
@@ -1390,7 +1452,9 @@ export async function verifyCompatibleFinalInventory({request,bundle,journal,app
     check(latest?.proof&&same(await runningProof(request,fn),latest.proof),'COMPATIBLE_FINAL_RUNTIME_UNVERIFIED');
   }
   const final=journal.done.at(-1);
-  checkBusiness(approval.finalBusiness,{planHash:bundle.planHash,stage:11,revision:final.proof.revision,
+  if(isolatedFinalBusiness!==undefined){
+    check(checkCompatibleBusiness(isolatedFinalBusiness,{bundle,journal,approval}),'ISOLATED_FINAL_BUSINESS_TICKET_REQUIRED');
+  }else checkBusiness(approval.finalBusiness,{planHash:bundle.planHash,stage:11,revision:final.proof.revision,
     checkpointAt:journal.checkpointAt,inventorySha256:approval.finalFunctionsInventorySha256});
   await verifyActivationRules(request,approval.rulesCutover,journal.rules);
   check(same(hashInventory(await inventory(request)),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
@@ -1562,7 +1626,7 @@ function operatorToken(){
 // All production operations retain the approved main/Owner/audit gates.
 // The Hosting workflow remains the sole Hosting release entrypoint.
 export async function runCompatibleOperation({coordinator,bundle,initialJournal,operation,approval,authorization,
-  expectedGeneration,manual,previousBusiness,request,rulesRequest,hostingBundle}){
+  expectedGeneration,manual,previousBusiness,request,rulesRequest,hostingBundle,isolatedStageCommentId,readOwnerComment}){
   validateJournal(bundle,initialJournal);
   check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
   const isRules=operation.startsWith('rules-');
@@ -1611,9 +1675,14 @@ export async function runCompatibleOperation({coordinator,bundle,initialJournal,
   check(!journal.pending&&!journal.attemptedStages.some(x=>x.direction===direction&&x.stage===index+1),'COMPATIBLE_STAGE_ALREADY_ATTEMPTED');
   if(forward){
     check(journal.rules?.state==='RULES_VERIFIED','RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
-    if(index>0)checkBusiness(previousBusiness,{planHash:bundle.planHash,stage:index,revision:journal.done[index-1].proof.revision,
-      checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+    if(isolatedStageCommentId!==undefined){
+      check(previousBusiness===undefined&&[8,9,10].includes(index),'ISOLATED_FORWARD_STAGE_ONLY');
+      previousBusiness=await prepareIsolatedBusinessTicket({request,bundle,initialJournal,approval,authorization,
+        expectedGeneration,stageCommentId:isolatedStageCommentId,readOwnerComment});
+    }
+    if(index>0)checkCompatibleBusiness(previousBusiness,{bundle,journal,approval,generation:expectedGeneration});
   }else{
+    check(isolatedStageCommentId===undefined,'ISOLATED_FORWARD_STAGE_ONLY');
     check(compatibleRecoveryStages(bundle.plan.stages,journal)[0]?.name===step.name&&
       (!journal.individualWriterExposed||index>=9),'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
   }
@@ -1704,10 +1773,14 @@ async function compatibleCli(args){
   }
   const {rulesTransport}=await import('./nico-release-003-rules.mjs');
   const rulesRequest=rulesTransport(token,['rules-apply','rules-rollback'].includes(operation));
+  const isolated=operation==='functions-apply'&&typeof extra==='string'&&extra.startsWith('isolated:');
   const result=await runCompatibleOperation({coordinator,bundle,initialJournal,operation,approval,authorization,
     expectedGeneration:generation,manual,request,rulesRequest,
     hostingBundle:operation==='initialize'?json(extra):undefined,
-    previousBusiness:operation==='functions-apply'&&extra?getApproval(extra):undefined});
+    previousBusiness:operation==='functions-apply'&&extra&&!isolated?getApproval(extra):undefined,
+    ...(isolated?{isolatedStageCommentId:extra.slice('isolated:'.length),
+      readOwnerComment:id=>JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
+        {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}))}:{})});
   console.log(JSON.stringify(result));
   if(['RULES_PRESERVATION_FAILED','RULES_NOT_SWITCHED'].includes(result.state))process.exitCode=1;
 }
