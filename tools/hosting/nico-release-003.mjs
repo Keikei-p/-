@@ -299,8 +299,8 @@ export async function rollbackHosting({request, publicGet, expectedCurrent, expe
 
 // The existing manual Workflow remains the only production Hosting writer.
 export async function runCompatibleHosting({coordinator,bundle,initialJournal,approval,authorization,
-  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause}){
-  const {validateFreshApproval,verifyCompatibleFinalInventory}=await import('../production/nico-release-003-functions.mjs');
+  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause,readOwnerComment}){
+  const {validateFreshApproval,verifyCompatibleFinalInventory,prepareIsolatedBusinessTicket}=await import('../production/nico-release-003-functions.mjs');
   requireCondition(bundle.plan.schema==='nico-compatible-functions-plan-v1'&&
     ['release','rollback'].includes(operation)&&/^[1-9][0-9]*$/.test(expectedGeneration??''),
     'COMPATIBLE_HOSTING_OPERATION_REQUIRED');
@@ -311,9 +311,17 @@ export async function runCompatibleHosting({coordinator,bundle,initialJournal,ap
   const j=observed.state.journal;
   requireCondition(j.attemptBindingSha256===initialJournal.attemptBindingSha256&&
     j.attemptBinding.hostingPlanSha256===expectedPlanHash,'COMPATIBLE_HOSTING_BINDING_MISMATCH');
-  const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization});
+  let isolatedFinalBusiness;
+  const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization,isolatedFinalBusiness});
   if(operation==='release'){
     requireCondition(manual===confirmation&&!j.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
+    const final=approval.finalBusiness;
+    if(final?.mode==='isolated-plus-live-readonly-v1'){
+      requireCondition(Object.keys(final).sort().join(',')==='mode,stageCommentId'&&
+        j.done.length===11&&typeof readOwnerComment==='function','ISOLATED_FINAL_BUSINESS_PIN_REQUIRED');
+      isolatedFinalBusiness=await prepareIsolatedBusinessTicket({request:functionRequest,bundle,initialJournal,approval,authorization,
+        expectedGeneration,stageCommentId:final.stageCommentId,readOwnerComment});
+    }
     await verify(j);
     return coordinator.run('hosting-apply',expectedGeneration,({journal,scope})=>
       releaseHosting({request,publicGet,assets,expectedPlanHash,manual,approval,journal,scope,log,pause,
@@ -464,7 +472,8 @@ async function main() {
     const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
       id=>readHistoricalOwnerHandoff(gh('repos/Keikei-p/-/issues/comments/'+id),id,initialJournal.attemptBindingSha256,functionRequest));
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
-      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
+      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
+      readOwnerComment:id=>gh('repos/Keikei-p/-/issues/comments/'+id)});
     console.log(JSON.stringify(result));
     return;
   }
