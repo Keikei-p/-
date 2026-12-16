@@ -2,6 +2,7 @@
 // live journal/inventory/source. Never derive expected values from the receipt.
 import {createHash} from 'node:crypto';
 import {validateIsolatedBusinessCandidate} from './rr006-isolated-business-candidate.mjs';
+import {loadStage10FormalAdoption} from './rr006-stage10-formal-adoption.mjs';
 const issue='https://api.github.com/repos/Keikei-p/-/issues/832';
 const mode='isolated-plus-live-readonly-v1',attempt='rr006-20261210';
 const hash=/^[a-f0-9]{64}$/,gen=/^[1-9][0-9]*$/,commit=/^[a-f0-9]{40}$/;
@@ -15,7 +16,9 @@ function ownerPin(c,id,schema,extra){
  check(exact(p,['schema','binding','generation','sha256',...extra])&&p.schema===schema&&hash.test(p.binding)&&gen.test(p.generation)&&hash.test(p.sha256));
  return p;
 }
-export async function loadIsolatedBusinessEvidence({policyComment,policyCommentId,stageComment,stageCommentId,checkpoint,readPinnedPrivate,nowMs=Date.now()}){
+export async function loadIsolatedBusinessEvidence({policyComment,policyCommentId,stageComment,stageCommentId,
+ ownerRiskAdoptionComment,ownerRiskAdoptionPin,stage10IndependentReviewPin,reviewedRunnerSha,
+ checkpoint,readPinnedPrivate,nowMs=Date.now()}){
  const ids=['candidate','planHash','binding'],st=['stage','revision','inventorySha256','journalGeneration','checkpointAt','sourceSha256','flagsSha256'];
  check(exact(checkpoint,[...ids,...st])&&commit.test(checkpoint.candidate)&&[8,9,10,11].includes(checkpoint.stage)&&
    gen.test(checkpoint.journalGeneration)&&typeof checkpoint.revision==='string'&&checkpoint.revision.length>0&&
@@ -46,7 +49,17 @@ export async function loadIsolatedBusinessEvidence({policyComment,policyCommentI
  check(exact(live,['schema',...ids,...st,'mode','observedAt','checks'])&&live.schema==='nico-rr006-live-readonly-results-v1'&&equal(live,checkpoint,[...ids,...st])&&live.mode==='authenticated-production-readonly');
  const {flagsSha256,...identity}=checkpoint;
  const base={attempt,mode,...identity,policySha256:pp.sha256,isolatedEvidenceSha256:m.isolated.sha256,liveEvidenceSha256:m.live.sha256};
- const expected={...base,authenticatedPolicyVerified:true,actualEvidenceBytesVerified:true,liveObservationVerified:true,ownerAcceptedDeferredMutation:true};
- const receipt={...base,liveObservedAt:live.observedAt,productionMutation:'NOT_TESTED',deferredRealReceiptRequired:true,isolatedChecks:isolated.checks,liveChecks:live.checks};
- return Object.freeze({...validateIsolatedBusinessCandidate(receipt,expected,nowMs),isolatedMethod:isolated.method});
+ let formalAdoption={};
+ if(checkpoint.stage===10){
+   check(ownerRiskAdoptionComment&&ownerRiskAdoptionPin&&stage10IndependentReviewPin&&commit.test(reviewedRunnerSha??''));
+   formalAdoption={flagsSha256:checkpoint.flagsSha256,...await loadStage10FormalAdoption({
+     ownerRiskAdoptionComment,ownerRiskAdoptionPin,stage10IndependentReviewPin,checkpoint,reviewedRunnerSha,
+     policySha256:pp.sha256,stageManifestSha256:sp.sha256,
+     isolatedEvidenceSha256:m.isolated.sha256,liveEvidenceSha256:m.live.sha256,readPinnedPrivate,nowMs})};
+ }else check(ownerRiskAdoptionComment===undefined&&ownerRiskAdoptionPin===undefined&&
+   stage10IndependentReviewPin===undefined,'STAGE10_FORMAL_ADOPTION_SCOPE_INVALID');
+ const expected={...base,...formalAdoption,authenticatedPolicyVerified:true,actualEvidenceBytesVerified:true,liveObservationVerified:true};
+ const receipt={...base,...formalAdoption,liveObservedAt:live.observedAt,productionMutation:'NOT_TESTED',
+   deferredRealReceiptRequired:true,isolatedChecks:isolated.checks,liveChecks:live.checks};
+ return Object.freeze({...validateIsolatedBusinessCandidate(receipt,expected,nowMs),...formalAdoption,isolatedMethod:isolated.method});
 }
