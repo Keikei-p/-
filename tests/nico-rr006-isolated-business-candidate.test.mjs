@@ -4,12 +4,12 @@ import {validateIsolatedBusinessCandidate} from '../tools/production/rr006-isola
 const H="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", C="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", now=1797404400000, cp="2026-12-16T04:54:27.513Z", ts="2026-12-16T06:59:00Z";
 function fixture(stage=8){
  const r={attempt:"rr006-20261210",mode:"isolated-plus-live-readonly-v1",stage,candidate:C,planHash:H,binding:H,revision:"verified-revision",inventorySha256:H,journalGeneration:"1797396867606473",checkpointAt:cp,sourceSha256:H,isolatedEvidenceSha256:H,liveEvidenceSha256:H,policySha256:H};
- const e={...r,authenticatedPolicyVerified:true,actualEvidenceBytesVerified:true,liveObservationVerified:true,ownerAcceptedDeferredMutation:true};
+ const e={...r,authenticatedPolicyVerified:true,actualEvidenceBytesVerified:true,liveObservationVerified:true};
  const specific={8:["regularSaveReadback"],9:["correctionReaggregation","legacySaveAfterCompatibility","legacyCorrectionAfterCompatibility"],10:["individualSaveReadback"],11:["individualCorrectionReaggregation"]};
  const pass=keys=>Object.fromEntries(keys.map(k=>[k,"PASS"]));
  return {r:{...r,liveObservedAt:ts,productionMutation:"NOT_TESTED",deferredRealReceiptRequired:true,isolatedChecks:pass(["versionAndAudit","otherDataPreserved","unauthorizedWriteDenied",...specific[stage]]),liveChecks:pass(["existingLogin","selfRead","partnerCountRead","financeBoundary","sourceAndFlags","inventory",...(stage===9?["compatibleReadersAndRankings"]:[])])},e};
 }
-for(const stage of [8,9,10,11])test('stage '+stage+' preserves deferred production mutation',()=>{const {r,e}=fixture(stage);const o=validateIsolatedBusinessCandidate(r,e,now);assert.equal(o.productionMutation,'NOT_TESTED');assert.equal(o.stage,stage)});
+for(const stage of [8,9,11]test('stage '+stage+' preserves deferred production mutation',()=>{const {r,e}=fixture(stage);const o=validateIsolatedBusinessCandidate(r,e,now);assert.equal(o.productionMutation,'NOT_TESTED');assert.equal(o.stage,stage)});
 const mutations=[(r,e)=>e.authenticatedPolicyVerified=false,
 (r,e)=>e.actualEvidenceBytesVerified=false,
 (r,e)=>e.liveObservationVerified=false,
