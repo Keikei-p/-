@@ -9,8 +9,27 @@ export function validateIsolatedBusinessCandidate(receipt, expected, nowMs=Date.
   if(!object(expected)||!object(receipt)||expected.attempt!=='rr006-20261210'||
     ![8,9,10,11].includes(expected.stage)||expected.mode!=='isolated-plus-live-readonly-v1'||
     expected.authenticatedPolicyVerified!==true||expected.actualEvidenceBytesVerified!==true||
-    expected.liveObservationVerified!==true||expected.ownerAcceptedDeferredMutation!==true)fail();
-  const identity=['attempt','mode','stage','candidate','planHash','binding','revision','inventorySha256','journalGeneration','checkpointAt','sourceSha256','isolatedEvidenceSha256','liveEvidenceSha256','policySha256'];
+    expected.liveObservationVerified!==true)fail();
+  const ownerFields=['flagsSha256','ownerRiskAdoptionVerified','ownerAcceptedDeferredMutation','ownerAdoptionCommentId',
+    'ownerAdoptionCommentAuthor','ownerAdoptionCommentAuthorId','ownerAdoptionCommentBodySha256',
+    'ownerRiskAdoptionGeneration','ownerRiskAdoptionSha256','ownerRiskAdoptionStatementSha256',
+    'stage10IndependentReviewVerified','stage10IndependentReviewGeneration','stage10IndependentReviewSha256',
+    'stage10IndependentReviewReviewedRunnerSha','stage10IndependentReviewReviewer','stage10IndependentReviewReviewedAt'];
+  if(expected.stage===10){
+    if(expected.ownerRiskAdoptionVerified!==true||expected.ownerAcceptedDeferredMutation!==true||
+      expected.ownerAdoptionCommentAuthor!=='Keikei-p'||expected.ownerAdoptionCommentAuthorId!==313776214||
+      !gen.test(expected.ownerAdoptionCommentId??'')||!gen.test(expected.ownerRiskAdoptionGeneration??'')||
+      !hash.test(expected.flagsSha256??'')||!hash.test(expected.ownerAdoptionCommentBodySha256??'')||
+      !hash.test(expected.ownerRiskAdoptionSha256??'')||!hash.test(expected.ownerRiskAdoptionStatementSha256??'')||
+      expected.stage10IndependentReviewVerified!==true||!gen.test(expected.stage10IndependentReviewGeneration??'')||
+      !hash.test(expected.stage10IndependentReviewSha256??'')||!sha.test(expected.stage10IndependentReviewReviewedRunnerSha??'')||
+      expected.stage10IndependentReviewReviewer!=='Muse'||
+      !Number.isFinite(Date.parse(expected.stage10IndependentReviewReviewedAt))||
+      Date.parse(expected.stage10IndependentReviewReviewedAt)>nowMs)fail();
+  }else if(ownerFields.some(k=>own(expected,k)||own(receipt,k)))fail();
+  const identity=['attempt','mode','stage','candidate','planHash','binding','revision','inventorySha256','journalGeneration',
+    'checkpointAt','sourceSha256','isolatedEvidenceSha256','liveEvidenceSha256','policySha256',
+    ...(expected.stage===10?ownerFields:[])];
   if(!identity.every(k=>own(expected,k)&&own(receipt,k)&&receipt[k]===expected[k])||
     !sha.test(expected.candidate)||!gen.test(expected.journalGeneration)||typeof expected.revision!=='string'||!expected.revision||
     !['planHash','binding','inventorySha256','sourceSha256','isolatedEvidenceSha256','liveEvidenceSha256','policySha256'].every(k=>hash.test(expected[k])))fail();
@@ -23,5 +42,8 @@ export function validateIsolatedBusinessCandidate(receipt, expected, nowMs=Date.
   if(!exact(receipt,[...identity,'liveObservedAt','productionMutation','deferredRealReceiptRequired','isolatedChecks','liveChecks'])||
      !pass(receipt.isolatedChecks,['versionAndAudit','otherDataPreserved','unauthorizedWriteDenied',...specific[expected.stage]])||
      !pass(receipt.liveChecks,live))fail();
-  return Object.freeze({mode:receipt.mode,stage:receipt.stage,isolatedVerification:'PASS',liveReadOnlyVerification:'PASS',productionMutation:'NOT_TESTED',deferredRealReceiptRequired:true});
+  return Object.freeze({mode:receipt.mode,stage:receipt.stage,isolatedVerification:'PASS',liveReadOnlyVerification:'PASS',
+    ...(expected.stage===10?{stage10FormalAcceptance:'PASS',ownerRiskAdoptionVerified:true,
+      stage10IndependentReviewVerified:true}:{}),
+    productionMutation:'NOT_TESTED',deferredRealReceiptRequired:true});
 }
