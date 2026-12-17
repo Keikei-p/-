@@ -1520,23 +1520,35 @@ export function readOwnerFunctionsApproval(comment,id,binding,kind,request){
   return readPinnedOwnerApproval(comment,id,binding,kind,request,false);
 }
 
+// Hosting uses its own private object, never the historical Functions archive.
+export function readOwnerHostingHandoff(comment,id,binding,request,expected){
+  check(expected?.binding===binding&&hashPattern.test(binding??'')&&
+    expected.operation==='hosting-apply'&&generationPattern.test(expected.generation??'')&&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(expected.claimId??'')&&
+    hashPattern.test(expected.journalSha256??''),'HOSTING_HANDOFF_EXPECTATION_REQUIRED');
+  return readPinnedOwnerApproval(comment,id,binding,'handoff',request,false,expected);
+}
+
 // Only a checkpointed lineage reader may use an immutable backup. Current
 // release/handoff approvals retain their exact-generation-only contract.
 export function readHistoricalOwnerHandoff(comment,id,binding,request){
   return readPinnedOwnerApproval(comment,id,binding,'handoff',request,true);
 }
 
-async function readPinnedOwnerApproval(comment,id,binding,kind,request,historical){
+async function readPinnedOwnerApproval(comment,id,binding,kind,request,historical,hostingExpected){
   check(comment?.user?.login==='Keikei-p'&&comment.user.id===313776214&&
     String(comment.id)===id&&comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832',
     'OWNER_ISSUE_APPROVAL_REQUIRED');
   const pin=JSON.parse(comment.body.trim());
-  if(pin?.schema!=='nico-rr006-private-owner-approval-v1')return pin;
+  if(pin?.schema!=='nico-rr006-private-owner-approval-v1'){
+    check(!hostingExpected,'PRIVATE_HOSTING_HANDOFF_PIN_REQUIRED');
+    return pin;
+  }
   check(['release','handoff'].includes(kind)&&hashPattern.test(binding??'')&&
     Object.keys(pin).sort().join(',')==='binding,generation,kind,schema,sha256'&&
     pin.kind===kind&&pin.binding===binding&&typeof pin.generation==='string'&&
     generationPattern.test(pin.generation)&&hashPattern.test(pin.sha256??''),'PRIVATE_OWNER_APPROVAL_PIN_REQUIRED');
-  const object='nico-release-control/rr006-20261210/evidence/'+binding+'/approval-'+kind;
+  const object='nico-release-control/rr006-20261210/evidence/'+binding+'/approval-'+(hostingExpected?'hosting-handoff':kind);
   await bucketPrivacy(request);
   let bytes;
   try {
@@ -1555,6 +1567,15 @@ async function readPinnedOwnerApproval(comment,id,binding,kind,request,historica
     bytes=await pinnedEvidenceBytes(request,archived,{generation:String(meta.generation),sha256:pin.sha256});
   }
   const approval=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
+  if(hostingExpected){
+    check(!historical&&kind==='handoff'&&
+      Object.keys(approval??{}).sort().join(',')===
+        'attemptBindingSha256,claimId,evidenceSha256,generation,independentReview,journalSha256,operation,previousOperatorStopped,reviewedAt,schema'&&
+      approval.schema==='nico-rr006-hosting-handoff-v1'&&approval.operation==='hosting-apply'&&
+      approval.independentReview==='PASS','PRIVATE_HOSTING_HANDOFF_SCOPE_MISMATCH');
+    validateHandoffApproval(approval,hostingExpected);
+    return approval;
+  }
   // Private storage is a transport, not a review-mode exemption. Both modes
   // still require the exact Owner comment, generation, hash and downstream validators.
   const review=approval?.releaseReadiness?.freshAttemptReview,stage=approval?.stageRecovery;
@@ -1751,10 +1772,14 @@ async function compatibleCli(args){
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const token=operatorToken();
   const readOnly=functionTransport(token,false);
-  const readOwner=(id,kind,historical=false)=>{
+  const readOwner=(id,kind,historical=false,hostingExpected)=>{
     check(/^[1-9]\d*$/.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
     const comment=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
       {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}));
+    if(hostingExpected){
+      check(kind==='handoff'&&!historical,'PRIVATE_HOSTING_HANDOFF_SCOPE_MISMATCH');
+      return readOwnerHostingHandoff(comment,id,initialJournal.attemptBindingSha256,readOnly,hostingExpected);
+    }
     return historical?readHistoricalOwnerHandoff(comment,id,initialJournal.attemptBindingSha256,readOnly):
       readOwnerFunctionsApproval(comment,id,initialJournal.attemptBindingSha256,kind,readOnly);
   };
@@ -1798,10 +1823,21 @@ async function compatibleCli(args){
     const {rulesTransport}=await import('./nico-release-003-rules.mjs');
     const {hostingTransport,reconcileInterruptedHosting}=await import('../hosting/nico-release-003.mjs');
     const hostingRequest=hostingTransport(()=>token,false);
+    // Only the pre-intent failed release is admitted by this new private path.
+    // Existing coordinator still re-reads, checks live inventory twice and CASes.
+    let hostingExpected;
+    if(operation==='hosting-handoff'&&state.claim.operation==='hosting-apply'&&state.claim.checkpointCount===0){
+      const j=state.journal;
+      const journalSha256=fingerprint(j);
+      check(state.claim.initialJournalSha256===journalSha256&&j.done.length===11&&
+        j.rules?.state==='RULES_VERIFIED'&&!j.pending&&!j.hosting,'PRIVATE_HOSTING_HANDOFF_UNTOUCHED_REQUIRED');
+      hostingExpected={binding:initialJournal.attemptBindingSha256,generation,claimId:state.claim.id,
+        operation:'hosting-apply',journalSha256};
+    }
     const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
       ...(operation==='hosting-handoff'?{reconcile:({operation,journal})=>
         reconcileInterruptedHosting({request:hostingRequest,operation,journal})}:{}),
-      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:()=>readOwner(extra,'handoff')});
+      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:()=>readOwner(extra,'handoff',false,hostingExpected)});
     console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
     return;
   }
