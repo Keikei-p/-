@@ -231,7 +231,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   const {plan, planHash, files, uploads} = await planHosting({request, publicGet, assets});
   requireCondition(planHash === expectedPlanHash, 'APPROVED_PLAN_MISMATCH');
   await verifyFunctions();
-  await checkRanking(publicGet, directRanking);
+  await checkRanking(publicGet, directRanking + rankingPath);
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_CREATE');
   const label = planHash.slice(0, 63);
   await checkpoint({pending:'CREATING',rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
@@ -253,7 +253,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   const finalized = await readVersion(request, created.name);
   requireCondition(fingerprint(finalized.files) === fingerprint(files) &&
     fingerprint(finalized.config) === fingerprint(plan.config), 'FINALIZED_VERSION_DIFFERS_FROM_PLAN');
-  await checkRanking(publicGet, directRanking);
+  await checkRanking(publicGet, directRanking + rankingPath);
   await verifyFunctions();
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_PUBLISH');
   await checkpoint({pending:'PUBLISHING',version:created.name,rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
@@ -299,8 +299,8 @@ export async function rollbackHosting({request, publicGet, expectedCurrent, expe
 
 // The existing manual Workflow remains the only production Hosting writer.
 export async function runCompatibleHosting({coordinator,bundle,initialJournal,approval,authorization,
-  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause,readOwnerComment}){
-  const {validateFreshApproval,verifyCompatibleFinalInventory,prepareIsolatedBusinessTicket}=await import('../production/nico-release-003-functions.mjs');
+  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause,readOwnerComment,approvalId,dispatchTicket}){
+  const {validateFreshApproval,verifyCompatibleFinalInventory,prepareIsolatedBusinessTicket,validateHostingDispatchClaim}=await import('../production/nico-release-003-functions.mjs');
   requireCondition(bundle.plan.schema==='nico-compatible-functions-plan-v1'&&
     ['release','rollback'].includes(operation)&&/^[1-9][0-9]*$/.test(expectedGeneration??''),
     'COMPATIBLE_HOSTING_OPERATION_REQUIRED');
@@ -315,18 +315,24 @@ export async function runCompatibleHosting({coordinator,bundle,initialJournal,ap
   const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization,isolatedFinalBusiness});
   if(operation==='release'){
     requireCondition(manual===confirmation&&!j.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
+    let dispatchAuthority;
+    if(approval.hostingSuccessor!==undefined){
+      dispatchAuthority={approval,approvalId,ticket:dispatchTicket};
+      validateHostingDispatchClaim({state:observed.state,...dispatchAuthority});
+    }else requireCondition(!dispatchTicket&&!observed.state.hostingDispatch,'HOSTING_DISPATCH_SCOPE_MISMATCH');
     const final=approval.finalBusiness;
     if(final?.mode==='isolated-plus-live-readonly-v1'){
       requireCondition(Object.keys(final).sort().join(',')==='mode,stageCommentId'&&
         j.done.length===11&&typeof readOwnerComment==='function','ISOLATED_FINAL_BUSINESS_PIN_REQUIRED');
       isolatedFinalBusiness=await prepareIsolatedBusinessTicket({request:functionRequest,bundle,initialJournal,approval,authorization,
-        expectedGeneration,stageCommentId:final.stageCommentId,readOwnerComment});
+        expectedGeneration,stageCommentId:final.stageCommentId,readOwnerComment,dispatchAuthority});
     }
     await verify(j);
     return coordinator.run('hosting-apply',expectedGeneration,({journal,scope})=>
       releaseHosting({request,publicGet,assets,expectedPlanHash,manual,approval,journal,scope,log,pause,
-        verifyFunctions:()=>verify(journal)}));
+        verifyFunctions:()=>verify(journal)}),dispatchAuthority);
   }
+  requireCondition(!dispatchTicket,'HOSTING_DISPATCH_SCOPE_MISMATCH');
   requireCondition(manual==='CONFIRM_NICO_HOSTING_ROLLBACK'&&approval.approvedForCompatibleRecovery===true&&
     versionPattern.test(expectedCurrent??'')&&j.hosting?.released===expectedCurrent&&!j.hosting.pending&&j.hosting.planHash===expectedPlanHash&&
     j.hosting.rollback===lock.baselineVersion,'FRESH_HOSTING_ROLLBACK_CHECKPOINT_REQUIRED');
@@ -389,7 +395,7 @@ export function readCandidate(path) {
 }
 
 export async function publicGet(url) {
-  requireCondition(url.startsWith(`${origin}/`) || url === directRanking, 'UNKNOWN_PUBLIC_URL');
+  requireCondition(url.startsWith(`${origin}/`) || url === directRanking || url === directRanking + rankingPath, 'UNKNOWN_PUBLIC_URL');
   const response = await fetch(url, {redirect:'error', cache:'no-store', signal:AbortSignal.timeout(25000),
     headers:{'Cache-Control':'no-cache'}});
   return {status: response.status, bytes: Buffer.from(await response.arrayBuffer()),
@@ -467,6 +473,7 @@ async function main() {
     const approval=await compatibleHostingOwnerApproval(JSON.parse(readFileSync(approvalFile,'utf8')),process.env.NICO_APPROVAL_ID,functionRequest,readOwnerFunctionsApproval);
     const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
     const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    const evidence=await readCompatibleHostingEvidence(functionRequest,approval);
     let reviewedPr;
     if(approval.isolatedRunnerMigration){
       const {validateIsolatedMigrationCheckout}=await import('../production/rr006-isolated-runner-migration.mjs');
@@ -476,11 +483,15 @@ async function main() {
       requireCondition(/^[a-f0-9]{40}$/.test(reviewedRunner??''),'ISOLATED_MIGRATION_REVIEWED_SHA_REQUIRED');
       const shallow=git('rev-parse','--is-shallow-repository');
       requireCondition(['true','false'].includes(shallow),'ISOLATED_MIGRATION_REPOSITORY_REQUIRED');
+      const successor=approval.hostingSuccessor;
+      const successorRefs=successor?[successor.priorMainSha,successor.reviewedHead,successor.mergedMainSha]:[];
+      requireCondition(successorRefs.every(x=>/^[a-f0-9]{40}$/.test(x??'')),'HOSTING_SUCCESSOR_APPROVAL_REQUIRED');
       execFileSync('git',['-C',root,'fetch','--no-tags',...(shallow==='true'?['--unshallow']:[]),'origin',
         '628dc40bd39433cc6462292e1da65826191f06d3',
         'cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',
-        '6648e45e9678bbc113bc5d72ba39230c431be016',reviewedRunner],{stdio:['ignore','pipe','ignore']});
-      reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA});
+        '6648e45e9678bbc113bc5d72ba39230c431be016',reviewedRunner,...successorRefs],{stdio:['ignore','pipe','ignore']});
+      reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA,
+        hostingSuccessorReviewBytes:evidence.hostingSuccessorReviewBytes});
     }else{
       reviewedPr=gh('repos/Keikei-p/-/pulls/849');
       const head=git('rev-parse','HEAD');
@@ -497,14 +508,15 @@ async function main() {
         'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
     }
 
-    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes,hostingSuccessorReviewBytes}=evidence;
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
     bindOwnerBudget(approval,initialJournal,gh);
     const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
       id=>readHistoricalOwnerHandoff(gh('repos/Keikei-p/-/issues/comments/'+id),id,initialJournal.attemptBindingSha256,functionRequest));
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
-      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities,isolatedMigrationReviewBytes,isolatedAdoptionBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
-      readOwnerComment:id=>gh('repos/Keikei-p/-/issues/comments/'+id)});
+      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities,isolatedMigrationReviewBytes,isolatedAdoptionBytes,hostingSuccessorReviewBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
+      readOwnerComment:id=>gh('repos/Keikei-p/-/issues/comments/'+id),approvalId:process.env.NICO_APPROVAL_ID,
+      dispatchTicket:process.env.NICO_DISPATCH_TICKET});
     console.log(JSON.stringify(result));
     return;
   }

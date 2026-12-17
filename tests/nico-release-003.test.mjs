@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {
-  directRanking, fingerprint, lock, origin, planHosting, prepareAssets, rankingPath,
+  directRanking, fingerprint, lock, origin, planHosting, prepareAssets, publicGet, rankingPath,
   readCandidate, releaseHosting, rollbackHosting, route, sha256,
 } from '../tools/hosting/nico-release-003.mjs';
 
@@ -34,6 +34,31 @@ test('fixed source yields exactly three switch changes and two canonical URL cha
   assert.ok(!assets.has(diagnosticPath));
   assert.ok(!assets.has('/service-worker.js'));
   assert.throws(() => prepareAssets(() => Buffer.from('different')), /CANDIDATE_ASSET_MISMATCH/);
+});
+
+test('real public transport accepts the exact ranking probe and rejects foreign or sibling URLs before fetch', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(url);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers['Cache-Control'], 'no-cache');
+    return new Response('{"error":"request_blocked"}', {
+      status:401, headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}
+    });
+  });
+  for (const url of [directRanking + rankingPath, directRanking, origin + rankingPath]) {
+    const result = await publicGet(url);
+    assert.equal(result.status, 401);
+    assert.match(result.contentType, /^application\/json\b/i);
+    assert.equal(result.cacheControl, 'no-store');
+    assert.equal(result.bytes.toString(), '{"error":"request_blocked"}');
+  }
+  for (const url of [directRanking + '/other', directRanking + rankingPath + '/other',
+    directRanking + rankingPath + '?unexpected=1', 'https://example.invalid' + rankingPath]) {
+    await assert.rejects(publicGet(url), /UNKNOWN_PUBLIC_URL/);
+  }
+  assert.deepEqual(calls, [directRanking + rankingPath, directRanking, origin + rankingPath]);
 });
 
 function mock(fault) {
@@ -94,14 +119,19 @@ function mock(fault) {
   };
   const blocked = {status:401,contentType:'application/json; charset=utf-8',cacheControl:'no-store',
     bytes:Buffer.from('{"error":"request_blocked"}')};
+  const publicReads = [];
   const publicGet = async url => {
-    if (url === directRanking) return fault === 'disabled' ? {...blocked,status:503} : blocked;
+    publicReads.push(url);
+    // Cloud Functions strips the function-name prefix. Probe the canonical
+    // adapter subpath, not the bare function root (which correctly returns 404).
+    if (url === directRanking + rankingPath) return fault === 'disabled' ? {...blocked,status:503} : blocked;
+    if (url === directRanking) return {...blocked,status:404};
     const path = new URL(url).pathname;
     if (path === rankingPath) return fault === 'brokenLiveRoute' ? {...blocked,status:404} : blocked;
     if (path === diagnosticPath) return {status:200,bytes:fault === 'oldDiagnostic' ? Buffer.from('historic') : diagnostic};
     return {status:200,bytes:liveVersion === lock.baselineVersion ? oldIndex : assets.get(path)};
   };
-  return {request,publicGet,writes,priorConfig,get liveVersion(){return liveVersion;}, assets, pause:async()=>{}};
+  return {request,publicGet,writes,publicReads,priorConfig,get liveVersion(){return liveVersion;}, assets, pause:async()=>{}};
 }
 
 function ownerReceipt(planSha256) {
@@ -144,6 +174,8 @@ test('mocked gated release verifies both client assets and the official route, t
   const fixture = mock();
   const result = await apply(fixture);
   assert.deepEqual([result.released,result.rollback,result.files],[newVersion,lock.baselineVersion,57]);
+  assert.ok(fixture.publicReads.filter(url => url === directRanking + rankingPath).length >= 2);
+  assert.equal(fixture.publicReads.includes(directRanking),false);
   assert.equal(fixture.liveVersion,newVersion);
   const rollback = await rollbackHosting({...fixture,expectedCurrent:newVersion,expectedPlanHash:result.planHash,
     manual:'CONFIRM_NICO_HOSTING_ROLLBACK'});
