@@ -94,14 +94,19 @@ function mock(fault) {
   };
   const blocked = {status:401,contentType:'application/json; charset=utf-8',cacheControl:'no-store',
     bytes:Buffer.from('{"error":"request_blocked"}')};
+  const publicReads = [];
   const publicGet = async url => {
-    if (url === directRanking) return fault === 'disabled' ? {...blocked,status:503} : blocked;
+    publicReads.push(url);
+    // Cloud Functions strips the function-name prefix. Probe the canonical
+    // adapter subpath, not the bare function root (which correctly returns 404).
+    if (url === directRanking + rankingPath) return fault === 'disabled' ? {...blocked,status:503} : blocked;
+    if (url === directRanking) return {...blocked,status:404};
     const path = new URL(url).pathname;
     if (path === rankingPath) return fault === 'brokenLiveRoute' ? {...blocked,status:404} : blocked;
     if (path === diagnosticPath) return {status:200,bytes:fault === 'oldDiagnostic' ? Buffer.from('historic') : diagnostic};
     return {status:200,bytes:liveVersion === lock.baselineVersion ? oldIndex : assets.get(path)};
   };
-  return {request,publicGet,writes,priorConfig,get liveVersion(){return liveVersion;}, assets, pause:async()=>{}};
+  return {request,publicGet,writes,publicReads,priorConfig,get liveVersion(){return liveVersion;}, assets, pause:async()=>{}};
 }
 
 function ownerReceipt(planSha256) {
@@ -144,6 +149,8 @@ test('mocked gated release verifies both client assets and the official route, t
   const fixture = mock();
   const result = await apply(fixture);
   assert.deepEqual([result.released,result.rollback,result.files],[newVersion,lock.baselineVersion,57]);
+  assert.ok(fixture.publicReads.filter(url => url === directRanking + rankingPath).length >= 2);
+  assert.equal(fixture.publicReads.includes(directRanking),false);
   assert.equal(fixture.liveVersion,newVersion);
   const rollback = await rollbackHosting({...fixture,expectedCurrent:newVersion,expectedPlanHash:result.planHash,
     manual:'CONFIRM_NICO_HOSTING_ROLLBACK'});

@@ -231,7 +231,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   const {plan, planHash, files, uploads} = await planHosting({request, publicGet, assets});
   requireCondition(planHash === expectedPlanHash, 'APPROVED_PLAN_MISMATCH');
   await verifyFunctions();
-  await checkRanking(publicGet, directRanking);
+  await checkRanking(publicGet, directRanking + rankingPath);
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_CREATE');
   const label = planHash.slice(0, 63);
   await checkpoint({pending:'CREATING',rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
@@ -253,7 +253,7 @@ export async function releaseHosting({request, publicGet, assets, expectedPlanHa
   const finalized = await readVersion(request, created.name);
   requireCondition(fingerprint(finalized.files) === fingerprint(files) &&
     fingerprint(finalized.config) === fingerprint(plan.config), 'FINALIZED_VERSION_DIFFERS_FROM_PLAN');
-  await checkRanking(publicGet, directRanking);
+  await checkRanking(publicGet, directRanking + rankingPath);
   await verifyFunctions();
   requireCondition((await latest(request)).name === plan.live.name, 'LIVE_RELEASE_CHANGED_BEFORE_PUBLISH');
   await checkpoint({pending:'PUBLISHING',version:created.name,rollback:plan.live.version,baselineRelease:plan.live.name,planHash});
