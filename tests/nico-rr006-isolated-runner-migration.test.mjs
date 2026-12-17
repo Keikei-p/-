@@ -71,3 +71,19 @@ test('Hosting approval transport rejects wrong owner, issue and id; propagates r
   await assert.rejects(compatibleHostingOwnerApproval(bad,'123',null,read),/OWNER_ISSUE_APPROVAL_REQUIRED/);
  await assert.rejects(compatibleHostingOwnerApproval(c,'123',null,read),/PIN_HASH_MISMATCH/);
 });
+
+// Required main-branch CI uses Firebase's current minimum Java version.
+// Only its validation workflow and existing signoff path are in this reviewed
+// successor scope; an unrelated deployment workflow remains forbidden.
+test('reviewed CI runtime/signoff paths are allowed only in successor scope',()=>{
+ const f=fixture(true),git=f.args.git;
+ f.args.git=(...a)=>a[0]==='diff'&&a[1]==='--name-only'&&a[2]===prior&&a[3]===next
+  ? [f.state.changed,'.github/workflows/pr38-validation.yml','docs/SALES_RELEASE_SIGNOFF.md'].join('\n'):git(...a);
+ assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849);
+});
+test('unrelated production deploy workflow is still outside successor scope',()=>{
+ const f=fixture(true),git=f.args.git;
+ f.args.git=(...a)=>a[0]==='diff'&&a[1]==='--name-only'&&a[2]===prior&&a[3]===next
+  ? [f.state.changed,'.github/workflows/pr38-validation.yml','.github/workflows/firebase-production-deploy.yml'].join('\n'):git(...a);
+ assert.throws(()=>validateIsolatedMigrationCheckout(f.args),/ISOLATED_MIGRATION_SCOPE_CHANGED/);
+});

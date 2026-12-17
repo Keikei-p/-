@@ -17,7 +17,10 @@ const additionalFiles=Object.freeze([
  'tools/production/rr006-stage10-formal-adoption.mjs',
  'tests/nico-rr006-stage10-formal-adoption.test.mjs',
  'tests/nico-rr006-stage10-formal-adoption-candidate.test.mjs',
- 'tests/nico-rr006-stage10-formal-adoption-integration.test.mjs'
+ 'tests/nico-rr006-stage10-formal-adoption-integration.test.mjs',
+ // CI-only Java compatibility and its protected-change signoff. Exact reviewed
+ // tree and manual Hosting gate still required; no deploy workflow is added.
+ '.github/workflows/pr38-validation.yml','docs/SALES_RELEASE_SIGNOFF.md'
 ]);
 const origins=['https://github.com/Keikei-p/-.git','https://github.com/Keikei-p/-','git@github.com/Keikei-p/-.git'];
 function migrationScope(approval){

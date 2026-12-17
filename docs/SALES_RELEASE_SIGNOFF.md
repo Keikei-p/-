@@ -1226,3 +1226,13 @@ PR #748 レビュー追記：GitHub管理者接続で `sales-production-reviewed
 ### 承認・署名の取り扱い
 - この文章は利用者のチャットでの明示的な実装指示に基づく技術レビュー記録であり、本人の自筆・電子署名を代理作成するものではない。**管理者本人の独立署名は未取得**。GitHub `sales-production-reviewed` は技術差分のレビューラベルであり、本人署名・実アカウント動作・実公開の証明ではない。
 - 記録時点の本番：既存版。Firebase Hosting/Functions/Rules/Auth/Firestoreへの書込・配備なし。PRのmain統合と本番公開は別工程。
+
+
+---
+
+## RR006 Hosting — mandatory CI Java compatibility (2026-12-17, PR #859)
+
+- Owner requested completion of the already approved Hosting publication. Functions are formally 11/11; final isolated and authenticated read-only evidence passed; actual production business mutation remains NOT_TESTED.
+- Existing reviewed Hosting runner `8f9e4c27d9ee378db4c851ed25b71c54a2108c03` passed Hosting CI (614 tests, 0 failed, 2 skipped) and the four-file independent delta review. On retargeting the reviewed PR to main, the mandatory Sales App Validation job failed at emulator startup, not in a business test. Source: Actions run [49973489318](https://github.com/Keikei-p/-/actions/runs/49973489318), job 154037190006. The log explicitly says firebase-tools no longer supports Java before 25; the workflow selected Java 21.
+- CTO technical change review: change exactly the Java setup input from 21 to 25 in the existing validation-only workflow. All emulator commands, demo project, blank production credentials, triggers, permissions, test assertions and protected-change gate remain identical. No runtime application, Firebase Rules, Functions, production deployment workflow, financial data or existing sales records change. The migration path allowlist adds only this validation workflow and this append-only signoff, with focused positive/negative scope tests. Existing exact reviewed tree, immutable source/evidence, CAS and manual main-only Hosting publication gates remain mandatory.
+- Technical reviewer: ChatGPT (CTO implementation review). This note records the actual technical review and the existing Owner request; it does not create or impersonate an Owner signature. Fresh independent review and successful required main-target CI for the exact successor head are pending at the time of this note. No main merge or production deployment is authorized by this note alone. The existing sales-production-reviewed label is the technical protected-path review record, not a replacement for independent review or Owner release authorization.
