@@ -9,7 +9,7 @@ function fixture(stage=8){
  const pass=keys=>Object.fromEntries(keys.map(k=>[k,"PASS"]));
  return {r:{...r,liveObservedAt:ts,productionMutation:"NOT_TESTED",deferredRealReceiptRequired:true,isolatedChecks:pass(["versionAndAudit","otherDataPreserved","unauthorizedWriteDenied",...specific[stage]]),liveChecks:pass(["existingLogin","selfRead","partnerCountRead","financeBoundary","sourceAndFlags","inventory",...(stage===9?["compatibleReadersAndRankings"]:[])])},e};
 }
-for(const stage of [8,9,11]test('stage '+stage+' preserves deferred production mutation',()=>{const {r,e}=fixture(stage);const o=validateIsolatedBusinessCandidate(r,e,now);assert.equal(o.productionMutation,'NOT_TESTED');assert.equal(o.stage,stage)});
+for(const stage of [8,9,11])test('stage '+stage+' preserves deferred production mutation',()=>{const {r,e}=fixture(stage);const o=validateIsolatedBusinessCandidate(r,e,now);assert.equal(o.productionMutation,'NOT_TESTED');assert.equal(o.stage,stage)});
 const mutations=[(r,e)=>e.authenticatedPolicyVerified=false,
 (r,e)=>e.actualEvidenceBytesVerified=false,
 (r,e)=>e.liveObservationVerified=false,
