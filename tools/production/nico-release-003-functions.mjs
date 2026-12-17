@@ -4,7 +4,11 @@ import {readFileSync, writeFileSync, renameSync, existsSync, openSync, closeSync
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
-import {fingerprint, origin, requireCondition as check, sha256} from '../hosting/nico-release-003.mjs';
+import {fingerprint, origin, requireCondition as check, sha256, bindOwnerBudget, ownerBudgetMatches, budgetAuthorizationMode, costBudgetSatisfied} from '../hosting/nico-release-003.mjs';
+import {validateRecoveryPolicy,isOwnerFunctionsApproval,ownerFunctionsMode,stageAcceptanceDigest} from './rr006-recovery-policy.mjs';
+import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
+import {validateIsolatedMigrationReview,validateIsolatedMigrationCheckout} from './rr006-isolated-runner-migration.mjs';
+import {matchesRr006PlannedSource} from './rr006-source-lineage.mjs';
 
 export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-functions-lock.json', import.meta.url)));
 const {project, region, bucket, candidate} = lock;
@@ -78,7 +82,7 @@ export function stagesFor(sourcePackages) {
 
 function paidCostPlan(approval, count, freshAttempt = false) {
   const cost = approval?.costJpy;
-  return cost?.mode === 'paid-no-free-minutes' && cost.approvedCeiling === 1700 &&
+  return cost?.mode === 'paid-no-free-minutes' && (budgetAuthorizationMode(cost)==='uncapped' || budgetAuthorizationMode(cost)==='legacy' && cost.approvedCeiling === 1700) &&
     approval.releaseReadiness?.attempt === (freshAttempt ? rr006Attempt : 'rr005-retry-20261205') &&
     /^\d+$/.test(approval.releaseReadiness?.diagnosticCommentId ?? '') &&
     (count === 9 || freshAttempt && count === 11 && cost.recoveryMode === 'compatible-retained-after-exposure') &&
@@ -91,16 +95,25 @@ function paidCostPlan(approval, count, freshAttempt = false) {
 }
 
 function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
-  const evidence = ['finance','fixedArchives','oldClients','backupRestore','independentReview','costReview'];
+  const evidence = ['finance','fixedArchives','oldClients','backupRestore',
+    freshAttempt&&isOwnerFunctionsApproval(approval)?'ownerAcceptance':'independentReview','costReview'];
   const cost = approval?.costJpy;
   check(approval?.candidate === candidate && approval.functionsPlanSha256 === planHash &&
     approval.approvedForFunctionSources === true && approval.approvedForFunctionFlags === true && approval.approvedForCombinedUpdates === true &&
     approval.recurringCostAdded === false && evidence.every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim()) &&
-    [cost?.incurred,cost?.remainingWithRollback,cost?.approvedCeiling].every(value=>Number.isFinite(value)&&value>=0) &&
-    cost.incurred + cost.remainingWithRollback <= cost.approvedCeiling &&
+    costBudgetSatisfied(cost) &&
+    (budgetAuthorizationMode(cost)==='legacy' || freshAttempt && count===11 &&
+      ownerBudgetMatches(approval,approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256)) &&
     (freshAttempt ? paidCostPlan(approval,count,true) :
       cost.mode === undefined && cost.approvedCeiling <= 500 || paidCostPlan(approval,count)),
     'FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
+  // RR006 only: the authenticated uncapped Owner policy does not expire on invoice age.
+  // Keep the original invoice/report hashes, reserve, zero complimentary minutes,
+  // nonfuture observation time and all operation-specific authorizations intact.
+  const historicalInvoiceAllowed = freshAttempt && count===11 &&
+    budgetAuthorizationMode(cost)==='uncapped' && ownerBudgetMatches(approval,approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256) &&
+    cost.mode==='paid-no-free-minutes' && cost.freeTier===undefined &&
+    Array.isArray(cost.stages) && cost.stages.every(s=>s.forwardFreeMinutes===0&&s.rollbackFreeMinutes===0);
   // Use zero complimentary minutes unless a fresh account-level allocation covers the plan.
   const floor = minutes => Math.ceil((60-minutes) * 0.006 * cost.usdJpy * (1+cost.taxRate));
   const free = item=>[item.forwardFreeMinutes ?? 0,item.rollbackFreeMinutes ?? 0];
@@ -112,10 +125,10 @@ function validateFunctionsApproval(approval, planHash, count, freshAttempt) {
     [cost.otherForward,cost.otherRollback].every(value=>Number.isFinite(value)&&value>=0) &&
     (freshAttempt&&count===11?compatibleSuccessorCostEnvelope({
       forward:cost.stages.map(x=>x.forward),rollback:cost.stages.map(x=>x.rollback),
-      otherForward:cost.otherForward,otherRollback:cost.otherRollback,incurred:cost.incurred
+      otherForward:cost.otherForward,otherRollback:cost.otherRollback,incurred:cost.incurred,ceiling:cost.approvedCeiling,budgetAuthorization:cost.budgetAuthorization
     }).reserve:cost.stages.reduce((total,item)=>total+item.forward+item.rollback,cost.otherForward+cost.otherRollback)) <= cost.remainingWithRollback &&
     hashPattern.test(cost.billingEvidenceSha256) && Date.now()-Date.parse(cost.asOf) >= 0 &&
-    Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000, 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
+    (historicalInvoiceAllowed || Date.now()-Date.parse(cost.asOf) <= 24*60*60*1000), 'FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED');
   const usedFree = cost.stages.flatMap(free).reduce((total,value)=>total+value,0);
   check(usedFree === 0 || cost.freeTier?.pool === 'e2-standard-2-default' &&
     Number.isInteger(cost.freeTier.confirmedAvailable) && cost.freeTier.confirmedAvailable >= usedFree &&
@@ -136,6 +149,16 @@ export function freshReleaseJournalReadUrl(generation) {
 // Store the lock and journal together so every checkpoint has one generation.
 // An interrupted writer leaves its claim in place. There is no timer or
 // unconditional unlock that could allow a second publisher to enter.
+export function validateHandoffApproval(approval,{binding,generation,claimId,operation,journalSha256}){
+  check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
+    approval.claimId===claimId&&approval.operation===operation&&
+    approval.journalSha256===journalSha256&&approval.previousOperatorStopped===true&&
+    (approval.stageRecovery?.mode===ownerFunctionsMode?
+      operation==='functions-apply'&&approval.independentReview==='NOT_PERFORMED'&&approval.ownerRiskAccepted===true:
+      approval.independentReview==='PASS')&&hashPattern.test(approval.evidenceSha256)&&
+    Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
+    Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
+}
 export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   validateJournal(bundle,attemptJournal);
   check(attemptJournal.attemptBinding?.attempt===rr006Attempt,'FRESH_ATTEMPT_BINDING_MISMATCH');
@@ -203,7 +226,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   // The operator must supply independently verified Owner authorization and a
   // GET-only, operation-specific reconciler. A stale or unknown observation
   // cannot replace the active claim. No release endpoint calls this directly.
-  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest})=>{
+  const handoff=async({generation,claimId,manual,readVerifiedApproval,reconcile,rulesRequest,hostingRequest,stageOneEvidence,stageEvidence})=>{
     check(typeof readVerifiedApproval==='function'&&
       manual===`CONFIRM_NICO_RR006_HANDOFF ${binding} ${generation} ${claimId}`,
       'RELEASE_HANDOFF_CONFIRMATION_REQUIRED');
@@ -222,12 +245,10 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     check(untouched||functionOperation||hostingOperation&&typeof reconcile==='function'||
       rulesOperation&&typeof rulesRequest==='function','RELEASE_HANDOFF_RECONCILER_UNAVAILABLE');
     const approval=await readVerifiedApproval();
-    check(approval?.attemptBindingSha256===binding&&approval.generation===generation&&
-      approval.claimId===claimId&&approval.operation===state.claim.operation&&
-      approval.journalSha256===fingerprint(state.journal)&&approval.previousOperatorStopped===true&&
-      approval.independentReview==='PASS'&&hashPattern.test(approval.evidenceSha256)&&
-      Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
-      Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
+    validateHandoffApproval(approval,{binding,generation,claimId,operation:state.claim.operation,journalSha256:fingerprint(state.journal)});
+    if(approval.stageRecovery?.mode===ownerFunctionsMode)check(!untouched&&isCompatiblePlan(bundle.plan)&&
+      state.journal.pending?.direction==='apply'&&state.journal.pending.index>=1&&
+      isOwnerFunctionsApproval(stageEvidence?.releaseApproval),'OWNER_FUNCTIONS_RECOVERY_SCOPE_REQUIRED');
     if(untouched){
       check(typeof hostingRequest==='function','RELEASE_HANDOFF_HOSTING_READ_REQUIRED');
       const j=state.journal;
@@ -277,10 +298,19 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
         check(method==='GET'&&body===undefined,'RELEASE_HANDOFF_READ_ONLY_REQUIRED');
         return request(method,address,undefined,bytes);
       };
-      const result=await reconcileFunctionCheckpoint({request:readOnly,bundle,journal:copy,save:async()=>{}});
-      check(['APPLIED','PREVIOUS'].includes(result.state),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
-      observed={state:'RECONCILED',operation:state.claim.operation,previousJournalSha256:approval.journalSha256,
-        journal:copy,evidenceSha256:fingerprint({result,journal:copy,previousJournalSha256:approval.journalSha256})};
+      check(!(approval.stageOneRecovery&&approval.stageRecovery),'AMBIGUOUS_RECOVERY_AUTHORIZATION');
+      if(approval.stageRecovery){
+        const {reconcileStageRecovery}=await import('./rr006-stage-handoff.mjs');
+        observed=await reconcileStageRecovery({request:readOnly,bundle,journal:copy,approval,generation,claimId,evidence:stageEvidence});
+      }else if(approval.stageOneRecovery){
+        const {reconcileStageOneRecovery}=await import('./rr006-stage1-handoff.mjs');
+        observed=await reconcileStageOneRecovery({request:readOnly,bundle,journal:copy,approval,generation,claimId,evidence:stageOneEvidence});
+      }else{
+        const result=await reconcileFunctionCheckpoint({request:readOnly,bundle,journal:copy,save:async()=>{}});
+        check(['APPLIED','PREVIOUS'].includes(result.state),'RELEASE_OPERATION_RECONCILIATION_REQUIRED');
+        observed={state:'RECONCILED',operation:state.claim.operation,previousJournalSha256:approval.journalSha256,
+          journal:copy,evidenceSha256:fingerprint({result,journal:copy,previousJournalSha256:approval.journalSha256})};
+      }
     }else if(rulesOperation){
       const {reconcileInterruptedRules}=await import('./nico-release-003-rules.mjs');
       observed=await reconcileInterruptedRules({request:async(method,address,body)=>{
@@ -309,7 +339,15 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
         'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
     }else{
       const stable=value=>Object.fromEntries(Object.entries(value).filter(([key])=>
-        !['pending','done','inventory','checkpointAt','lastResolution'].includes(key)));
+        !['pending','done','inventory','checkpointAt','lastResolution','sourceLineage'].includes(key)));
+      const previousLineage=state.journal.sourceLineage??[],nextLineage=observed.journal.sourceLineage??[];
+      if(nextLineage.length!==previousLineage.length){
+        check(approval.stageRecovery&&state.journal.pending.index>=1&&nextLineage.length===previousLineage.length+1&&
+          same(nextLineage.slice(0,-1),previousLineage)&&nextLineage.at(-1).stage===state.journal.pending.index+1&&
+          nextLineage.at(-1).dossierSha256===approval.stageRecovery.dossierSha256&&
+          nextLineage.at(-1).ownerCommentId===stageEvidence?.ownerCommentId,
+          'RELEASE_HANDOFF_LINEAGE_SCOPE_MISMATCH');
+      }else check(same(previousLineage,nextLineage),'RELEASE_HANDOFF_LINEAGE_SCOPE_MISMATCH');
       check(same(stable(state.journal),stable(observed.journal))&&
         !observed.journal.pending,'RELEASE_HANDOFF_JOURNAL_SCOPE_MISMATCH');
     }
@@ -324,6 +362,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     check(isCompatiblePlan(bundle.plan)&&before.generation===generation&&state.phase==='idle'&&
       manual===`CONFIRM_NICO_RR006_HOSTING_ROLLBACK_VERIFIED ${binding} ${generation}`,
       'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
+    check(!isOwnerFunctionsApproval(approval),'OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED');
     validateFreshApproval({...authorization,approval,bundle,journal:state.journal});
     check(approval.approvedForCompatibleRecovery===true,'COMPATIBLE_REVIEW_AND_MERGE_REQUIRED');
     const {verifyRecoveredHostingRollback}=await import('../hosting/nico-release-003.mjs');
@@ -365,16 +404,25 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback};
 }
 
-export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr}){
+export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}){
   validateJournal(bundle,journal);
   const binding=journal.attemptBinding;
   const review=approval?.releaseReadiness?.freshAttemptReview;
+  const ownerAcceptance=isOwnerFunctionsApproval(approval);
+  check(review?.mode===undefined||ownerAcceptance&&isCompatiblePlan(bundle.plan),'OWNER_FUNCTIONS_REVIEW_SCOPE_REQUIRED');
+  if(approval?.recoveryCompatibility)validateRecoveryPolicy({policy:approval.recoveryCompatibility,
+    auditBytes:recoveryDesignBytes,planHash:bundle.planHash,binding:journal.attemptBindingSha256,ownerAcceptance});
+  if(approval?.isolatedBusinessPolicy||approval?.isolatedRunnerMigration){
+    check(isCompatiblePlan(bundle.plan)&&!ownerAcceptance,'ISOLATED_MIGRATION_SCOPE_REQUIRED');
+    validateIsolatedMigrationReview({approval,planHash:bundle.planHash,binding:journal.attemptBindingSha256,
+      reviewBytes:isolatedMigrationReviewBytes,adoptionBytes:isolatedAdoptionBytes});
+  }
   check(binding?.attempt===rr006Attempt&&
     approval?.releaseReadiness?.attempt===rr006Attempt&&review?.attemptBindingSha256===journal.attemptBindingSha256&&
     approval.hostingPlanSha256===binding.hostingPlanSha256&&
     approval.rulesCutover?.rulesPlanHash===binding.rulesPlanHash&&
     approval.rulesCutover.candidateRulesBlob===candidateRulesBlob&&
-    approval.rulesCutover.approvedForRules===true&&approval.approvedForHosting===true&&
+    approval.rulesCutover.approvedForRules===true&&(ownerAcceptance?approval.approvedForHosting===false:approval.approvedForHosting===true)&&
     review.ownerAccepted===true&&review.pr===849&&/^[a-f0-9]{40}$/.test(review.reviewedHead??'')&&
     hashPattern.test(review.reportSha256),'FRESH_ATTEMPT_APPROVAL_MISMATCH');
   check(reviewedPr?.number===849&&reviewedPr.base?.ref==='main'&&
@@ -399,8 +447,13 @@ export function validateFreshApproval({approval,bundle,journal,reportBytes,billi
       report.predecessorAttemptBindingSha256===bundle.plan.predecessorAttemptBindingSha256,
       'COMPATIBLE_REVIEW_AND_MERGE_REQUIRED');
   }
-  check(report?.schema==='nico-rr006-independent-review-v1'&&report.reviewId==='PREP-019'&&
-    report.reviewer==='Muse'&&report.independentOfImplementation===true&&report.result==='PASS'&&
+  const authority=ownerAcceptance?
+    report?.schema==='nico-rr006-owner-functions-acceptance-v1'&&report.reviewer==='Owner'&&
+     report.mode===ownerFunctionsMode&&report.independentOfImplementation===false&&report.result==='ACCEPTED'&&
+     report.codeRevision===approval.recoveryCompatibility.codeRevision:
+    report?.schema==='nico-rr006-independent-review-v1'&&report.reviewer==='Muse'&&
+     report.independentOfImplementation===true&&report.result==='PASS';
+  check(authority&&report.reviewId==='PREP-019'&&
     Array.isArray(report.blockingFindings)&&report.blockingFindings.length===0&&
     report.repository==='Keikei-p/-'&&report.project===project&&report.pr===review.pr&&
     report.reviewedHead===review.reviewedHead&&report.attemptBindingSha256===journal.attemptBindingSha256&&
@@ -426,6 +479,58 @@ export function checkBusiness(receipt, expected) {
     Number.isFinite(Date.parse(expected.checkpointAt)) && Date.parse(receipt.observedAt) >= Date.parse(expected.checkpointAt) &&
     Date.parse(receipt.observedAt) <= Date.now() && receipt.actorVerified === true &&
     required.every(key=>key && receipt.checks?.[key] === 'PASS'), 'PREVIOUS_STAGE_AUTHENTICATED_BUSINESS_EVIDENCE_REQUIRED');
+}
+
+// Draft alternate mode: an in-process ticket cannot be supplied as JSON or
+// manufactured from a legacy receipt. Existing real-business mode is unchanged.
+const isolatedTickets=new WeakMap();
+const isolatedMode='isolated-plus-live-readonly-v1';
+function isolatedJournalDigest(journal){
+  const {hosting,...rest}=journal;
+  return fingerprint(rest);
+}
+function isolatedApprovalPolicy(approval,journal){
+  const p=approval?.isolatedBusinessPolicy;
+  check(p&&Object.keys(p).sort().join(',')==='binding,mode,planHash,policyCommentId,policySha256,reviewedRunnerSha'&&
+    p.mode===isolatedMode&&p.binding===journal.attemptBindingSha256&&p.planHash===journal.planHash&&
+    generationPattern.test(p.policyCommentId??'')&&hashPattern.test(p.policySha256??'')&&
+    /^[a-f0-9]{40}$/.test(p.reviewedRunnerSha??'')&&p.reviewedRunnerSha===approval.isolatedRunnerMigration?.reviewedRunnerSha,
+    'ISOLATED_POLICY_FORMAL_APPROVAL_REQUIRED');
+  return p;
+}
+export async function prepareIsolatedBusinessTicket({request,bundle,initialJournal,approval,authorization,
+  expectedGeneration,stageCommentId,readOwnerComment}){
+  // The existing checkout/approval path remains mandatory. This draft does not
+  // update the fixed runner checkout authority or publish an approval.
+  const p=isolatedApprovalPolicy(approval,initialJournal);
+  check(generationPattern.test(stageCommentId??''),'ISOLATED_STAGE_COMMENT_REQUIRED');
+  const preview=await previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
+    expectedGeneration,policyCommentId:p.policyCommentId,stageCommentId,readOwnerComment,
+    expectedPolicySha256:p.policySha256});
+  check(preview.state==='ISOLATED_EVIDENCE_REVIEW_CANDIDATE'&&preview.result?.mode===isolatedMode&&
+    preview.result.stage===preview.checkpoint.stage&&preview.result.productionMutation==='NOT_TESTED'&&
+    preview.result.deferredRealReceiptRequired===true&&preview.checkpoint.journalGeneration===expectedGeneration,
+    'ISOLATED_VERIFIED_PREVIEW_REQUIRED');
+  const ticket=Object.freeze({});
+  isolatedTickets.set(ticket,{stage:preview.checkpoint.stage,binding:p.binding,planHash:p.planHash,
+    approvalDigest:fingerprint(approval),journalDigest:preview.journalDigest,generation:expectedGeneration,
+    inventorySha256:preview.checkpoint.inventorySha256,revision:preview.checkpoint.revision});
+  return ticket;
+}
+function checkCompatibleBusiness(receipt,{bundle,journal,approval,generation}){
+  const stage=journal.done.length,expected={planHash:bundle.planHash,stage,revision:journal.done[stage-1]?.proof.revision,
+    checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)};
+  const t=receipt&&typeof receipt==='object'?isolatedTickets.get(receipt):undefined;
+  if(!t){checkBusiness(receipt,expected);return false;}
+  isolatedApprovalPolicy(approval,journal);
+  check(isCompatiblePlan(bundle.plan)&&[8,9,10,11].includes(stage)&&!journal.pending&&
+    journal.rules?.state==='RULES_VERIFIED'&&!journal.attemptedStages.some(x=>x.direction==='rollback')&&
+    (stage===11||!journal.hosting)&&t.stage===stage&&t.binding===journal.attemptBindingSha256&&
+    t.planHash===bundle.planHash&&t.approvalDigest===fingerprint(approval)&&
+    t.journalDigest===isolatedJournalDigest(journal)&&t.inventorySha256===expected.inventorySha256&&
+    t.revision===expected.revision&&(generation===undefined||t.generation===generation),
+    'ISOLATED_TICKET_CHECKPOINT_MISMATCH');
+  return true;
 }
 
 function compatibilityVerified(proof) {
@@ -728,10 +833,10 @@ const mutationFlag='NICO_PARTNER_INDIVIDUAL_COUNT_MUTATION_ENABLED';
 // Reserve the maximum of mutually exclusive recovery paths, not their sum.
  // No retries or restoration of incompatible sources after exposure. This is
  // an offline estimate, never authority to deploy or to change the cost gate.
-export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,otherRollback,incurred,ceiling=1700}){
+export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,otherRollback,incurred,ceiling=1700,budgetAuthorization}){
   check(Array.isArray(forward)&&forward.length===11&&Array.isArray(rollback)&&rollback.length===11&&
     [...forward,...rollback,otherForward,otherRollback,incurred].every(x=>Number.isSafeInteger(x)&&x>=0)&&
-    ceiling===1700,'COMPATIBLE_COST_ENVELOPE_INVALID');
+    (budgetAuthorizationMode({approvedCeiling:ceiling,budgetAuthorization})==='uncapped'||budgetAuthorization===undefined&&ceiling===1700),'COMPATIBLE_COST_ENVELOPE_INVALID');
   const sum=values=>values.reduce((a,b)=>a+b,0);
   const other=otherForward+otherRollback;
   const beforeExposure=sum(forward.slice(0,9))+sum(rollback.slice(0,9))+other;
@@ -739,7 +844,7 @@ export function compatibleSuccessorCostEnvelope({forward,rollback,otherForward,o
   const reserve=Math.max(beforeExposure,afterExposure);
   check(Number.isSafeInteger(reserve)&&Number.isSafeInteger(incurred+reserve),'COMPATIBLE_COST_ENVELOPE_OVERFLOW');
   return {beforeExposure,afterExposure,reserve,incurred,ceiling,total:incurred+reserve,
-    withinCeiling:incurred+reserve<=ceiling,
+    withinCeiling:budgetAuthorizationMode({approvedCeiling:ceiling,budgetAuthorization})==='uncapped'?null:incurred+reserve<=ceiling,
     assumptions:{noBlindRetries:true,retainCompatibleBackendAfterExposure:true,additionalRepairRequiresNewBudgetReview:true},
     releaseAuthorized:false};
 }
@@ -909,13 +1014,148 @@ function changeFor(plan,step,direction) {
   return direction === 'apply' ? step.forward : isCompatiblePlan(plan)?step.reverse:{...step.reverse,flags:plan.legacyFlags[step.name]};
 }
 
-async function verifyCompatibleActivation(request,plan,journal,current){
+export function matchesApprovedSource({fn,expected,target,sourceStage,journal,authorization}){
+  const liveSource=sourceOf(fn);
+  if(!sameSource(liveSource,fn?.buildConfig?.source?.storageSource))return false;
+  if(sameSource(expected.source,liveSource))return true;
+  const lineage=journal.sourceLineage?.findLast(entry=>entry.target===target);
+  return !!lineage&&matchesRr006PlannedSource({expectedSource:expected.source,expectedSha256:expected.sha256,
+    target,sourceStage,stage:lineage.stage,liveSource,lineage,
+    authorization:authorization?.lineageAuthorities?.[lineage.stage]});
+}
+
+// Historical stage decisions are authenticated from their original Owner
+// comments, never from mutable journal fields. Their current cost authority is
+// checked separately by validateFreshApproval immediately before each write.
+// The already-committed RR006 stage-2 checkpoint predates the invoice-age
+// policy update. Only its exact authenticated historic decision can survive
+// a reviewed runner revision change; no other lineage can use this exception.
+export function matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy}){
+  return policy?.fixedMain==='628dc40bd39433cc6462292e1da65826191f06d3'&&
+    r?.fixedMain===policy.fixedMain&&
+    /^[a-f0-9]{40}$/.test(policy.codeRevision??'')&&hashPattern.test(policy.designReviewSha256??'')&&
+    policy.codeRevision!==r.codeRevision&&
+    journal.attemptBindingSha256==='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c'&&
+    journal.planHash==='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'&&
+    entry.stage===2&&entry.ownerCommentId==='7720735129'&&
+    entry.target===prefix+'/functions/getOwnerPartnerTabPublication'&&
+    entry.codeRevision==='201e149f92723713afe18c420cdb7842c4e44063'&&
+    r.codeRevision===entry.codeRevision&&
+    entry.designReviewSha256==='8e16fef646b92a01210da0fc132a906fce692b55ba3de993dc7547226d2d367f'&&
+    r.designReviewSha256===entry.designReviewSha256&&
+    entry.dossierSha256==='cff815962ac3698683cd579cd4f34541aae971e2a6bb683927c77f33e3ab37fa'&&
+    r.dossierSha256===entry.dossierSha256;
+}
+
+// The already-committed Stage3 decision predates managed-copy recovery.
+// Keep its exact authenticated historical authority, not a new approval.
+// The caller still reads the original Owner pin and checks the full dossier.
+export function matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:r,policy,owner}){
+  return policy?.fixedMain==='628dc40bd39433cc6462292e1da65826191f06d3'&&
+    r?.fixedMain===policy.fixedMain&&
+    /^[a-f0-9]{40}$/.test(policy.codeRevision??'')&&hashPattern.test(policy.designReviewSha256??'')&&
+    policy.codeRevision!==r.codeRevision&&
+    journal.attemptBindingSha256==='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c'&&
+    journal.planHash==='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'&&
+    entry.stage===3&&entry.ownerCommentId==='7725546453'&&
+    entry.target===prefix+'/functions/setOwnerPartnerTabPublication'&&
+    entry.codeRevision==='7ac4558a1392c4f1d552723671f6de7ed45348ba'&&r.codeRevision===entry.codeRevision&&
+    entry.designReviewSha256==='243872fd08cd127754efc8e88bb5f299922f3aac0c4db210f1871325aecadb99'&&
+    r.designReviewSha256===entry.designReviewSha256&&
+    entry.dossierSha256==='b3b7c5b08d7ac2a48437d9f682de31860a0b01ad68a00b3f9f6116655a763fa0'&&
+    r.dossierSha256===entry.dossierSha256&&
+    entry.provenanceMode==='unsigned-reviewed'&&r.mode===undefined&&
+    entry.stageReviewSha256==='af6dc9be8348459dfb8675ca32cdfcf9fed47b59134f355a773d24e0474f3d3d'&&
+    r.independentReviewSha256===entry.stageReviewSha256&&r.ownerRiskAcceptanceSha256===undefined&&
+    r.recoveryPr===851&&r.explicitRiskAccepted===true&&
+    r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
+    r.costPlanSha256==='d21fed2fe2b6401c32228995ab6f504a3a93fe04ecc3e77eb4288490f72c8654'&&
+    owner?.operation==='functions-apply'&&owner.previousOperatorStopped===true&&owner.independentReview==='PASS'&&
+    owner.attemptBindingSha256===journal.attemptBindingSha256&&owner.evidenceSha256===entry.dossierSha256&&
+    owner.generation==='1797313861422518'&&owner.claimId==='c34a3a9b-97b0-4857-8083-314cca62357c'&&
+    owner.journalSha256==='cd3af69b31cd9439b972ade647cb601231d754621262f4b6ba1148039edbcf7e';
+}
+
+// Preserve only the exact previously checkpointed Stage4/5 decisions when a
+// separately reviewed runner revision changes. Never re-authorize old writes.
+const rr006Historical45=Object.freeze({
+  4:Object.freeze({comment:'7727690924',name:'getPartnerPublishedOptionalTab',
+    dossier:'a87e5d45a45aa7f2ac734466f917b25426f85ce97468375b82b1dd8ddd13e957',
+    review:'0ed4a4337e9a7bfbc9b95cb0be45a44bd0adb778edcf3000efcf67aecd2be662',
+    generation:'1797318809723774',claim:'4c14a556-c21c-49ec-b259-ca1ea09f83d0',
+    journal:'0c274a17f1955fb0c40f14759340dba0cd8cca7d640721966803cc816d10e637'}),
+  5:Object.freeze({comment:'7728495119',name:'getVerifiedJointCountRanking',
+    dossier:'a30450205ae5cb65763e960c8a22dfeac89a88c577c559f489dd2046fece9753',
+    review:'c3c6fcbd56984f512243dadec35f336c5d724a759b3d14daf8977458d4bafbda',
+    generation:'1797322539587323',claim:'25f2cd50-5504-464e-b7ab-336990bced05',
+    journal:'26053e42edb75728c0d75c33c29f70d673fd36ac5f0580d7c4be98789632f0b3'})
+});
+export function matchesHistoricalRr006Stage45Policy({journal,entry,stageRecovery:r,policy,owner}){
+  if(!Number.isInteger(entry?.stage)||![4,5].includes(entry.stage))return false;
+  const p=rr006Historical45[entry.stage],oldHead='ba777d2205dd00c57a30b0d26226e43ec658741f',
+    oldDesign='0fc3ebec0a7dbfa496bc406e9e4defb0dbeaceb0dbdf05cd4797f9dc82e6d2e3';
+  return policy?.fixedMain==='628dc40bd39433cc6462292e1da65826191f06d3'&&
+    r?.fixedMain===policy.fixedMain&&/^[a-f0-9]{40}$/.test(policy.codeRevision??'')&&
+    hashPattern.test(policy.designReviewSha256??'')&&policy.codeRevision!==oldHead&&
+    journal.attemptBindingSha256==='a63265772103f10ef6293bd0d156cf13bd427daee0ea7cf7d618ee152f47449c'&&
+    journal.planHash==='5cbfc6ecbb74440fe913c51ae6033ce46cb410b133cbc072060599f3dfdb652f'&&
+    entry.ownerCommentId===p.comment&&entry.target===prefix+'/functions/'+p.name&&
+    entry.codeRevision===oldHead&&r.codeRevision===oldHead&&
+    entry.designReviewSha256===oldDesign&&r.designReviewSha256===oldDesign&&
+    entry.dossierSha256===p.dossier&&r.dossierSha256===p.dossier&&
+    entry.provenanceMode==='unsigned-reviewed'&&r.mode===undefined&&
+    entry.stageReviewSha256===p.review&&r.independentReviewSha256===p.review&&r.ownerRiskAcceptanceSha256===undefined&&
+    r.recoveryPr===851&&r.explicitRiskAccepted===true&&
+    r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
+    r.costPlanSha256==='d21fed2fe2b6401c32228995ab6f504a3a93fe04ecc3e77eb4288490f72c8654'&&
+    owner?.operation==='functions-apply'&&owner.previousOperatorStopped===true&&owner.independentReview==='PASS'&&
+    owner.attemptBindingSha256===journal.attemptBindingSha256&&owner.evidenceSha256===p.dossier&&
+    owner.generation===p.generation&&owner.claimId===p.claim&&owner.journalSha256===p.journal;
+}
+
+export async function readRecoveryLineageAuthorities(journal,approval,readOwner=getApproval){
+  const result={},policy=approval?.recoveryCompatibility;
+  check(Array.isArray(journal.sourceLineage??[]),'RECOVERY_LINEAGE_INVALID');
+  for(const entry of journal.sourceLineage??[]){
+    check(policy&&/^[1-9]\d*$/.test(entry.ownerCommentId??'')&&
+      Number.isInteger(entry.stage)&&entry.stage>=2&&entry.stage<=11&&!result[entry.stage],
+      'RECOVERY_LINEAGE_OWNER_AUTHORITY_REQUIRED');
+    const owner=await readOwner(entry.ownerCommentId),r=owner?.stageRecovery,d=entry.dossier;
+    check(owner.operation==='functions-apply'&&owner.previousOperatorStopped===true&&
+      owner.generation===d?.generation&&owner.claimId===d.claimId&&owner.journalSha256===d.journalSha256&&
+      owner.evidenceSha256===fingerprint(d)&&r?.schema==='nico-rr006-stage-recovery-authorization-v1'&&
+      r.fixedMain===policy.fixedMain&&
+      (r.codeRevision===policy.codeRevision&&r.designReviewSha256===policy.designReviewSha256||
+       matchesHistoricalRr006Stage2Policy({journal,entry,stageRecovery:r,policy})||
+       matchesHistoricalRr006Stage3Policy({journal,entry,stageRecovery:r,policy,owner})||
+       matchesHistoricalRr006Stage45Policy({journal,entry,stageRecovery:r,policy,owner}))&&
+      r.dossierSha256===fingerprint(d)&&
+      entry.dossierSha256===r.dossierSha256&&entry.codeRevision===r.codeRevision&&
+      entry.designReviewSha256===r.designReviewSha256&&d.stage===entry.stage&&d.target===entry.target&&
+      d.planHash===journal.planHash&&d.binding===journal.attemptBindingSha256,
+      'RECOVERY_LINEAGE_OWNER_AUTHORITY_REQUIRED');
+    if(['unsigned-reviewed','unsigned-owner-accepted'].includes(entry.provenanceMode))check(r.explicitRiskAccepted===true&&
+      (entry.provenanceMode==='unsigned-owner-accepted'?r.mode===ownerFunctionsMode&&
+       owner.independentReview==='NOT_PERFORMED'&&owner.ownerRiskAccepted===true&&r.independentReviewSha256===undefined:
+       r.mode===undefined&&r.ownerRiskAcceptanceSha256===undefined)&&
+      r.residualRisk==='unsigned-source-to-image-same-build-window-upload-not-excluded'&&
+      hashPattern.test(stageAcceptanceDigest(r)??'')&&entry.stageReviewSha256===stageAcceptanceDigest(r),
+      'RECOVERY_LINEAGE_RISK_AUTHORITY_REQUIRED');
+    result[entry.stage]={dossier:d,dossierSha256:r.dossierSha256,codeRevision:r.codeRevision,
+      designReviewSha256:r.designReviewSha256,stageReviewSha256:stageAcceptanceDigest(r),
+      planHash:journal.planHash,binding:journal.attemptBindingSha256,
+      ...(r.mode===ownerFunctionsMode?{provenanceMode:entry.provenanceMode}:{})};
+  }
+  return result;
+}
+
+async function verifyCompatibleActivation(request,plan,journal,current,authorization){
   check(journal.done.length===9||journal.done.length===10,'COMPATIBLE_ACTIVATION_ORDER_REQUIRED');
   for(const [index,step] of plan.stages.slice(5,9).entries()){
     const fn=current.get(step.name);
     const flags={...step.forward.flags};
     if(journal.done.length===10&&step.name.endsWith('/submitPartnerWorkspaceCounts'))flags[mutationFlag]='enabled';
-    check(sameSource(sourceOf(fn),step.forward.source)&&
+    check(matchesApprovedSource({fn,expected:step.forward,target:step.name,sourceStage:index+6,journal,authorization})&&
       Object.entries(flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
       'COMPATIBLE_ACTIVATION_SOURCE_OR_FLAGS_UNVERIFIED');
     const record=journal.done.findLast(x=>x.name===step.name.split('/').at(-1));
@@ -965,9 +1205,16 @@ export async function executeStep({request, bundle, journal, direction, manual, 
       journal.rules.functionsPlanSha256===planHash && journal.rules.appliedRuleset===approval.rulesCutover?.appliedRuleset &&
       journal.rules.proofSha256===approval.rulesCutover?.authenticatedPostCutover?.evidenceSha256 &&
       hashPattern.test(journal.rules.proofSha256), 'RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
-    if (next > 0) checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
-      checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
-    if(compatible&&next===9){
+    let isolatedBusiness=false;
+    if(next>0){
+      if(compatible)isolatedBusiness=checkCompatibleBusiness(previousBusiness,{bundle,journal,approval});
+      else checkBusiness(previousBusiness,{planHash,stage:next,revision:journal.done[next-1].proof.revision,
+        checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+    }
+    // The alternate loader already requires all three legacy compatibility
+    // checks in separate isolated/live evidence at stage 9; never fake a PASS
+    // property on the old production receipt.
+    if(compatible&&next===9&&!isolatedBusiness){
       check(['legacySaveAfterCompatibility','legacyCorrectionAfterCompatibility','compatibleReadersAndRankings']
         .every(key=>previousBusiness?.checks?.[key]==='PASS'),'COMPATIBLE_LEGACY_BUSINESS_PROOF_REQUIRED');
     }
@@ -978,7 +1225,7 @@ export async function executeStep({request, bundle, journal, direction, manual, 
   const current = await inventory(request);
   check(same(hashInventory(current),expected), 'FUNCTION_INVENTORY_CHANGED_SINCE_CHECKPOINT');
   const prior = current.get(step.name);
-  if(compatible&&forward&&next>=9)await verifyCompatibleActivation(request,plan,journal,current);
+  if(compatible&&forward&&next>=9)await verifyCompatibleActivation(request,plan,journal,current,authorization);
   const reverse = changeFor(plan,step,'rollback');
   const expectedFlags = forward ? reverse.flags : step.forward.flags;
   check(expectedFlags && Object.entries(expectedFlags).every(([key,value])=>
@@ -1134,9 +1381,76 @@ export function functionTransport(token, writable=false, journalWritable=false) 
   };
 }
 
+// Draft-only preview of the alternate evidence path. The current write gates
+// remain unchanged until an independently reviewed runner is authorized.
+// This uses the existing exact-generation journal, full inventory and lineage
+// adapters; no caller-supplied checkpoint or evidence PASS flags are accepted.
+export async function previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
+  expectedGeneration,policyCommentId,stageCommentId,readOwnerComment,expectedPolicySha256}){
+  check(typeof readOwnerComment==='function','ISOLATED_OWNER_COMMENT_READER_REQUIRED');
+  const readOnly=async(method,address,body,bytes)=>{
+    check(method==='GET'&&body===undefined,'ISOLATED_PREVIEW_GET_ONLY');
+    return request(method,address,undefined,bytes);
+  };
+  const coordinator=freshReleaseCoordinator(readOnly,bundle,initialJournal);
+  const observed=await coordinator.read(),journal=observed.state.journal;
+  check(observed.generation===expectedGeneration&&observed.state.phase==='idle'&&!observed.state.claim,
+    'RELEASE_JOURNAL_STALE_OR_BUSY');
+  validateFreshApproval({...authorization,approval,bundle,journal});
+  await bucketPrivacy(readOnly);
+  const readComment=async id=>{
+    check(generationPattern.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
+    const comment=await readOwnerComment(id);
+    check(comment?.user?.login==='Keikei-p'&&comment.user.id===313776214&&String(comment.id)===id&&
+      comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832','OWNER_ISSUE_APPROVAL_REQUIRED');
+    return comment;
+  };
+  const verifiedAuthorization={...authorization,lineageAuthorities:await readRecoveryLineageAuthorities(journal,approval,
+    async id=>readHistoricalOwnerHandoff(await readComment(id),id,journal.attemptBindingSha256,readOnly))};
+  const {observeIsolatedCheckpoint}=await import('./rr006-isolated-checkpoint.mjs');
+  const {loadIsolatedBusinessEvidence}=await import('./rr006-isolated-business-evidence.mjs');
+  const checkpoint=await observeIsolatedCheckpoint({bundle,journal,generation:observed.generation,
+    records:await inventory(readOnly),authorization:verifiedAuthorization,
+    adapters:{fingerprint,hashInventory,matchesApprovedSource,sourceOf,
+      runningProof:fn=>runningProof(readOnly,fn),verifyArchive:artifact=>verifyArchive(readOnly,artifact)}});
+  await verifyActivationRules(readOnly,approval.rulesCutover,journal.rules);
+  const policyComment=await readComment(policyCommentId);
+  if(expectedPolicySha256!==undefined)check(hashPattern.test(expectedPolicySha256)&&
+    JSON.parse(policyComment.body).sha256===expectedPolicySha256,'ISOLATED_POLICY_APPROVAL_PIN_CHANGED');
+  const stageComment=await readComment(stageCommentId);
+  let ownerRiskAdoptionComment,ownerRiskAdoptionPin,stage10IndependentReviewPin;
+  if(checkpoint.stage===10){
+    const adoption=approval?.stage10OwnerRiskAdoption;
+    const review=approval?.stage10IndependentReview;
+    check(adoption&&Object.keys(adoption).sort().join(',')==='commentBodySha256,commentId,generation,schema,sha256'&&
+      adoption.schema==='nico-rr006-stage10-owner-risk-adoption-pin-v1'&&
+      generationPattern.test(adoption.commentId??'')&&generationPattern.test(adoption.generation??'')&&
+      hashPattern.test(adoption.commentBodySha256??'')&&hashPattern.test(adoption.sha256??''),
+      'STAGE10_OWNER_RISK_ADOPTION_PIN_REQUIRED');
+    check(review&&Object.keys(review).sort().join(',')==='generation,reviewedRunnerSha,schema,sha256'&&
+      review.schema==='nico-rr006-stage10-independent-review-pin-v1'&&
+      generationPattern.test(review.generation??'')&&hashPattern.test(review.sha256??'')&&
+      /^[a-f0-9]{40}$/.test(review.reviewedRunnerSha??'')&&
+      review.reviewedRunnerSha===approval.isolatedBusinessPolicy?.reviewedRunnerSha,
+      'STAGE10_MUSE_REVIEW_PIN_REQUIRED');
+    ownerRiskAdoptionPin=adoption;
+    stage10IndependentReviewPin=review;
+    ownerRiskAdoptionComment=await readComment(adoption.commentId);
+  }
+  const result=await loadIsolatedBusinessEvidence({checkpoint,policyComment,policyCommentId,stageComment,stageCommentId,
+    ownerRiskAdoptionComment,ownerRiskAdoptionPin,stage10IndependentReviewPin,
+    reviewedRunnerSha:approval.isolatedBusinessPolicy?.reviewedRunnerSha,
+    readPinnedPrivate:(object,pin)=>pinnedEvidenceBytes(readOnly,object,pin)});
+  const latest=await coordinator.read();
+  check(latest.generation===observed.generation&&same(latest.state,observed.state)&&
+    same(hashInventory(await inventory(readOnly)),journal.inventory),'ISOLATED_PREVIEW_CHECKPOINT_CHANGED');
+  return {state:'ISOLATED_EVIDENCE_REVIEW_CANDIDATE',stage:checkpoint.stage,checkpoint,result,
+    journalDigest:isolatedJournalDigest(journal),productionMutation:'NOT_TESTED',releaseAuthorized:false,writes:0};
+}
+
 // Verify all final sources and flags (including the two additional writers)
 // against the shared checkpoint. Called immediately before each Hosting write.
-export async function verifyCompatibleFinalInventory({request,bundle,journal,approval,authorization}){
+export async function verifyCompatibleFinalInventory({request,bundle,journal,approval,authorization,isolatedFinalBusiness}){
   validateJournal(bundle,journal);
   check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
   validateFreshApproval({...authorization,approval,bundle,journal});
@@ -1150,20 +1464,24 @@ export async function verifyCompatibleFinalInventory({request,bundle,journal,app
   const records=await inventory(request);
   check(same(hashInventory(records),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
   const targets=new Map();
-  for(const step of bundle.plan.stages){
+  for(const [index,step] of bundle.plan.stages.entries()){
     const previous=targets.get(step.name)??{flags:{}};
-    targets.set(step.name,{source:step.forward.source??previous.source,flags:{...previous.flags,...step.forward.flags}});
+    targets.set(step.name,{source:step.forward.source??previous.source,sha256:step.forward.sha256??previous.sha256,
+      sourceStage:step.forward.source?index+1:previous.sourceStage,flags:{...previous.flags,...step.forward.flags}});
   }
   for(const [name,expected] of targets){
     const fn=records.get(name);
-    check(fn?.state==='ACTIVE'&&(!expected.source||sameSource(sourceOf(fn),expected.source))&&
+    check(fn?.state==='ACTIVE'&&(!expected.source||matchesApprovedSource({fn,expected,target:name,
+      sourceStage:expected.sourceStage,journal,authorization}))&&
       Object.entries(expected.flags).every(([key,value])=>fn.serviceConfig.environmentVariables?.[key]===value),
       'REQUIRED_LIVE_FUNCTION_FLAGS_OR_SOURCE_UNVERIFIED');
     const latest=journal.done.findLast(row=>row.name===name.split('/').at(-1));
     check(latest?.proof&&same(await runningProof(request,fn),latest.proof),'COMPATIBLE_FINAL_RUNTIME_UNVERIFIED');
   }
   const final=journal.done.at(-1);
-  checkBusiness(approval.finalBusiness,{planHash:bundle.planHash,stage:11,revision:final.proof.revision,
+  if(isolatedFinalBusiness!==undefined){
+    check(checkCompatibleBusiness(isolatedFinalBusiness,{bundle,journal,approval}),'ISOLATED_FINAL_BUSINESS_TICKET_REQUIRED');
+  }else checkBusiness(approval.finalBusiness,{planHash:bundle.planHash,stage:11,revision:final.proof.revision,
     checkpointAt:journal.checkpointAt,inventorySha256:approval.finalFunctionsInventorySha256});
   await verifyActivationRules(request,approval.rulesCutover,journal.rules);
   check(same(hashInventory(await inventory(request)),journal.inventory),'FINAL_FUNCTION_CHECKPOINT_CHANGED');
@@ -1198,29 +1516,91 @@ function getApproval(id) {
   return JSON.parse(comment.body.trim());
 }
 
+export function readOwnerFunctionsApproval(comment,id,binding,kind,request){
+  return readPinnedOwnerApproval(comment,id,binding,kind,request,false);
+}
+
+// Only a checkpointed lineage reader may use an immutable backup. Current
+// release/handoff approvals retain their exact-generation-only contract.
+export function readHistoricalOwnerHandoff(comment,id,binding,request){
+  return readPinnedOwnerApproval(comment,id,binding,'handoff',request,true);
+}
+
+async function readPinnedOwnerApproval(comment,id,binding,kind,request,historical){
+  check(comment?.user?.login==='Keikei-p'&&comment.user.id===313776214&&
+    String(comment.id)===id&&comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832',
+    'OWNER_ISSUE_APPROVAL_REQUIRED');
+  const pin=JSON.parse(comment.body.trim());
+  if(pin?.schema!=='nico-rr006-private-owner-approval-v1')return pin;
+  check(['release','handoff'].includes(kind)&&hashPattern.test(binding??'')&&
+    Object.keys(pin).sort().join(',')==='binding,generation,kind,schema,sha256'&&
+    pin.kind===kind&&pin.binding===binding&&typeof pin.generation==='string'&&
+    generationPattern.test(pin.generation)&&hashPattern.test(pin.sha256??''),'PRIVATE_OWNER_APPROVAL_PIN_REQUIRED');
+  const object='nico-release-control/rr006-20261210/evidence/'+binding+'/approval-'+kind;
+  await bucketPrivacy(request);
+  let bytes;
+  try {
+    bytes=await pinnedEvidenceBytes(request,object,pin);
+  } catch(error) {
+    // A missing old generation is not permission to use the current object.
+    // Fail closed on permission, integrity, transport and all other failures.
+    if(!historical||kind!=='handoff'||error?.message!=='FUNCTION_API_GET_404')throw error;
+    const archived=object+'-history/'+id+'/'+pin.generation+'/'+pin.sha256;
+    const meta=await request('GET','https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(archived));
+    check(meta.bucket===bucket&&meta.name===archived&&generationPattern.test(String(meta.generation??''))&&
+      meta.metadata?.originalGeneration===pin.generation&&meta.metadata?.originalSha256===pin.sha256&&
+      meta.metadata?.ownerCommentId===id,'HISTORICAL_HANDOFF_ARCHIVE_METADATA_MISMATCH');
+    // Pin the backup generation for the actual byte read; the original,
+    // authenticated Owner comment still supplies the expected SHA-256.
+    bytes=await pinnedEvidenceBytes(request,archived,{generation:String(meta.generation),sha256:pin.sha256});
+  }
+  const approval=JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/,''));
+  // Private storage is a transport, not a review-mode exemption. Both modes
+  // still require the exact Owner comment, generation, hash and downstream validators.
+  const review=approval?.releaseReadiness?.freshAttemptReview,stage=approval?.stageRecovery;
+  const independentRelease=review?.mode===undefined&&review?.ownerAccepted===true&&
+    approval?.approvedForHosting===true&&
+    (approval.independentReview===undefined||approval.independentReview==='PASS')&&
+    approval.recoveryCompatibility?.schema==='nico-rr006-recovery-compatibility-v1';
+  const independentHandoff=stage?.mode===undefined&&approval?.independentReview==='PASS'&&
+    approval.operation==='functions-apply'&&approval.previousOperatorStopped===true&&
+    stage?.schema==='nico-rr006-stage-recovery-authorization-v1';
+  check(kind==='release'?((isOwnerFunctionsApproval(approval)||independentRelease)&&
+    review?.attemptBindingSha256===binding):
+    (approval?.attemptBindingSha256===binding&&(stage?.mode===ownerFunctionsMode||independentHandoff)),
+    'PRIVATE_OWNER_APPROVAL_SCOPE_MISMATCH');
+  return approval;
+}
+
+async function pinnedEvidenceBytes(request,object,pin){
+  const address='https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(object)+'?generation='+pin.generation;
+  const meta=await request('GET',address);
+  check(meta.bucket===bucket&&meta.name===object&&String(meta.generation)===pin.generation&&
+    Number.isSafeInteger(Number(meta.size))&&Number(meta.size)>0&&Number(meta.size)<=1024*1024,
+    'COMPATIBLE_HOSTING_EVIDENCE_METADATA_MISMATCH');
+  const bytes=await request('GET',address+'&alt=media',undefined,true);
+  check(Buffer.isBuffer(bytes)&&bytes.length===Number(meta.size)&&sha256(bytes)===pin.sha256,
+    'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
+  return bytes;
+}
+
 // Only the private existing release-control prefix and exact object
 // generation/hash from the Owner approval are accepted. Never log contents.
 export async function readCompatibleHostingEvidence(request,approval){
   const binding=approval?.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
   const evidence=approval?.compatibleHostingEvidence;
-  check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')==='billing,bound,review',
+  const names=approval?.recoveryCompatibility?['bound','review','billing','recoveryDesign']:['bound','review','billing'];
+  if(approval?.isolatedRunnerMigration)names.push('isolatedMigrationReview','isolatedAdoption');
+  check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')===[...names].sort().join(','),
     'COMPATIBLE_HOSTING_EVIDENCE_REQUIRED');
   await bucketPrivacy(request);
   const result={};
-  for(const name of ['bound','review','billing']){
+  for(const name of names){
     const pin=evidence[name];
     check(hashPattern.test(pin?.sha256??'')&&typeof pin.generation==='string'&&generationPattern.test(pin.generation),
       'COMPATIBLE_HOSTING_EVIDENCE_PIN_REQUIRED');
     const object='nico-release-control/rr006-20261210/evidence/'+binding+'/'+name;
-    const address='https://storage.googleapis.com/storage/v1/b/'+bucket+'/o/'+encodeURIComponent(object)+'?generation='+pin.generation;
-    const meta=await request('GET',address);
-    check(meta.bucket===bucket&&meta.name===object&&String(meta.generation)===pin.generation&&
-      Number.isSafeInteger(Number(meta.size))&&Number(meta.size)>0&&Number(meta.size)<=1024*1024,
-      'COMPATIBLE_HOSTING_EVIDENCE_METADATA_MISMATCH');
-    const bytes=await request('GET',address+'&alt=media',undefined,true);
-    check(Buffer.isBuffer(bytes)&&bytes.length===Number(meta.size)&&sha256(bytes)===pin.sha256,
-      'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
-    result[name]=bytes;
+    result[name]=await pinnedEvidenceBytes(request,object,pin);
   }
   check(sha256(result.review)===approval.releaseReadiness.freshAttemptReview.reportSha256&&
     sha256(result.billing)===approval.costJpy.billingEvidenceSha256,'COMPATIBLE_HOSTING_EVIDENCE_HASH_MISMATCH');
@@ -1229,7 +1609,8 @@ export async function readCompatibleHostingEvidence(request,approval){
   check(isCompatiblePlan(bundle.plan)&&initialJournal.attemptBindingSha256===binding&&initialJournal.done.length===0&&
     !initialJournal.rules&&!initialJournal.pending&&same(initialJournal.inventory,bundle.plan.before),
     'COMPATIBLE_HOSTING_BINDING_MISMATCH');
-  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing};
+  return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing,recoveryDesignBytes:result.recoveryDesign,
+    ...(approval?.isolatedRunnerMigration?{isolatedMigrationReviewBytes:result.isolatedMigrationReview,isolatedAdoptionBytes:result.isolatedAdoption}:{})};
 }
 
 function readEvidenceFile(path){
@@ -1239,8 +1620,11 @@ function readEvidenceFile(path){
 }
 
 function approvedCompatibleCheckout(approval){
-  const git=(...args)=>execFileSync('git',args,{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+  const root=resolve(fileURLToPath(new URL('../../',import.meta.url)));
+  const git=(...args)=>execFileSync('git',['-c','safe.directory='+root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
   const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  if(approval.isolatedRunnerMigration)return validateIsolatedMigrationCheckout({root,approval,git,gh});
+  if(approval.recoveryCompatibility)return validateRecoveryCheckout({root,policy:approval.recoveryCompatibility,releaseApproval:approval,git,gh});
   const head=git('rev-parse','HEAD');
   check(resolve(git('rev-parse','--show-toplevel'))===resolve(fileURLToPath(new URL('../../',import.meta.url)))&&
     git('status','--porcelain','--untracked-files=no')===''&&git('branch','--show-current')==='main'&&
@@ -1272,10 +1656,12 @@ function operatorToken(){
 // All production operations retain the approved main/Owner/audit gates.
 // The Hosting workflow remains the sole Hosting release entrypoint.
 export async function runCompatibleOperation({coordinator,bundle,initialJournal,operation,approval,authorization,
-  expectedGeneration,manual,previousBusiness,request,rulesRequest,hostingBundle}){
+  expectedGeneration,manual,previousBusiness,request,rulesRequest,hostingBundle,isolatedStageCommentId,readOwnerComment}){
   validateJournal(bundle,initialJournal);
   check(isCompatiblePlan(bundle.plan),'COMPATIBLE_PLAN_REQUIRED');
   const isRules=operation.startsWith('rules-');
+  check(!isOwnerFunctionsApproval(approval)||['functions-apply','functions-rollback'].includes(operation),
+    'OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED');
   check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback'].includes(operation),
     'COMPATIBLE_OPERATION_UNAVAILABLE');
   validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
@@ -1319,9 +1705,14 @@ export async function runCompatibleOperation({coordinator,bundle,initialJournal,
   check(!journal.pending&&!journal.attemptedStages.some(x=>x.direction===direction&&x.stage===index+1),'COMPATIBLE_STAGE_ALREADY_ATTEMPTED');
   if(forward){
     check(journal.rules?.state==='RULES_VERIFIED','RULES_OPERATOR_VERIFIED_CHECKPOINT_REQUIRED');
-    if(index>0)checkBusiness(previousBusiness,{planHash:bundle.planHash,stage:index,revision:journal.done[index-1].proof.revision,
-      checkpointAt:journal.checkpointAt,inventorySha256:fingerprint(journal.inventory)});
+    if(isolatedStageCommentId!==undefined){
+      check(previousBusiness===undefined&&[8,9,10].includes(index),'ISOLATED_FORWARD_STAGE_ONLY');
+      previousBusiness=await prepareIsolatedBusinessTicket({request,bundle,initialJournal,approval,authorization,
+        expectedGeneration,stageCommentId:isolatedStageCommentId,readOwnerComment});
+    }
+    if(index>0)checkCompatibleBusiness(previousBusiness,{bundle,journal,approval,generation:expectedGeneration});
   }else{
+    check(isolatedStageCommentId===undefined,'ISOLATED_FORWARD_STAGE_ONLY');
     check(compatibleRecoveryStages(bundle.plan.stages,journal)[0]?.name===step.name&&
       (!journal.individualWriterExposed||index>=9),'RR006_COMPATIBLE_WORKSPACE_RECOVERY_REQUIRED');
   }
@@ -1358,13 +1749,38 @@ async function compatibleCli(args){
   }
   check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
-  const approval=getApproval(approvalId);
+  const token=operatorToken();
+  const readOnly=functionTransport(token,false);
+  const readOwner=(id,kind,historical=false)=>{
+    check(/^[1-9]\d*$/.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
+    const comment=JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
+      {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}));
+    return historical?readHistoricalOwnerHandoff(comment,id,initialJournal.attemptBindingSha256,readOnly):
+      readOwnerFunctionsApproval(comment,id,initialJournal.attemptBindingSha256,kind,readOnly);
+  };
+  const approval=await readOwner(approvalId,'release');
+  check(!isOwnerFunctionsApproval(approval)||['functions-apply','functions-rollback'].includes(operation),
+    'OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED');
+  bindOwnerBudget(approval,initialJournal,endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],
+    {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})));
+  const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
   const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
     reviewedPr:approvedCompatibleCheckout(approval)};
+  if(approval.recoveryCompatibility){
+    const pinned=await readCompatibleHostingEvidence(functionTransport(token,false),approval);
+    check(pinned.bundle.planHash===bundle.planHash&&same(pinned.initialJournal,initialJournal)&&
+      pinned.reportBytes.equals(authorization.reportBytes)&&pinned.billingBytes.equals(authorization.billingBytes),
+      'RECOVERY_APPROVAL_EVIDENCE_CHANGED');
+    authorization.recoveryDesignBytes=pinned.recoveryDesignBytes;
+    if(approval.isolatedRunnerMigration){
+      authorization.isolatedMigrationReviewBytes=pinned.isolatedMigrationReviewBytes;
+      authorization.isolatedAdoptionBytes=pinned.isolatedAdoptionBytes;
+    }
+  }
   validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
-  const token=operatorToken();
-  const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
+  authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
+    id=>readOwner(id,'handoff',true));
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
   if(operation==='hosting-verify-rollback'){
     check(rest.length===5&&generationPattern.test(generation),'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
@@ -1385,16 +1801,20 @@ async function compatibleCli(args){
     const result=await coordinator.handoff({generation,claimId:state.claim.id,manual,
       ...(operation==='hosting-handoff'?{reconcile:({operation,journal})=>
         reconcileInterruptedHosting({request:hostingRequest,operation,journal})}:{}),
-      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:async()=>getApproval(extra)});
+      hostingRequest,rulesRequest:rulesTransport(token,false),readVerifiedApproval:()=>readOwner(extra,'handoff')});
     console.log(JSON.stringify({state:'HANDOFF_RECONCILED',generation:result.generation,completed:result.state.journal.done.length}));
     return;
   }
   const {rulesTransport}=await import('./nico-release-003-rules.mjs');
   const rulesRequest=rulesTransport(token,['rules-apply','rules-rollback'].includes(operation));
+  const isolated=operation==='functions-apply'&&typeof extra==='string'&&extra.startsWith('isolated:');
   const result=await runCompatibleOperation({coordinator,bundle,initialJournal,operation,approval,authorization,
     expectedGeneration:generation,manual,request,rulesRequest,
     hostingBundle:operation==='initialize'?json(extra):undefined,
-    previousBusiness:operation==='functions-apply'&&extra?getApproval(extra):undefined});
+    previousBusiness:operation==='functions-apply'&&extra&&!isolated?getApproval(extra):undefined,
+    ...(isolated?{isolatedStageCommentId:extra.slice('isolated:'.length),
+      readOwnerComment:id=>JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
+        {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}))}:{})});
   console.log(JSON.stringify(result));
   if(['RULES_PRESERVATION_FAILED','RULES_NOT_SWITCHED'].includes(result.state))process.exitCode=1;
 }

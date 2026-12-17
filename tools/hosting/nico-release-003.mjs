@@ -153,6 +153,50 @@ export async function planHosting({request, publicGet, assets}) {
   return {plan, planHash: fingerprint(plan), files, uploads};
 }
 
+// Budget authorization is supplied only through the existing authenticated Owner
+// approval path. It does not replace invoice, freshness, reserve or cost review.
+export function budgetAuthorizationMode(cost) {
+  const auth=cost?.budgetAuthorization;
+  if(auth===undefined)return Number.isSafeInteger(cost?.approvedCeiling)&&cost.approvedCeiling>=0?'legacy':null;
+  if(!auth||typeof auth!=='object'||Array.isArray(auth)||
+    Object.keys(auth).sort().join(',')!=='mode,ownerCommentId,project,scope')return null;
+  return auth.mode==='uncapped-owner-approved'&&auth.ownerCommentId==='7672537233'&&
+    auth.project==='sales-management-cc116'&&auth.scope==='nico-rr006-release-recovery'&&
+    cost.approvedCeiling===null?'uncapped':null;
+}
+export function costBudgetSatisfied(cost) {
+  const mode=budgetAuthorizationMode(cost);
+  return mode!==null&&[cost.incurred,cost.remainingWithRollback].every(x=>Number.isSafeInteger(x)&&x>=0)&&
+    Number.isSafeInteger(cost.incurred+cost.remainingWithRollback)&&
+    (mode==='uncapped'||cost.incurred+cost.remainingWithRollback<=cost.approvedCeiling);
+}
+// PR 851 grants budget policy only. Issue 832 still controls each operation.
+// Never accept a serialized "verified" flag. Bind a live response to this process.
+const verifiedBudgets = new WeakMap();
+export function bindOwnerBudget(approval, journal, gh) {
+  const cost = approval?.costJpy;
+  if (!cost) return;
+  verifiedBudgets.delete(cost);
+  if (budgetAuthorizationMode(cost) !== 'uncapped') return;
+  const comment = gh('repos/Keikei-p/-/issues/comments/7672537233');
+  const binding = journal?.attemptBindingSha256;
+  requireCondition(comment?.user?.login === 'Keikei-p' && comment.user.id === 313776214 &&
+    comment.issue_url === 'https://api.github.com/repos/Keikei-p/-/issues/851' &&
+    comment.id === 7672537233 && typeof comment.body === 'string' &&
+    sha256(Buffer.from(comment.body,'utf8')) === '5637e43f119b77ca94b0d94aa0469aa80867d1e5185631f842108d9678e498c7' &&
+    comment.body.includes('税込1,700円は撤廃') && comment.body.includes(cost.budgetAuthorization.project) &&
+    hashPattern.test(binding ?? '') && binding === approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256,
+    'RR006_OWNER_BUDGET_UNVERIFIED');
+  verifiedBudgets.set(cost,{binding, digest:fingerprint(cost)});
+}
+
+export function ownerBudgetMatches(approval, binding) {
+  const cost = approval?.costJpy;
+  if (budgetAuthorizationMode(cost) !== 'uncapped') return false;
+  const proof = verifiedBudgets.get(cost);
+  return !!proof && proof.binding === binding && proof.digest === fingerprint(cost);
+}
+
 export function checkApproval(approval, planHash) {
   requireCondition(approval?.candidate === lock.candidate && approval.hostingPlanSha256 === planHash &&
     hashPattern.test(planHash) && approval.approvedForHosting === true && approval.recurringCostAdded === false &&
@@ -161,8 +205,9 @@ export function checkApproval(approval, planHash) {
       .every(key => typeof approval.evidence?.[key] === 'string' && approval.evidence[key].trim().length > 0) &&
     Number.isFinite(approval.costJpy?.incurred) && approval.costJpy.incurred >= 0 &&
     Number.isFinite(approval.costJpy?.remainingWithRollback) && approval.costJpy.remainingWithRollback >= 0 &&
-    Number.isFinite(approval.costJpy?.approvedCeiling) &&
-    approval.costJpy.incurred + approval.costJpy.remainingWithRollback <= approval.costJpy.approvedCeiling,
+    costBudgetSatisfied(approval.costJpy) &&
+    (budgetAuthorizationMode(approval.costJpy) === 'legacy' ||
+      ownerBudgetMatches(approval,approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256)),
   'RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH');
 }
 
@@ -254,8 +299,8 @@ export async function rollbackHosting({request, publicGet, expectedCurrent, expe
 
 // The existing manual Workflow remains the only production Hosting writer.
 export async function runCompatibleHosting({coordinator,bundle,initialJournal,approval,authorization,
-  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause}){
-  const {validateFreshApproval,verifyCompatibleFinalInventory}=await import('../production/nico-release-003-functions.mjs');
+  expectedGeneration,operation,functionRequest,request,publicGet,assets,expectedPlanHash,expectedCurrent,manual,log,pause,readOwnerComment}){
+  const {validateFreshApproval,verifyCompatibleFinalInventory,prepareIsolatedBusinessTicket}=await import('../production/nico-release-003-functions.mjs');
   requireCondition(bundle.plan.schema==='nico-compatible-functions-plan-v1'&&
     ['release','rollback'].includes(operation)&&/^[1-9][0-9]*$/.test(expectedGeneration??''),
     'COMPATIBLE_HOSTING_OPERATION_REQUIRED');
@@ -266,9 +311,17 @@ export async function runCompatibleHosting({coordinator,bundle,initialJournal,ap
   const j=observed.state.journal;
   requireCondition(j.attemptBindingSha256===initialJournal.attemptBindingSha256&&
     j.attemptBinding.hostingPlanSha256===expectedPlanHash,'COMPATIBLE_HOSTING_BINDING_MISMATCH');
-  const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization});
+  let isolatedFinalBusiness;
+  const verify=journal=>verifyCompatibleFinalInventory({request:functionRequest,bundle,journal,approval,authorization,isolatedFinalBusiness});
   if(operation==='release'){
     requireCondition(manual===confirmation&&!j.hosting,'FRESH_HOSTING_PREREQUISITES_REQUIRED');
+    const final=approval.finalBusiness;
+    if(final?.mode==='isolated-plus-live-readonly-v1'){
+      requireCondition(Object.keys(final).sort().join(',')==='mode,stageCommentId'&&
+        j.done.length===11&&typeof readOwnerComment==='function','ISOLATED_FINAL_BUSINESS_PIN_REQUIRED');
+      isolatedFinalBusiness=await prepareIsolatedBusinessTicket({request:functionRequest,bundle,initialJournal,approval,authorization,
+        expectedGeneration,stageCommentId:final.stageCommentId,readOwnerComment});
+    }
     await verify(j);
     return coordinator.run('hosting-apply',expectedGeneration,({journal,scope})=>
       releaseHosting({request,publicGet,assets,expectedPlanHash,manual,approval,journal,scope,log,pause,
@@ -331,7 +384,7 @@ export async function verifyRecoveredHostingRollback({request,publicGet,journal}
 }
 
 export function readCandidate(path) {
-  return execFileSync('git', ['-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
+  return execFileSync('git', ['-c', 'safe.directory='+root, '-C', root, 'cat-file', 'blob', `${lock.candidate}:${path}`],
     {maxBuffer: 4 * 1024 * 1024, stdio: ['ignore','pipe','ignore']});
 }
 
@@ -367,6 +420,20 @@ function ownerApproval(file) {
   return JSON.parse(comment.body.trim());
 }
 
+// Compatible Hosting uses the same exact Owner comment and private bytes reader
+// as Functions. Inline approvals still use the canonical legacy transport.
+// The existing manual main-only workflow and downstream approval gates are unchanged.
+export async function compatibleHostingOwnerApproval(comment,id,request,readOwnerFunctionsApproval) {
+  requireCondition(/^[1-9]\d*$/.test(id??'')&&comment?.user?.login==='Keikei-p'&&
+    comment.user.id===313776214&&String(comment.id)===id&&
+    comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832',
+    'OWNER_ISSUE_APPROVAL_REQUIRED');
+  const pin=JSON.parse(comment.body.trim());
+  const binding=pin?.schema==='nico-rr006-private-owner-approval-v1'?pin.binding:
+    pin?.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
+  return readOwnerFunctionsApproval(comment,id,binding,'release',request);
+}
+
 async function main() {
   const [mode, approvalFile] = process.argv.slice(2);
   const assets = mode === 'rollback' ? undefined : prepareAssets(readCandidate);
@@ -395,28 +462,49 @@ async function main() {
   const options = {request, publicGet, assets, expectedPlanHash:process.env.NICO_PLAN_HASH ?? '',
     expectedCurrent:process.env.NICO_EXPECTED_CURRENT ?? '', manual:process.env.NICO_CONFIRMATION, log:console.log};
   if(mode!=='plan'&&process.env.NICO_JOURNAL_GENERATION){
-    const approval=ownerApproval(approvalFile);
+    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities,readHistoricalOwnerHandoff,readOwnerFunctionsApproval}=await import('../production/nico-release-003-functions.mjs');
+    const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
+    const approval=await compatibleHostingOwnerApproval(JSON.parse(readFileSync(approvalFile,'utf8')),process.env.NICO_APPROVAL_ID,functionRequest,readOwnerFunctionsApproval);
     const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
     const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
-    const reviewedPr=gh('repos/Keikei-p/-/pulls/849');
-    const head=git('rev-parse','HEAD');
-    requireCondition(head===process.env.GITHUB_SHA&&head===approval.rulesCutover?.reviewedMainSha&&
-      reviewedPr.merged===true&&reviewedPr.merge_commit_sha===head&&
-      gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head&&
-      git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+reviewedPr.head.sha).tree?.sha&&
-      git('status','--porcelain','--untracked-files=no')==='','COMPATIBLE_HOSTING_REVIEWED_MAIN_REQUIRED');
-    const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
-    requireCondition(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
-    const latestReviews=new Map();
-    for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
-    requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
-      'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
-    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator}=await import('../production/nico-release-003-functions.mjs');
-    const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
-    const {bundle,initialJournal,reportBytes,billingBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    let reviewedPr;
+    if(approval.isolatedRunnerMigration){
+      const {validateIsolatedMigrationCheckout}=await import('../production/rr006-isolated-runner-migration.mjs');
+      // Shallow Actions checkouts need the three immutable review commits for
+      // ancestry and exact path checks, not a new build or production write.
+      const reviewedRunner=approval.isolatedRunnerMigration.reviewedRunnerSha;
+      requireCondition(/^[a-f0-9]{40}$/.test(reviewedRunner??''),'ISOLATED_MIGRATION_REVIEWED_SHA_REQUIRED');
+      const shallow=git('rev-parse','--is-shallow-repository');
+      requireCondition(['true','false'].includes(shallow),'ISOLATED_MIGRATION_REPOSITORY_REQUIRED');
+      execFileSync('git',['-C',root,'fetch','--no-tags',...(shallow==='true'?['--unshallow']:[]),'origin',
+        '628dc40bd39433cc6462292e1da65826191f06d3',
+        'cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',
+        '6648e45e9678bbc113bc5d72ba39230c431be016',reviewedRunner],{stdio:['ignore','pipe','ignore']});
+      reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA});
+    }else{
+      reviewedPr=gh('repos/Keikei-p/-/pulls/849');
+      const head=git('rev-parse','HEAD');
+      requireCondition(head===process.env.GITHUB_SHA&&head===approval.rulesCutover?.reviewedMainSha&&
+        reviewedPr.merged===true&&reviewedPr.merge_commit_sha===head&&
+        gh('repos/Keikei-p/-/git/ref/heads/main').object?.sha===head&&
+        git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+reviewedPr.head.sha).tree?.sha&&
+        git('status','--porcelain','--untracked-files=no')==='','COMPATIBLE_HOSTING_REVIEWED_MAIN_REQUIRED');
+      const reviews=gh('repos/Keikei-p/-/pulls/849/reviews?per_page=100');
+      requireCondition(Array.isArray(reviews)&&reviews.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
+      const latestReviews=new Map();
+      for(const row of reviews)if(['APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(row.state))latestReviews.set(row.user?.login,row);
+      requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
+        'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
+    }
+
+    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
+    bindOwnerBudget(approval,initialJournal,gh);
+    const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
+      id=>readHistoricalOwnerHandoff(gh('repos/Keikei-p/-/issues/comments/'+id),id,initialJournal.attemptBindingSha256,functionRequest));
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
-      authorization:{reviewedPr,reportBytes,billingBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest});
+      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities,isolatedMigrationReviewBytes,isolatedAdoptionBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
+      readOwnerComment:id=>gh('repos/Keikei-p/-/issues/comments/'+id)});
     console.log(JSON.stringify(result));
     return;
   }

@@ -1,3 +1,104 @@
+import {technicalRecoveryFixture} from './fixtures/rr006-technical-recovery.mjs';
+import {recoveryPolicyFixedMain,recoveryPolicyStages} from '../tools/production/rr006-recovery-policy.mjs';
+
+// Synthetic Owner/Muse objects below exercise authorization rejection. They are
+// never written to GitHub/Drive and are not approvals for production.
+async function commonRecoveryCase(stage=2,unsigned=true){
+ const f=technicalRecoveryFixture({stage,unsigned}),{bundle,journal:initial}=successorFixture();
+ const step=bundle.plan.stages[stage-1],target=f.records.inventory.functions[0];
+ Object.assign(target.serviceConfig.environmentVariables,step.forward.flags);
+ Object.assign(f.records.operation.response.serviceConfig.environmentVariables,step.forward.flags);
+ const preserved=structuredClone(target);
+ delete preserved.updateTime;delete preserved.serviceConfig.revision;delete preserved.buildConfig.build;
+ for(const key of Object.keys(step.forward.flags))delete preserved.serviceConfig.environmentVariables[key];
+ preserved.buildConfig.source.storageSource.generation=f.dossier.archives.before.source.generation;
+ preserved.buildConfig.sourceProvenance.resolvedStorageSource.generation=f.dossier.archives.before.source.generation;
+ const journal={...structuredClone(initial),done:f.journal.done,inventory:f.journal.inventory,rules:f.journal.rules,
+  attemptedStages:Array.from({length:stage},(_,i)=>({direction:'apply',stage:i+1})),individualWriterExposed:stage>=10,
+  pending:{...f.journal.pending,configSha256:fingerprint(preserved)}};
+ const store=isolatedJournalStore();let writes=0,conflict=false;
+ const request=(method,address,...args)=>{
+  if(address.includes(encodeURIComponent(freshReleaseJournalObject))||address.includes('upload/storage/')){
+   if(method==='POST'){writes++;if(conflict)throw Error('HTTP_412');}
+   return store(method,address,...args);
+  }
+  return f.request(method,address,...args);
+ };
+ const coordinator=freshReleaseCoordinator(request,bundle,initial),initialized=await coordinator.initialize();
+ const claim=await coordinator.claim('functions-apply',initialized.generation);
+ // Seed only the in-memory cloud double with an interrupted operator's state.
+ // Normal checkpoint history restrictions remain exercised by existing tests.
+ await store('POST','https://storage.googleapis.com/upload/storage/v1/b/'+lock.bucket+'/o?name='+
+  encodeURIComponent(freshReleaseJournalObject)+'&ifGenerationMatch='+claim.generation,
+  {...claim.state,journal,claim:{...claim.state.claim,checkpointCount:1}});
+ const held=await coordinator.read();
+ const actual=held.state.journal;
+ Object.assign(f.dossier,{planHash:bundle.planHash,binding:actual.attemptBindingSha256,
+  generation:held.generation,claimId:claim.state.claim.id,journalSha256:fingerprint(actual)});
+ const auth=successorAuthorization(bundle,initial),codeRevision='c'.repeat(40);
+ auth.reviewedPr.merge_commit_sha=recoveryPolicyFixedMain;
+ auth.approval.rulesCutover.reviewedMainSha=recoveryPolicyFixedMain;
+ const design={schema:'nico-rr006-common-recovery-design-review-v1',reviewer:'Muse',independentOfImplementation:true,
+  result:'PASS',blockingFindings:[],reviewedAt:new Date().toISOString(),
+  scope:{fixedMain:recoveryPolicyFixedMain,codeRevision,planHash:bundle.planHash,binding:actual.attemptBindingSha256,stages:recoveryPolicyStages},
+  checks:Object.fromEntries(['fixedMainCompatibility','oneCas','noRedeploy','authorization','stageScope','cost','originalProtection'].map(k=>[k,'PASS']))};
+ const designAuditBytes=Buffer.from(JSON.stringify(design)),designReviewSha256=sha256(designAuditBytes);
+ auth.approval.recoveryCompatibility={schema:'nico-rr006-recovery-compatibility-v1',fixedMain:recoveryPolicyFixedMain,
+  codeRevision,designReviewSha256,recoveryPr:851,stages:recoveryPolicyStages};
+ const dossierSha256=fingerprint(f.dossier),stageRecovery={schema:'nico-rr006-stage-recovery-authorization-v1',
+  fixedMain:recoveryPolicyFixedMain,codeRevision,designReviewSha256,recoveryPr:851,dossierSha256,
+  costPlanSha256:fingerprint(auth.approval.costJpy)};
+ const evidence={dossier:f.dossier,designAuditBytes,releaseApproval:auth.approval,costReviewBytes:auth.reportBytes,
+  billingBytes:auth.billingBytes,reviewedPr:auth.reviewedPr,ownerCommentId:'12345',...f.evidence};
+ if(unsigned){
+  const audit=JSON.parse(evidence.auditBytes);audit.dossierSha256=dossierSha256;
+  evidence.auditBytes=Buffer.from(JSON.stringify(audit));
+  Object.assign(stageRecovery,{explicitRiskAccepted:true,residualRisk:f.approval.residualRisk,
+   independentReviewSha256:sha256(evidence.auditBytes)});
+ }
+ const approval={attemptBindingSha256:actual.attemptBindingSha256,generation:held.generation,claimId:claim.state.claim.id,
+  operation:'functions-apply',journalSha256:fingerprint(actual),previousOperatorStopped:true,independentReview:'PASS',
+  evidenceSha256:dossierSha256,reviewedAt:new Date().toISOString(),stageRecovery};
+ const args={generation:held.generation,claimId:claim.state.claim.id,
+  manual:`CONFIRM_NICO_RR006_HANDOFF ${actual.attemptBindingSha256} ${held.generation} ${claim.state.claim.id}`,
+  readVerifiedApproval:async()=>approval,stageEvidence:evidence};
+ return {coordinator,args,approval,evidence,held,f,bundle,writes:()=>writes,conflict:()=>{conflict=true;}};
+}
+
+for(const stage of [2,3,10,11])for(const unsigned of [false,true])test('common stage '+stage+' / '+(unsigned?'unsigned':'structured')+' uses one CAS and refuses replay',async()=>{
+ const f=await commonRecoveryCase(stage,unsigned),before=f.writes();
+ const result=await f.coordinator.handoff(f.args);
+ assert.equal(f.writes()-before,1);assert.equal(result.state.phase,'idle');assert.equal(result.state.claim,null);
+ assert.equal(result.state.journal.done.length,stage);assert.equal(result.state.journal.pending,undefined);
+ assert.equal(result.state.journal.sourceLineage.at(-1).ownerCommentId,'12345');
+ assert.equal(result.state.journal.sourceLineage.at(-1).dossierSha256,f.approval.stageRecovery.dossierSha256);
+ await assert.rejects(f.coordinator.handoff(f.args),/CLAIM_MISMATCH/);
+ assert.equal(f.writes()-before,1);
+});
+
+for(const [name,mutate] of [
+ ['missing design bytes',f=>delete f.evidence.designAuditBytes],
+ ['wrong Owner source',f=>delete f.evidence.ownerCommentId],
+ ['different approved code',f=>f.approval.stageRecovery.codeRevision='0'.repeat(40)],
+ ['missing compatibility policy',f=>delete f.evidence.releaseApproval.recoveryCompatibility],
+ ['unaccepted risk',f=>f.approval.stageRecovery.explicitRiskAccepted=false],
+ ['stale generation',f=>f.args.generation='999'],
+ ['wrong claim',f=>f.args.claimId='other'],
+ ['operator still active',f=>f.approval.previousOperatorStopped=false],
+ ['expired cost evidence',f=>f.evidence.releaseApproval.costJpy.asOf='2020-01-01T00:00:00Z'],
+ ['raw audit tampered',f=>f.evidence.auditBytes=Buffer.from('tampered')],
+ ['non-target drift',f=>f.f.records.inventory.functions[1].state='FAILED'],
+])test('common recovery preserves pending and issues no CAS for '+name,async()=>{
+ const f=await commonRecoveryCase(),before=f.writes();mutate(f);
+ await assert.rejects(f.coordinator.handoff(f.args));
+ assert.equal(f.writes(),before);assert.deepEqual(await f.coordinator.read(),f.held);
+});
+
+test('common recovery CAS conflict leaves the pending claim and never retries',async()=>{
+ const f=await commonRecoveryCase(),before=f.writes();f.conflict();
+ await assert.rejects(f.coordinator.handoff(f.args),/HTTP_412/);
+ assert.equal(f.writes()-before,1);assert.deepEqual(await f.coordinator.read(),f.held);
+});
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
@@ -124,6 +225,16 @@ test('fresh approval refuses a different attempt, modified evidence, or a one-ye
  assert.throws(()=>validateFreshApproval({...a,billingBytes:Buffer.from('other quote')}),/FRESH_BILLING_EVIDENCE_HASH_MISMATCH/);
  a.approval.costJpy.incurred++;
  assert.throws(()=>validateFreshApproval(a),/FUNCTION_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
+});
+
+test('legacy capped release still rejects expired invoice evidence',()=>{
+ const args=approvalFixture();
+ args.approval.costJpy.asOf='2020-01-01T00:00:00Z';
+ const report=JSON.parse(args.reportBytes);
+ report.costPlanSha256=fingerprint(args.approval.costJpy);
+ args.reportBytes=Buffer.from(JSON.stringify(report));
+ args.approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(args.reportBytes);
+ assert.throws(()=>validateFreshApproval(args),/FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED/);
 });
 
 function isolatedJournalStore(){
@@ -972,4 +1083,150 @@ test('compatible successor review recovers a stopped pre-intent claim across Rul
  assert.equal(stopped.state.claim.checkpointCount,1);
  await assert.rejects(coordinator.handoff(argsFor(stopped)),/PENDING_DIRECTION_MISMATCH/);
  assert.deepEqual(await coordinator.read(),stopped);
+});
+
+test('uncapped ID alone, deleted or modified Owner comments fail closed',()=>{
+ const {bundle,journal}=successorFixture(),args=successorAuthorization(bundle,journal);
+ const cost=args.approval.costJpy;
+ Object.assign(cost,{incurred:2000,approvedCeiling:null,budgetAuthorization:{mode:'uncapped-owner-approved',ownerCommentId:'7672537233',project:'sales-management-cc116',scope:'nico-rr006-release-recovery'}});
+ const report=JSON.parse(args.reportBytes);report.costPlanSha256=fingerprint(cost);
+ args.reportBytes=Buffer.from(JSON.stringify(report));
+ args.approval.releaseReadiness.freshAttemptReview.reportSha256=sha256(args.reportBytes);
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ const api=()=>{throw Error('deleted')};
+ assert.throws(()=>bindOwnerBudget(args.approval,journal,api),/deleted/);
+ for(const c of [null,{}, {id:7672537233,user:{login:'Keikei-p',id:313776214},issue_url:'https://api.github.com/repos/Keikei-p/-/issues/851',body:'税込1,700円は撤廃 sales-management-cc116'}])
+   assert.throws(()=>bindOwnerBudget(args.approval,journal,()=>c),/BUDGET_UNVERIFIED/);
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ const modified={...args,billingBytes:Buffer.from('changed invoice')};
+ assert.throws(()=>validateFreshApproval(modified),/FUNCTION_APPROVAL/);
+ cost.asOf='2020-01-01T00:00:00Z';
+ assert.throws(()=>validateFreshApproval(args));
+});
+
+import {bindOwnerBudget,costBudgetSatisfied} from '../tools/hosting/nico-release-003.mjs';
+const budgetAuth={mode:'uncapped-owner-approved',ownerCommentId:'7672537233',project:'sales-management-cc116',scope:'nico-rr006-release-recovery'};
+const cost={incurred:2000,remainingWithRollback:1600,approvedCeiling:null,budgetAuthorization:budgetAuth};
+test('legacy finite cap is retained',()=>{assert.equal(costBudgetSatisfied({incurred:76,remainingWithRollback:1538,approvedCeiling:1700}),true);assert.equal(costBudgetSatisfied({incurred:2000,remainingWithRollback:1,approvedCeiling:1700}),false)});
+test('uncapped arithmetic is independent of release authorization',()=>assert.equal(costBudgetSatisfied(cost),true));
+for(const [label,c] of Object.entries({wrongScope:{...cost,budgetAuthorization:{...budgetAuth,scope:"other"}},wrongMode:{...cost,budgetAuthorization:{...budgetAuth,mode:"other"}},unsafe:{...cost,incurred:Number.MAX_SAFE_INTEGER},missingMode:{...cost,budgetAuthorization:{...budgetAuth,mode:undefined}},nullAuth:{...cost,budgetAuthorization:null},array:{...cost,budgetAuthorization:[]},noAuthorization:{...cost,budgetAuthorization:undefined},numberCeiling:{...cost,approvedCeiling:1700},wrongProject:{...cost,budgetAuthorization:{...budgetAuth,project:'else'}},missingReserve:{...cost,remainingWithRollback:undefined},infinite:{...cost,incurred:Infinity},negative:{...cost,remainingWithRollback:-1}}))test('reject '+label,()=>assert.equal(costBudgetSatisfied(c),false));
+test('uncapped envelope retains computed recovery reserve',()=>{const args={forward:Array(11).fill(66),rollback:Array(11).fill(66),otherForward:175,otherRollback:175,incurred:2000};const old=compatibleSuccessorCostEnvelope(args);const next=compatibleSuccessorCostEnvelope({...args,ceiling:null,budgetAuthorization:budgetAuth});assert.equal(old.reserve,next.reserve);assert.equal(next.withinCeiling,null);assert.equal(next.releaseAuthorized,false);assert.throws(()=>compatibleSuccessorCostEnvelope({...args,ceiling:null}),/INVALID/)});
+
+// Supply a read-only API snapshot for this optional integration test. No billing data.
+test('RR006 Owner budget binds exact GitHub evidence to one reviewed attempt',
+ {skip:!process.env.NICO_TEST_OWNER_COMMENT},async()=>{
+ const {readFileSync}=await import('node:fs');
+ const {ownerBudgetMatches,checkApproval:hostingApproval}=await import('../tools/hosting/nico-release-003.mjs');
+ const comment=JSON.parse(readFileSync(process.env.NICO_TEST_OWNER_COMMENT,'utf8'));
+ const {bundle,journal}=successorFixture(),args=successorAuthorization(bundle,journal);
+ const {approval}=args,plan=approval.costJpy;
+ Object.assign(plan,{incurred:2000,approvedCeiling:null,budgetAuthorization:{...budgetAuth}});
+ for(const key of ['existingAccountsAndRealSaves','physicalDevicesAndOldPwa',
+   'backupRestoreAndOriginalData','fixedSourcesAndFunctionStages','authenticatedRankingAndTabs'])
+   approval.evidence[key]='fixture';
+ const hosting=()=>hostingApproval(approval,approval.hostingPlanSha256);
+ assert.throws(hosting,/COST_EVIDENCE/);
+ const review=approval.releaseReadiness.freshAttemptReview;
+ function pinReport(){
+   const report=JSON.parse(args.reportBytes);
+   report.costPlanSha256=fingerprint(plan);
+   args.reportBytes=Buffer.from(JSON.stringify(report));
+   review.reportSha256=sha256(args.reportBytes);
+ }
+ const read=path=>{
+   assert.equal(path,'repos/Keikei-p/-/issues/comments/7672537233');
+   return comment;
+ };
+ for(const delta of [{id:1},{user:{...comment.user,login:'other'}},{user:{...comment.user,id:1}},
+   {issue_url:'https://api.github.com/repos/Keikei-p/-/issues/832'},{body:comment.body+' '}])
+   assert.throws(()=>bindOwnerBudget(approval,journal,()=>({...comment,...delta})),/BUDGET_UNVERIFIED/);
+ assert.throws(()=>bindOwnerBudget(approval,{attemptBindingSha256:'0'.repeat(64)},read),/BUDGET_UNVERIFIED/);
+ bindOwnerBudget(approval,journal,read);
+ assert.throws(()=>validateFreshApproval(args)); // Old independent cost fingerprint
+ pinReport();
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ assert.doesNotThrow(hosting);
+ assert.equal(ownerBudgetMatches(approval,'0'.repeat(64)),false);
+ assert.throws(()=>validateFreshApproval({...args,billingBytes:Buffer.from('changed')}),/BILLING_EVIDENCE_HASH/);
+ plan.incurred++;
+ assert.throws(hosting,/COST_EVIDENCE/);
+ pinReport();
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ bindOwnerBudget(approval,journal,read);
+ assert.doesNotThrow(()=>validateFreshApproval(args));
+ assert.throws(()=>bindOwnerBudget(approval,journal,()=>{throw Error('deleted')}),/deleted/);
+ assert.throws(()=>validateFreshApproval(args),/FUNCTION_APPROVAL/);
+ plan.asOf='2020-01-01T00:00:00Z';
+ pinReport();
+ bindOwnerBudget(approval,journal,read);
+ assert.doesNotThrow(()=>validateFreshApproval(args)); // authenticated uncapped RR006, historical invoice retained
+ assert.throws(()=>validateFreshApproval({...args,billingBytes:Buffer.from('changed historical invoice')}),/BILLING_EVIDENCE_HASH/);
+ assert.throws(()=>validateFreshApproval({...args,reportBytes:Buffer.from('{}')}),/FRESH_REVIEW_HASH/);
+ plan.asOf='2999-01-01T00:00:00Z';
+ pinReport();
+ bindOwnerBudget(approval,journal,read);
+ assert.throws(()=>validateFreshApproval(args),/FULL_COMBINED_STAGE_COST_REVIEW_REQUIRED/);
+});
+
+
+// Fixtures only: no actual Owner approval or audit is generated by tests.
+function ownerFunctionsFixture(f){
+ const mode='owner-accepted-functions-only-v1',release=f.evidence.releaseApproval,review=release.releaseReadiness.freshAttemptReview;
+ Object.assign(release,{approvedForHosting:false,independentReview:'NOT_PERFORMED'});
+ review.mode=mode;release.evidence.ownerAcceptance='fixture-only';delete release.evidence.independentReview;
+ const design=JSON.parse(f.evidence.designAuditBytes);
+ Object.assign(design,{schema:'nico-rr006-owner-design-acceptance-v1',reviewer:'Owner',mode,independentOfImplementation:false,result:'ACCEPTED'});
+ f.evidence.designAuditBytes=Buffer.from(JSON.stringify(design));
+ const pin=sha256(f.evidence.designAuditBytes);
+ release.recoveryCompatibility.designReviewSha256=pin;
+ const report=JSON.parse(f.evidence.costReviewBytes);
+ Object.assign(report,{schema:'nico-rr006-owner-functions-acceptance-v1',reviewer:'Owner',mode,independentOfImplementation:false,result:'ACCEPTED',codeRevision:release.recoveryCompatibility.codeRevision});
+ f.evidence.costReviewBytes=Buffer.from(JSON.stringify(report));review.reportSha256=sha256(f.evidence.costReviewBytes);
+ const r=f.approval.stageRecovery;
+ Object.assign(f.approval,{independentReview:'NOT_PERFORMED',ownerRiskAccepted:true});
+ Object.assign(r,{mode,designReviewSha256:pin});
+ const stage=JSON.parse(f.evidence.auditBytes);
+ Object.assign(stage,{schema:'nico-rr006-owner-stage-acceptance-v1',reviewer:'Owner',mode,independentOfImplementation:false,result:'ACCEPTED'});
+ f.evidence.auditBytes=Buffer.from(JSON.stringify(stage));r.ownerRiskAcceptanceSha256=sha256(f.evidence.auditBytes);delete r.independentReviewSha256;
+ return f;
+}
+test('Owner Functions-only acceptance reconciles the existing unsigned stage with one CAS, no replay',async()=>{
+ const f=ownerFunctionsFixture(await commonRecoveryCase(2,true)),before=f.writes();
+ const result=await f.coordinator.handoff(f.args);
+ assert.equal(result.state.journal.done.length,2);assert.equal(f.writes()-before,1);
+ assert.equal(result.state.journal.sourceLineage.at(-1).provenanceMode,'unsigned-owner-accepted');
+ await assert.rejects(f.coordinator.handoff(f.args));assert.equal(f.writes()-before,1);
+});
+for(const [label,change] of [
+ ['Hosting authorization',f=>f.evidence.releaseApproval.approvedForHosting=true],
+ ['missing Owner acceptance',f=>f.approval.ownerRiskAccepted=false],
+ ['operator still active',f=>f.approval.previousOperatorStopped=false],
+ ['unaccepted residual risk',f=>f.approval.stageRecovery.explicitRiskAccepted=false],
+ ['expired cost',f=>f.evidence.releaseApproval.costJpy.asOf='2020-01-01T00:00:00Z'],
+ ['forged independent claim',f=>f.approval.independentReview='PASS'],
+ ['tampered stage acceptance',f=>f.evidence.auditBytes=Buffer.from('{}')],
+ ['stale generation',f=>f.args.generation='999'],
+ ['non-target drift',f=>f.f.records.inventory.functions[1].state='FAILED'],
+])test('Owner Functions-only acceptance rejects '+label+' with no CAS',async()=>{
+ const f=ownerFunctionsFixture(await commonRecoveryCase(2,true)),before=f.writes();change(f);
+ await assert.rejects(f.coordinator.handoff(f.args));assert.equal(f.writes(),before);assert.deepEqual(await f.coordinator.read(),f.held);
+});
+
+
+test('Owner Functions-only approval cannot initialize or mutate Rules',async()=>{
+ const f=ownerFunctionsFixture(await commonRecoveryCase(2,true));
+ const {runCompatibleOperation}=await import('../tools/production/nico-release-003-functions.mjs');
+ const {bundle}=f;
+ for(const operation of ['initialize','rules-apply','rules-verify','rules-rollback']){
+  await assert.rejects(runCompatibleOperation({bundle,initialJournal:f.held.state.journal,
+   approval:f.evidence.releaseApproval,operation,coordinator:{read:()=>assert.fail('unexpected read')}}),/OWNER_FUNCTIONS_ONLY_OPERATION_REQUIRED/);
+ }
+});
+
+
+test('Owner Functions-only acceptance is not a Hosting release approval',async()=>{
+ const f=ownerFunctionsFixture(await commonRecoveryCase(2,true));
+ const {checkApproval}=await import('../tools/hosting/nico-release-003.mjs');
+ const approval=f.evidence.releaseApproval;
+ assert.throws(()=>checkApproval(approval,approval.hostingPlanSha256),/RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
 });
