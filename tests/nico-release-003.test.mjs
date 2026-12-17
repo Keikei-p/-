@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {
-  directRanking, fingerprint, lock, origin, planHosting, prepareAssets, rankingPath,
+  directRanking, fingerprint, lock, origin, planHosting, prepareAssets, publicGet, rankingPath,
   readCandidate, releaseHosting, rollbackHosting, route, sha256,
 } from '../tools/hosting/nico-release-003.mjs';
 
@@ -34,6 +34,31 @@ test('fixed source yields exactly three switch changes and two canonical URL cha
   assert.ok(!assets.has(diagnosticPath));
   assert.ok(!assets.has('/service-worker.js'));
   assert.throws(() => prepareAssets(() => Buffer.from('different')), /CANDIDATE_ASSET_MISMATCH/);
+});
+
+test('real public transport accepts the exact ranking probe and rejects foreign or sibling URLs before fetch', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push(url);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    assert.equal(options.headers['Cache-Control'], 'no-cache');
+    return new Response('{"error":"request_blocked"}', {
+      status:401, headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}
+    });
+  });
+  for (const url of [directRanking + rankingPath, directRanking, origin + rankingPath]) {
+    const result = await publicGet(url);
+    assert.equal(result.status, 401);
+    assert.match(result.contentType, /^application\/json\b/i);
+    assert.equal(result.cacheControl, 'no-store');
+    assert.equal(result.bytes.toString(), '{"error":"request_blocked"}');
+  }
+  for (const url of [directRanking + '/other', directRanking + rankingPath + '/other',
+    directRanking + rankingPath + '?unexpected=1', 'https://example.invalid' + rankingPath]) {
+    await assert.rejects(publicGet(url), /UNKNOWN_PUBLIC_URL/);
+  }
+  assert.deepEqual(calls, [directRanking + rankingPath, directRanking, origin + rankingPath]);
 });
 
 function mock(fault) {

@@ -389,7 +389,7 @@ export function readCandidate(path) {
 }
 
 export async function publicGet(url) {
-  requireCondition(url.startsWith(`${origin}/`) || url === directRanking, 'UNKNOWN_PUBLIC_URL');
+  requireCondition(url.startsWith(`${origin}/`) || url === directRanking || url === directRanking + rankingPath, 'UNKNOWN_PUBLIC_URL');
   const response = await fetch(url, {redirect:'error', cache:'no-store', signal:AbortSignal.timeout(25000),
     headers:{'Cache-Control':'no-cache'}});
   return {status: response.status, bytes: Buffer.from(await response.arrayBuffer()),
