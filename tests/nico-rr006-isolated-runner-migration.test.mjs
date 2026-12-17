@@ -49,3 +49,25 @@ for(const hosting of [false,true])test('Stage10 exact successor paths allowed wi
 test('Stage10 successor still rejects any unlisted path',()=>{
  const f=stage10PathFixture(false,true);assert.throws(()=>validateIsolatedMigrationCheckout(f.args),/ISOLATED_MIGRATION_SCOPE_CHANGED/);
 });
+
+// The compatible Hosting entry point delegates private and inline approval
+// transport to the canonical Functions reader without relaxing authority.
+import {compatibleHostingOwnerApproval} from '../tools/hosting/nico-release-003.mjs';
+test('Hosting private and inline approval transport uses exact canonical reader',async()=>{
+ const comment={id:123,user:{login:'Keikei-p',id:313776214},issue_url:'https://api.github.com/repos/Keikei-p/-/issues/832'};
+ const binding='a'.repeat(64),request=()=>{throw Error('UNEXPECTED_REQUEST')},result={candidate:'fixture'};
+ let calls=0;
+ const read=(c,id,b,kind,r)=>{assert.equal(c,comment);assert.equal(id,'123');assert.equal(b,binding);assert.equal(kind,'release');assert.equal(r,request);calls++;return result};
+ comment.body=JSON.stringify({schema:'nico-rr006-private-owner-approval-v1',binding,kind:'release',generation:'1234',sha256:H});
+ assert.equal(await compatibleHostingOwnerApproval(comment,'123',request,read),result);
+ comment.body=JSON.stringify({releaseReadiness:{freshAttemptReview:{attemptBindingSha256:binding}}});
+ assert.equal(await compatibleHostingOwnerApproval(comment,'123',request,read),result);
+ assert.equal(calls,2);
+});
+test('Hosting approval transport rejects wrong owner, issue and id; propagates reader failure',async()=>{
+ const c={id:123,user:{login:'Keikei-p',id:313776214},issue_url:'https://api.github.com/repos/Keikei-p/-/issues/832',body:'{}'};
+ const read=()=>{throw Error('PIN_HASH_MISMATCH')};
+ for(const bad of [{...c,id:124},{...c,user:{...c.user,id:0}},{...c,issue_url:'https://api.github.com/repos/Keikei-p/-/issues/833'}])
+  await assert.rejects(compatibleHostingOwnerApproval(bad,'123',null,read),/OWNER_ISSUE_APPROVAL_REQUIRED/);
+ await assert.rejects(compatibleHostingOwnerApproval(c,'123',null,read),/PIN_HASH_MISMATCH/);
+});

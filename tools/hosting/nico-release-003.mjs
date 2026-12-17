@@ -420,6 +420,20 @@ function ownerApproval(file) {
   return JSON.parse(comment.body.trim());
 }
 
+// Compatible Hosting uses the same exact Owner comment and private bytes reader
+// as Functions. Inline approvals still use the canonical legacy transport.
+// The existing manual main-only workflow and downstream approval gates are unchanged.
+export async function compatibleHostingOwnerApproval(comment,id,request,readOwnerFunctionsApproval) {
+  requireCondition(/^[1-9]\d*$/.test(id??'')&&comment?.user?.login==='Keikei-p'&&
+    comment.user.id===313776214&&String(comment.id)===id&&
+    comment.issue_url==='https://api.github.com/repos/Keikei-p/-/issues/832',
+    'OWNER_ISSUE_APPROVAL_REQUIRED');
+  const pin=JSON.parse(comment.body.trim());
+  const binding=pin?.schema==='nico-rr006-private-owner-approval-v1'?pin.binding:
+    pin?.releaseReadiness?.freshAttemptReview?.attemptBindingSha256;
+  return readOwnerFunctionsApproval(comment,id,binding,'release',request);
+}
+
 async function main() {
   const [mode, approvalFile] = process.argv.slice(2);
   const assets = mode === 'rollback' ? undefined : prepareAssets(readCandidate);
@@ -448,7 +462,9 @@ async function main() {
   const options = {request, publicGet, assets, expectedPlanHash:process.env.NICO_PLAN_HASH ?? '',
     expectedCurrent:process.env.NICO_EXPECTED_CURRENT ?? '', manual:process.env.NICO_CONFIRMATION, log:console.log};
   if(mode!=='plan'&&process.env.NICO_JOURNAL_GENERATION){
-    const approval=ownerApproval(approvalFile);
+    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities,readHistoricalOwnerHandoff,readOwnerFunctionsApproval}=await import('../production/nico-release-003-functions.mjs');
+    const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
+    const approval=await compatibleHostingOwnerApproval(JSON.parse(readFileSync(approvalFile,'utf8')),process.env.NICO_APPROVAL_ID,functionRequest,readOwnerFunctionsApproval);
     const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
     const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
     let reviewedPr;
@@ -480,8 +496,7 @@ async function main() {
       requireCondition(![...latestReviews.values()].some(row=>row.state==='CHANGES_REQUESTED'&&row.commit_id===reviewedPr.head.sha),
         'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
     }
-    const {functionTransport,readCompatibleHostingEvidence,freshReleaseCoordinator,readRecoveryLineageAuthorities,readHistoricalOwnerHandoff}=await import('../production/nico-release-003-functions.mjs');
-    const functionRequest=async(...args)=>functionTransport(await getToken(),false)(...args);
+
     const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
     bindOwnerBudget(approval,initialJournal,gh);
