@@ -56,6 +56,36 @@ export function validateIsolatedMigrationReview({approval,planHash,binding,revie
   'ISOLATED_MIGRATION_REVIEW_REQUIRED');
  return scope;
 }
+// PR859 remains the immutable historical authority. Only this explicitly
+// reviewed successor PR may advance the Hosting runner; never Functions/Rules.
+const hostingPriorMain='3e9fad0d94cb55991b367cb4c020405fb17ea091';
+const hostingSuccessorFiles=Object.freeze([
+ 'tools/hosting/nico-release-003.mjs','tools/production/nico-release-003-functions.mjs',
+ 'tools/production/rr006-isolated-runner-migration.mjs',
+ 'tests/nico-release-003.test.mjs','tests/nico-rr006-handoff-archive.test.mjs',
+ 'tests/nico-rr006-isolated-runner-migration.test.mjs'
+]);
+export function validateHostingSuccessorReview({approval,reviewBytes,now=Date.now()}){
+ const m=migrationScope(approval),s=approval.hostingSuccessor;
+ const binding=approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256,planHash=approval.hostingPlanSha256;
+ check(exact(s,['schema','pr','priorMainSha','reviewedHead','reviewedTree','mergedMainSha','reviewSha256'])&&
+  s.schema==='nico-rr006-hosting-successor-v1'&&s.pr===861&&s.priorMainSha===hostingPriorMain&&m.hostingMainSha===hostingPriorMain&&
+  commit.test(s.reviewedHead??'')&&commit.test(s.reviewedTree??'')&&commit.test(s.mergedMainSha??'')&&
+  new Set([s.priorMainSha,s.reviewedHead,s.mergedMainSha]).size===3&&
+  hash.test(s.reviewSha256??'')&&hash.test(binding??'')&&hash.test(planHash??'')&&
+  Buffer.isBuffer(reviewBytes)&&reviewBytes.length>0&&reviewBytes.length<=1048576&&sha256(reviewBytes)===s.reviewSha256,
+  'HOSTING_SUCCESSOR_APPROVAL_REQUIRED');
+ const review=JSON.parse(reviewBytes.toString('utf8').replace(/^\uFEFF/,''));
+ const scope={pr:861,priorMainSha:s.priorMainSha,reviewedHead:s.reviewedHead,reviewedTree:s.reviewedTree,
+  priorRunnerSha:m.reviewedRunnerSha,priorReviewSha256:m.reviewSha256,binding,hostingPlanSha256:planHash};
+ check(review.schema==='nico-rr006-hosting-successor-review-v1'&&review.reviewer==='Muse'&&
+  review.independentOfImplementation===true&&review.result==='PASS'&&Array.isArray(review.blockingFindings)&&
+  review.blockingFindings.length===0&&fingerprint(review.scope)===fingerprint(scope)&&
+  Number.isFinite(Date.parse(review.reviewedAt))&&Date.parse(review.reviewedAt)<=now&&
+  ['historicalAuthorityPreserved','exactReviewedTree','hostingOnlyScope','handoffSafety','oneTimeDispatch','dataProtection','requiredCi'].every(k=>review.checks?.[k]==='PASS'),
+  'HOSTING_SUCCESSOR_INDEPENDENT_REVIEW_REQUIRED');
+ return s;
+}
 function checkReviewStates(gh,number){
  const rows=gh('repos/Keikei-p/-/pulls/'+number+'/reviews?per_page=100');
  check(Array.isArray(rows)&&rows.length<100,'INDEPENDENT_REVIEW_INCOMPLETE');
@@ -70,15 +100,19 @@ function checkPaths(git,from,to,allowed){
  const paths=git('diff','--name-only',from,to).split('\n');
  check(paths.length>0&&paths.every(p=>allowed.includes(p)),'ISOLATED_MIGRATION_SCOPE_CHANGED');
 }
-export function validateIsolatedMigrationCheckout({root,approval,git,gh,hosting=false,workflowSha}){
+export function validateIsolatedMigrationCheckout({root,approval,git,gh,hosting=false,workflowSha,localHandoff=false,hostingSuccessorReviewBytes}){
  const m=migrationScope(approval),head=git('rev-parse','HEAD');
+ const successor=approval.hostingSuccessor===undefined?null:
+  validateHostingSuccessorReview({approval,reviewBytes:hostingSuccessorReviewBytes});
+ check(!successor||hosting,'HOSTING_SUCCESSOR_SCOPE_REQUIRED');
+ check(!localHandoff||hosting&&successor,'HOSTING_SUCCESSOR_LOCAL_HANDOFF_REQUIRED');
  check(resolve(git('rev-parse','--show-toplevel'))===resolve(root)&&origins.includes(git('remote','get-url','origin')),
   'ISOLATED_MIGRATION_CHECKOUT_REQUIRED');
  const old=gh('repos/Keikei-p/-/pulls/849'),oldRecovery=gh('repos/Keikei-p/-/pulls/851'),next=gh('repos/Keikei-p/-/pulls/859');
  check(old?.merged===true&&old.merge_commit_sha===fixedMain&&oldRecovery?.head?.sha===priorRunner&&
-  (oldRecovery.base?.sha===fixedMain||hosting&&oldRecovery.base?.sha===head)&&oldRecovery.base?.ref==='main'&&oldRecovery.head?.repo?.full_name==='Keikei-p/-'&&
+  (oldRecovery.base?.sha===fixedMain||hosting&&[head,m.hostingMainSha].includes(oldRecovery.base?.sha))&&oldRecovery.base?.ref==='main'&&oldRecovery.head?.repo?.full_name==='Keikei-p/-'&&
   next?.head?.sha===m.reviewedRunnerSha&&next.head?.repo?.full_name==='Keikei-p/-'&&
-  ([priorRunner,fixedMain].includes(next.base?.sha)||hosting&&next.base?.sha===head),'ISOLATED_MIGRATION_PR_REQUIRED');
+  ([priorRunner,fixedMain].includes(next.base?.sha)||hosting&&[head,m.hostingMainSha].includes(next.base?.sha)),'ISOLATED_MIGRATION_PR_REQUIRED');
  check(git('rev-parse',fixedMain+'^{tree}')===gh('repos/Keikei-p/-/git/commits/'+old.head.sha).tree?.sha,
   'ISOLATED_MIGRATION_PRIOR_TREE_REQUIRED');
  git('merge-base','--is-ancestor',fixedMain,priorRunner);
@@ -92,8 +126,30 @@ export function validateIsolatedMigrationCheckout({root,approval,git,gh,hosting=
   // files are ignored by Git; tracked sources and index flags must be clean.
   const entries=git('ls-files','-v','-z').split('\0');
   check(entries.pop()===''&&entries.length>0&&entries.every(x=>x.startsWith('H '))&&
-   git('status','--porcelain','--untracked-files=no')===''&&m.hostingMainSha&&head===m.hostingMainSha&&
-   workflowSha===head&&main===head&&next.merged===true&&next.base?.ref==='main'&&next.merge_commit_sha===head&&
+   git('status','--porcelain','--untracked-files=no')===''&&m.hostingMainSha&&
+   (localHandoff?cleanRecoveryTree(git)&&git('rev-parse','origin/main')===head:workflowSha===head)&&
+   main===head&&next.merged===true&&next.base?.ref==='main'&&next.merge_commit_sha===m.hostingMainSha,
+   'ISOLATED_MIGRATION_HOSTING_MAIN_REQUIRED');
+  if(successor){
+   // Prove the prior merge independently; then require an exact two-parent
+   // merge of the reviewed successor with identical content. No squash,
+   // rebase, intervening main changes or out-of-scope files are accepted.
+   check(git('rev-list','--parents','-n','1',m.hostingMainSha)===m.hostingMainSha+' '+fixedMain+' '+m.reviewedRunnerSha&&
+    git('rev-parse',m.hostingMainSha+'^{tree}')===gh('repos/Keikei-p/-/git/commits/'+m.reviewedRunnerSha).tree?.sha,
+    'HOSTING_SUCCESSOR_PRIOR_MAIN_REQUIRED');
+   const pr=gh('repos/Keikei-p/-/pulls/861');
+   check(head===successor.mergedMainSha&&pr?.merged===true&&pr.draft===false&&pr.merge_commit_sha===head&&
+    pr.base?.ref==='main'&&pr.base?.repo?.full_name==='Keikei-p/-'&&[m.hostingMainSha,head].includes(pr.base?.sha)&&
+    pr.head?.repo?.full_name==='Keikei-p/-'&&pr.head?.sha===successor.reviewedHead&&
+    git('rev-list','--parents','-n','1','HEAD')===head+' '+m.hostingMainSha+' '+successor.reviewedHead&&
+    git('rev-parse','HEAD^{tree}')===successor.reviewedTree&&
+    git('rev-parse',successor.reviewedHead+'^{tree}')===successor.reviewedTree&&
+    gh('repos/Keikei-p/-/git/commits/'+successor.reviewedHead).tree?.sha===successor.reviewedTree,
+    'HOSTING_SUCCESSOR_EXACT_MERGE_REQUIRED');
+   git('merge-base','--is-ancestor',m.hostingMainSha,successor.reviewedHead);
+   checkPaths(git,m.hostingMainSha,successor.reviewedHead,hostingSuccessorFiles);
+   checkReviewStates(gh,861);
+  }else check(head===m.hostingMainSha&&
    git('rev-list','--parents','-n','1','HEAD')===head+' '+fixedMain+' '+m.reviewedRunnerSha&&
    git('rev-parse','HEAD^{tree}')===gh('repos/Keikei-p/-/git/commits/'+m.reviewedRunnerSha).tree?.sha,
    'ISOLATED_MIGRATION_HOSTING_MAIN_REQUIRED');

@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {validateIsolatedMigrationCheckout} from '../tools/production/rr006-isolated-runner-migration.mjs';
+import {createHash} from 'node:crypto';
+import {validateIsolatedMigrationCheckout,validateHostingSuccessorReview} from '../tools/production/rr006-isolated-runner-migration.mjs';
 const fixed='628dc40bd39433cc6462292e1da65826191f06d3',prior='cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',adopted='6648e45e9678bbc113bc5d72ba39230c431be016',next='b'.repeat(40),main='c'.repeat(40),H='a'.repeat(64);
 function fixture(hosting=false){
  const approval={rulesCutover:{reviewedMainSha:fixed},recoveryCompatibility:{fixedMain:fixed,codeRevision:prior,recoveryPr:851},
@@ -86,4 +87,78 @@ test('unrelated production deploy workflow is still outside successor scope',()=
  f.args.git=(...a)=>a[0]==='diff'&&a[1]==='--name-only'&&a[2]===prior&&a[3]===next
   ? [f.state.changed,'.github/workflows/pr38-validation.yml','.github/workflows/firebase-production-deploy.yml'].join('\n'):git(...a);
  assert.throws(()=>validateIsolatedMigrationCheckout(f.args),/ISOLATED_MIGRATION_SCOPE_CHANGED/);
+});
+
+const oldHostingMain='3e9fad0d94cb55991b367cb4c020405fb17ea091',successorHead='d'.repeat(40),
+ successorMain='e'.repeat(40),successorTree='f'.repeat(40);
+function successorFixture(local=false){
+ const f=fixture(true),a=f.args.approval,g=f.args.git,h=f.args.gh;
+ a.isolatedRunnerMigration.hostingMainSha=oldHostingMain;
+ a.releaseReadiness={freshAttemptReview:{attemptBindingSha256:H}};
+ a.hostingPlanSha256='9'.repeat(64);
+ a.hostingSuccessor={schema:'nico-rr006-hosting-successor-v1',pr:861,priorMainSha:oldHostingMain,
+  reviewedHead:successorHead,reviewedTree:successorTree,mergedMainSha:successorMain,reviewSha256:H};
+ const review={schema:'nico-rr006-hosting-successor-review-v1',reviewer:'Muse',independentOfImplementation:true,
+  result:'PASS',blockingFindings:[],reviewedAt:'2026-12-17T00:00:00Z',
+  scope:{pr:861,priorMainSha:oldHostingMain,reviewedHead:successorHead,reviewedTree:successorTree,
+   priorRunnerSha:next,priorReviewSha256:H,binding:H,hostingPlanSha256:a.hostingPlanSha256},
+  checks:Object.fromEntries(['historicalAuthorityPreserved','exactReviewedTree','hostingOnlyScope','handoffSafety','oneTimeDispatch','dataProtection','requiredCi'].map(k=>[k,'PASS']))};
+ // Use a date already in the past in every supported test environment.
+ review.reviewedAt='2020-01-01T00:00:00Z';
+ const refresh=()=>{f.args.hostingSuccessorReviewBytes=Buffer.from(JSON.stringify(review));a.hostingSuccessor.reviewSha256=createHash('sha256').update(f.args.hostingSuccessorReviewBytes).digest('hex')};
+ refresh();
+ f.state.head=successorMain;f.state.main=successorMain;f.state.p859.merge_commit_sha=oldHostingMain;
+ const q={priorParents:oldHostingMain+' '+fixed+' '+next,priorTree:H,tree:successorTree,reviewedTree:successorTree,
+  remoteTree:successorTree,paths:'tools/hosting/nico-release-003.mjs\ntests/nico-release-003.test.mjs',
+  p861:{merged:true,draft:false,merge_commit_sha:successorMain,head:{sha:successorHead,repo:{full_name:'Keikei-p/-'}},
+    base:{ref:'main',sha:oldHostingMain,repo:{full_name:'Keikei-p/-'}}}};
+ f.state.parents=successorMain+' '+oldHostingMain+' '+successorHead;
+ f.args.workflowSha=local?undefined:successorMain;f.args.localHandoff=local;
+ f.args.git=(...args)=>{
+  const key=args.join(' ');
+  if(key==='rev-list --parents -n 1 '+oldHostingMain)return q.priorParents;
+  if(key==='rev-parse '+oldHostingMain+'^{tree}')return q.priorTree;
+  if(key==='rev-parse HEAD^{tree}')return q.tree;
+  if(key==='rev-parse '+successorHead+'^{tree}')return q.reviewedTree;
+  if(key==='diff --name-only '+oldHostingMain+' '+successorHead)return q.paths;
+  return g(...args);
+ };
+ f.args.gh=e=>e.endsWith('/pulls/861')?q.p861:e.endsWith('/git/commits/'+successorHead)?{tree:{sha:q.remoteTree}}:h(e);
+ return {...f,q,review,refresh};
+}
+for(const local of [false,true])test('explicit reviewed Hosting successor retains old authority and exact merge '+local,()=>{
+ const f=successorFixture(local);
+ assert.equal(validateHostingSuccessorReview({approval:f.args.approval,reviewBytes:f.args.hostingSuccessorReviewBytes}).pr,861);
+ assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849);
+});
+for(const [name,mutate] of [
+ ['no review bytes',f=>delete f.args.hostingSuccessorReviewBytes],
+ ['changed review bytes',f=>f.args.hostingSuccessorReviewBytes=Buffer.from('different')],
+ ['HOLD review',f=>{f.review.result='HOLD';f.refresh()}],
+ ['blocking finding',f=>{f.review.blockingFindings=['B4'];f.refresh()}],
+ ['wrong review scope',f=>{f.review.scope.binding='0'.repeat(64);f.refresh()}],
+ ['missing dispatch review',f=>{delete f.review.checks.oneTimeDispatch;f.refresh()}],
+ ['wrong prior approval',f=>f.args.approval.isolatedRunnerMigration.hostingMainSha=main],
+ ['wrong prior parents',f=>f.q.priorParents='other'],
+ ['wrong prior tree',f=>f.q.priorTree='0'.repeat(40)],
+ ['unmerged successor',f=>f.q.p861.merged=false],
+ ['draft successor',f=>f.q.p861.draft=true],
+ ['foreign head repository',f=>f.q.p861.head.repo.full_name='other/repo'],
+ ['unexpected base',f=>f.q.p861.base.sha=fixed],
+ ['wrong merge parents',f=>f.state.parents=successorMain+' '+fixed+' '+successorHead],
+ ['wrong merged tree',f=>f.q.tree='0'.repeat(40)],
+ ['wrong reviewed local tree',f=>f.q.reviewedTree='0'.repeat(40)],
+ ['wrong reviewed remote tree',f=>f.q.remoteTree='0'.repeat(40)],
+ ['out of scope Rules change',f=>f.q.paths+='\nfirestore.rules'],
+ ['wrong current main',f=>f.state.main=oldHostingMain],
+ ['wrong workflow SHA',f=>f.args.workflowSha=oldHostingMain],
+ ['dirty tracked source',f=>f.state.dirty=' M file'],
+ ['hidden index flags',f=>f.state.index='S file\0'],
+ ['review changes requested',f=>f.state.review=[{user:{login:'reviewer'},state:'CHANGES_REQUESTED'}]],
+ ['Functions checkout with successor',f=>f.args.hosting=false]
+])test('Hosting successor rejects '+name,()=>{const f=successorFixture();mutate(f);assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
+test('local Hosting handoff requires clean tree including ignored paths and current origin/main',()=>{
+ const f=successorFixture(true);f.state.dirty='!! cache';assert.throws(()=>validateIsolatedMigrationCheckout(f.args));
+ const stale=successorFixture(true),g=stale.args.git;stale.args.git=(...a)=>a.join(' ')==='rev-parse origin/main'?oldHostingMain:g(...a);
+ assert.throws(()=>validateIsolatedMigrationCheckout(stale.args));
 });

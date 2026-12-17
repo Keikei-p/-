@@ -7,7 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {fingerprint, origin, requireCondition as check, sha256, bindOwnerBudget, ownerBudgetMatches, budgetAuthorizationMode, costBudgetSatisfied} from '../hosting/nico-release-003.mjs';
 import {validateRecoveryPolicy,isOwnerFunctionsApproval,ownerFunctionsMode,stageAcceptanceDigest} from './rr006-recovery-policy.mjs';
 import {validateRecoveryCheckout} from './rr006-recovery-checkout.mjs';
-import {validateIsolatedMigrationReview,validateIsolatedMigrationCheckout} from './rr006-isolated-runner-migration.mjs';
+import {validateIsolatedMigrationReview,validateIsolatedMigrationCheckout,validateHostingSuccessorReview} from './rr006-isolated-runner-migration.mjs';
 import {matchesRr006PlannedSource} from './rr006-source-lineage.mjs';
 
 export const lock = JSON.parse(readFileSync(new URL('./nico-release-003-functions-lock.json', import.meta.url)));
@@ -404,7 +404,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback};
 }
 
-export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}){
+export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes,hostingSuccessorReviewBytes}){
   validateJournal(bundle,journal);
   const binding=journal.attemptBinding;
   const review=approval?.releaseReadiness?.freshAttemptReview;
@@ -416,6 +416,10 @@ export function validateFreshApproval({approval,bundle,journal,reportBytes,billi
     check(isCompatiblePlan(bundle.plan)&&!ownerAcceptance,'ISOLATED_MIGRATION_SCOPE_REQUIRED');
     validateIsolatedMigrationReview({approval,planHash:bundle.planHash,binding:journal.attemptBindingSha256,
       reviewBytes:isolatedMigrationReviewBytes,adoptionBytes:isolatedAdoptionBytes});
+  }
+  if(approval?.hostingSuccessor!==undefined){
+    check(isCompatiblePlan(bundle.plan)&&!ownerAcceptance,'HOSTING_SUCCESSOR_SCOPE_REQUIRED');
+    validateHostingSuccessorReview({approval,reviewBytes:hostingSuccessorReviewBytes});
   }
   check(binding?.attempt===rr006Attempt&&
     approval?.releaseReadiness?.attempt===rr006Attempt&&review?.attemptBindingSha256===journal.attemptBindingSha256&&
@@ -1612,6 +1616,10 @@ export async function readCompatibleHostingEvidence(request,approval){
   const evidence=approval?.compatibleHostingEvidence;
   const names=approval?.recoveryCompatibility?['bound','review','billing','recoveryDesign']:['bound','review','billing'];
   if(approval?.isolatedRunnerMigration)names.push('isolatedMigrationReview','isolatedAdoption');
+  if(approval?.hostingSuccessor!==undefined){
+    check(approval.isolatedRunnerMigration,'HOSTING_SUCCESSOR_SCOPE_REQUIRED');
+    names.push('hostingSuccessorReview');
+  }
   check(hashPattern.test(binding??'')&&Object.keys(evidence??{}).sort().join(',')===[...names].sort().join(','),
     'COMPATIBLE_HOSTING_EVIDENCE_REQUIRED');
   await bucketPrivacy(request);
@@ -1630,8 +1638,11 @@ export async function readCompatibleHostingEvidence(request,approval){
   check(isCompatiblePlan(bundle.plan)&&initialJournal.attemptBindingSha256===binding&&initialJournal.done.length===0&&
     !initialJournal.rules&&!initialJournal.pending&&same(initialJournal.inventory,bundle.plan.before),
     'COMPATIBLE_HOSTING_BINDING_MISMATCH');
+  if(approval?.hostingSuccessor!==undefined)
+    validateHostingSuccessorReview({approval,reviewBytes:result.hostingSuccessorReview});
   return {bundle,initialJournal,reportBytes:result.review,billingBytes:result.billing,recoveryDesignBytes:result.recoveryDesign,
-    ...(approval?.isolatedRunnerMigration?{isolatedMigrationReviewBytes:result.isolatedMigrationReview,isolatedAdoptionBytes:result.isolatedAdoption}:{})};
+    ...(approval?.isolatedRunnerMigration?{isolatedMigrationReviewBytes:result.isolatedMigrationReview,isolatedAdoptionBytes:result.isolatedAdoption}:{}),
+    ...(approval?.hostingSuccessor!==undefined?{hostingSuccessorReviewBytes:result.hostingSuccessorReview}:{})};
 }
 
 function readEvidenceFile(path){
@@ -1640,10 +1651,14 @@ function readEvidenceFile(path){
   return readFileSync(path);
 }
 
-function approvedCompatibleCheckout(approval){
+function approvedCompatibleCheckout(approval,operation,hostingSuccessorReviewBytes){
   const root=resolve(fileURLToPath(new URL('../../',import.meta.url)));
   const git=(...args)=>execFileSync('git',['-c','safe.directory='+root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
   const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+  if(approval.hostingSuccessor!==undefined){
+    check(['hosting-handoff','hosting-verify-rollback'].includes(operation),'HOSTING_SUCCESSOR_SCOPE_REQUIRED');
+    return validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,localHandoff:true,hostingSuccessorReviewBytes});
+  }
   if(approval.isolatedRunnerMigration)return validateIsolatedMigrationCheckout({root,approval,git,gh});
   if(approval.recoveryCompatibility)return validateRecoveryCheckout({root,policy:approval.recoveryCompatibility,releaseApproval:approval,git,gh});
   const head=git('rev-parse','HEAD');
@@ -1789,8 +1804,7 @@ async function compatibleCli(args){
   bindOwnerBudget(approval,initialJournal,endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],
     {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})));
   const request=functionTransport(token,['functions-apply','functions-rollback'].includes(operation));
-  const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile),
-    reviewedPr:approvedCompatibleCheckout(approval)};
+  const authorization={reportBytes:readEvidenceFile(reviewFile),billingBytes:readEvidenceFile(billingFile)};
   if(approval.recoveryCompatibility){
     const pinned=await readCompatibleHostingEvidence(functionTransport(token,false),approval);
     check(pinned.bundle.planHash===bundle.planHash&&same(pinned.initialJournal,initialJournal)&&
@@ -1801,7 +1815,9 @@ async function compatibleCli(args){
       authorization.isolatedMigrationReviewBytes=pinned.isolatedMigrationReviewBytes;
       authorization.isolatedAdoptionBytes=pinned.isolatedAdoptionBytes;
     }
+    if(approval.hostingSuccessor!==undefined)authorization.hostingSuccessorReviewBytes=pinned.hostingSuccessorReviewBytes;
   }
+  authorization.reviewedPr=approvedCompatibleCheckout(approval,operation,authorization.hostingSuccessorReviewBytes);
   validateFreshApproval({...authorization,approval,bundle,journal:initialJournal});
   const coordinator=freshReleaseCoordinator(functionTransport(token,false,true),bundle,initialJournal);
   authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,

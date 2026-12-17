@@ -467,6 +467,7 @@ async function main() {
     const approval=await compatibleHostingOwnerApproval(JSON.parse(readFileSync(approvalFile,'utf8')),process.env.NICO_APPROVAL_ID,functionRequest,readOwnerFunctionsApproval);
     const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
     const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
+    const evidence=await readCompatibleHostingEvidence(functionRequest,approval);
     let reviewedPr;
     if(approval.isolatedRunnerMigration){
       const {validateIsolatedMigrationCheckout}=await import('../production/rr006-isolated-runner-migration.mjs');
@@ -476,11 +477,15 @@ async function main() {
       requireCondition(/^[a-f0-9]{40}$/.test(reviewedRunner??''),'ISOLATED_MIGRATION_REVIEWED_SHA_REQUIRED');
       const shallow=git('rev-parse','--is-shallow-repository');
       requireCondition(['true','false'].includes(shallow),'ISOLATED_MIGRATION_REPOSITORY_REQUIRED');
+      const successor=approval.hostingSuccessor;
+      const successorRefs=successor?[successor.priorMainSha,successor.reviewedHead,successor.mergedMainSha]:[];
+      requireCondition(successorRefs.every(x=>/^[a-f0-9]{40}$/.test(x??'')),'HOSTING_SUCCESSOR_APPROVAL_REQUIRED');
       execFileSync('git',['-C',root,'fetch','--no-tags',...(shallow==='true'?['--unshallow']:[]),'origin',
         '628dc40bd39433cc6462292e1da65826191f06d3',
         'cc0cd5dc4fafbb43bc9f407fb0ef9bc705629bc0',
-        '6648e45e9678bbc113bc5d72ba39230c431be016',reviewedRunner],{stdio:['ignore','pipe','ignore']});
-      reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA});
+        '6648e45e9678bbc113bc5d72ba39230c431be016',reviewedRunner,...successorRefs],{stdio:['ignore','pipe','ignore']});
+      reviewedPr=validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,workflowSha:process.env.GITHUB_SHA,
+        hostingSuccessorReviewBytes:evidence.hostingSuccessorReviewBytes});
     }else{
       reviewedPr=gh('repos/Keikei-p/-/pulls/849');
       const head=git('rev-parse','HEAD');
@@ -497,13 +502,13 @@ async function main() {
         'INDEPENDENT_REVIEW_CHANGES_REQUESTED');
     }
 
-    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes}=await readCompatibleHostingEvidence(functionRequest,approval);
+    const {bundle,initialJournal,reportBytes,billingBytes,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes,hostingSuccessorReviewBytes}=evidence;
     const coordinator=freshReleaseCoordinator(async(...args)=>functionTransport(await getToken(),false,true)(...args),bundle,initialJournal);
     bindOwnerBudget(approval,initialJournal,gh);
     const lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
       id=>readHistoricalOwnerHandoff(gh('repos/Keikei-p/-/issues/comments/'+id),id,initialJournal.attemptBindingSha256,functionRequest));
     const result=await runCompatibleHosting({...options,operation:mode,coordinator,bundle,initialJournal,approval,
-      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities,isolatedMigrationReviewBytes,isolatedAdoptionBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
+      authorization:{reviewedPr,reportBytes,billingBytes,recoveryDesignBytes,lineageAuthorities,isolatedMigrationReviewBytes,isolatedAdoptionBytes,hostingSuccessorReviewBytes},expectedGeneration:process.env.NICO_JOURNAL_GENERATION,functionRequest,
       readOwnerComment:id=>gh('repos/Keikei-p/-/issues/comments/'+id)});
     console.log(JSON.stringify(result));
     return;
