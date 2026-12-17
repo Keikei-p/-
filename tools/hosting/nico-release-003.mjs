@@ -325,7 +325,7 @@ export async function runCompatibleHosting({coordinator,bundle,initialJournal,ap
       requireCondition(Object.keys(final).sort().join(',')==='mode,stageCommentId'&&
         j.done.length===11&&typeof readOwnerComment==='function','ISOLATED_FINAL_BUSINESS_PIN_REQUIRED');
       isolatedFinalBusiness=await prepareIsolatedBusinessTicket({request:functionRequest,bundle,initialJournal,approval,authorization,
-        expectedGeneration,stageCommentId:final.stageCommentId,readOwnerComment});
+        expectedGeneration,stageCommentId:final.stageCommentId,readOwnerComment,dispatchAuthority});
     }
     await verify(j);
     return coordinator.run('hosting-apply',expectedGeneration,({journal,scope})=>

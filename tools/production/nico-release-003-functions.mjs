@@ -173,7 +173,7 @@ function dispatchReservationFor({approval,journal,generation,approvalId,now=Date
   const binding=journal.attemptBindingSha256,plan=journal.attemptBinding?.hostingPlanSha256;
   check(exactDispatchKeys(grant,['schema','operation','grantId','binding','generation','journalSha256','mainSha','planSha256','issuedAt'])&&
     grant.schema==='nico-rr006-hosting-dispatch-grant-v1'&&grant.operation==='hosting-apply'&&
-    hostingDispatchUuid.test(grant.grantId??'')&&hashPattern.test(binding??'')&&grant.binding===binding&&
+    typeof grant.grantId==='string'&&hostingDispatchUuid.test(grant.grantId)&&hashPattern.test(binding??'')&&grant.binding===binding&&
     typeof generation==='string'&&generationPattern.test(generation)&&grant.generation===generation&&
     grant.journalSha256===fingerprint(journal)&&hashPattern.test(plan??'')&&grant.planSha256===plan&&
     approval.hostingPlanSha256===plan&&approval.approvedForHosting===true&&
@@ -181,7 +181,7 @@ function dispatchReservationFor({approval,journal,generation,approvalId,now=Date
     successor?.schema==='nico-rr006-hosting-successor-v1'&&hostingDispatchCommit.test(successor.mergedMainSha??'')&&
     grant.mainSha===successor.mergedMainSha&&journal.attemptBinding?.attempt===rr006Attempt&&
     typeof approvalId==='string'&&generationPattern.test(approvalId)&&
-    Number.isFinite(Date.parse(grant.issuedAt))&&Date.parse(grant.issuedAt)<=now&&now-Date.parse(grant.issuedAt)<=24*3600000,
+    typeof grant.issuedAt==='string'&&Number.isFinite(Date.parse(grant.issuedAt))&&Date.parse(grant.issuedAt)<=now&&now-Date.parse(grant.issuedAt)<=24*3600000,
     'HOSTING_DISPATCH_GRANT_REQUIRED');
   return {schema:'nico-rr006-hosting-dispatch-reservation-v1',binding,grantId:grant.grantId,
     grantSha256:fingerprint(grant),approvalId,baseGeneration:generation,journalSha256:grant.journalSha256,
@@ -209,6 +209,23 @@ export function validateHostingDispatchClaim({state,approval,approvalId,ticket})
   const expected=dispatchReservationFor({approval,journal:state.journal,generation:r.baseGeneration,approvalId});
   check(same(expected,r),'HOSTING_DISPATCH_RESERVATION_MISMATCH');
   return r;
+}
+// A reservation CAS changes only the outer control record. Stage 11's
+// exact evidence generation remains the verified idle base generation.
+// Never accept a caller-provided generation override: recover it only from
+// the current validated reservation, grant, approval ID and ticket.
+export function hostingDispatchEvidenceGeneration({observed,expectedGeneration,approval,dispatchAuthority}){
+  check(observed.generation===expectedGeneration,'RELEASE_JOURNAL_STALE_OR_BUSY');
+  if(!dispatchAuthority){
+    check(!observed.state.hostingDispatch,'HOSTING_DISPATCH_EVIDENCE_AUTHORITY_REQUIRED');
+    return expectedGeneration;
+  }
+  check(dispatchAuthority.approval===approval&&dispatchJournalReady(observed.state.journal),
+    'HOSTING_DISPATCH_EVIDENCE_AUTHORITY_REQUIRED');
+  const r=validateHostingDispatchClaim({state:observed.state,approval,
+    approvalId:dispatchAuthority.approvalId,ticket:dispatchAuthority.ticket});
+  check(r.baseGeneration!==observed.generation,'HOSTING_DISPATCH_RESERVATION_UNVERIFIED');
+  return r.baseGeneration;
 }
 export async function dispatchHostingOnce({coordinator,generation,approval,approvalId,manual,readMain,send}){
   check(typeof readMain==='function'&&typeof send==='function'&&
@@ -283,7 +300,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     let consumed;
     if(r?.status==='reserved'){
       check(operation==='hosting-apply'&&dispatchAuthority,'HOSTING_DISPATCH_RESERVATION_REQUIRED');
-      validateHostingDispatchClaim({state,...dispatchAuthority});
+      validateHostingDispatchClaim({...dispatchAuthority,state});
       consumed={...r,status:'claimed',claimId};
     }else{
       check(!dispatchAuthority&&!(r&&operation==='hosting-apply'),'HOSTING_DISPATCH_ALREADY_USED_OR_UNRESERVED');
@@ -593,17 +610,19 @@ function isolatedApprovalPolicy(approval,journal){
   return p;
 }
 export async function prepareIsolatedBusinessTicket({request,bundle,initialJournal,approval,authorization,
-  expectedGeneration,stageCommentId,readOwnerComment}){
+  expectedGeneration,stageCommentId,readOwnerComment,dispatchAuthority}){
   // The existing checkout/approval path remains mandatory. This draft does not
   // update the fixed runner checkout authority or publish an approval.
   const p=isolatedApprovalPolicy(approval,initialJournal);
   check(generationPattern.test(stageCommentId??''),'ISOLATED_STAGE_COMMENT_REQUIRED');
   const preview=await previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
     expectedGeneration,policyCommentId:p.policyCommentId,stageCommentId,readOwnerComment,
-    expectedPolicySha256:p.policySha256});
+    expectedPolicySha256:p.policySha256,dispatchAuthority});
+  const evidenceGeneration=dispatchAuthority?approval.hostingDispatchGrant?.generation:expectedGeneration;
   check(preview.state==='ISOLATED_EVIDENCE_REVIEW_CANDIDATE'&&preview.result?.mode===isolatedMode&&
     preview.result.stage===preview.checkpoint.stage&&preview.result.productionMutation==='NOT_TESTED'&&
-    preview.result.deferredRealReceiptRequired===true&&preview.checkpoint.journalGeneration===expectedGeneration,
+    preview.result.deferredRealReceiptRequired===true&&preview.checkpoint.journalGeneration===evidenceGeneration&&
+    (!dispatchAuthority||preview.observedGeneration===expectedGeneration),
     'ISOLATED_VERIFIED_PREVIEW_REQUIRED');
   const ticket=Object.freeze({});
   isolatedTickets.set(ticket,{stage:preview.checkpoint.stage,binding:p.binding,planHash:p.planHash,
@@ -1480,7 +1499,7 @@ export function functionTransport(token, writable=false, journalWritable=false) 
 // This uses the existing exact-generation journal, full inventory and lineage
 // adapters; no caller-supplied checkpoint or evidence PASS flags are accepted.
 export async function previewIsolatedBusinessEvidence({request,bundle,initialJournal,approval,authorization,
-  expectedGeneration,policyCommentId,stageCommentId,readOwnerComment,expectedPolicySha256}){
+  expectedGeneration,policyCommentId,stageCommentId,readOwnerComment,expectedPolicySha256,dispatchAuthority}){
   check(typeof readOwnerComment==='function','ISOLATED_OWNER_COMMENT_READER_REQUIRED');
   const readOnly=async(method,address,body,bytes)=>{
     check(method==='GET'&&body===undefined,'ISOLATED_PREVIEW_GET_ONLY');
@@ -1491,6 +1510,7 @@ export async function previewIsolatedBusinessEvidence({request,bundle,initialJou
   check(observed.generation===expectedGeneration&&observed.state.phase==='idle'&&!observed.state.claim,
     'RELEASE_JOURNAL_STALE_OR_BUSY');
   validateFreshApproval({...authorization,approval,bundle,journal});
+  const evidenceGeneration=hostingDispatchEvidenceGeneration({observed,expectedGeneration,approval,dispatchAuthority});
   await bucketPrivacy(readOnly);
   const readComment=async id=>{
     check(generationPattern.test(id??''),'OWNER_ISSUE_APPROVAL_REQUIRED');
@@ -1503,7 +1523,7 @@ export async function previewIsolatedBusinessEvidence({request,bundle,initialJou
     async id=>readHistoricalOwnerHandoff(await readComment(id),id,journal.attemptBindingSha256,readOnly))};
   const {observeIsolatedCheckpoint}=await import('./rr006-isolated-checkpoint.mjs');
   const {loadIsolatedBusinessEvidence}=await import('./rr006-isolated-business-evidence.mjs');
-  const checkpoint=await observeIsolatedCheckpoint({bundle,journal,generation:observed.generation,
+  const checkpoint=await observeIsolatedCheckpoint({bundle,journal,generation:evidenceGeneration,
     records:await inventory(readOnly),authorization:verifiedAuthorization,
     adapters:{fingerprint,hashInventory,matchesApprovedSource,sourceOf,
       runningProof:fn=>runningProof(readOnly,fn),verifyArchive:artifact=>verifyArchive(readOnly,artifact)}});
@@ -1539,6 +1559,7 @@ export async function previewIsolatedBusinessEvidence({request,bundle,initialJou
   check(latest.generation===observed.generation&&same(latest.state,observed.state)&&
     same(hashInventory(await inventory(readOnly)),journal.inventory),'ISOLATED_PREVIEW_CHECKPOINT_CHANGED');
   return {state:'ISOLATED_EVIDENCE_REVIEW_CANDIDATE',stage:checkpoint.stage,checkpoint,result,
+    ...(dispatchAuthority?{observedGeneration:observed.generation}:{}),
     journalDigest:isolatedJournalDigest(journal),productionMutation:'NOT_TESTED',releaseAuthorized:false,writes:0};
 }
 
@@ -1871,7 +1892,9 @@ async function compatibleCli(args){
       completed:state.journal.done.length,total:11,rules:state.journal.rules?.state??'NOT_STARTED',
       rulesPreservationSha256:state.journal.rules?.preservation?fingerprint(state.journal.rules.preservation):undefined,
       hosting:state.journal.hosting??null,pending:state.journal.pending?.name??null,
-      attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),writes:0}));
+      attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),
+      ...(state.hostingDispatch?{hostingDispatch:{status:state.hostingDispatch.status,grantId:state.hostingDispatch.grantId,
+        baseGeneration:state.hostingDispatch.baseGeneration,claimId:state.hostingDispatch.claimId}}:{}),writes:0}));
     return;
   }
   check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback','hosting-dispatch'].includes(operation)&&
@@ -1919,6 +1942,27 @@ async function compatibleCli(args){
       'HOSTING_DISPATCH_ARGUMENTS');
     const {checkApproval}=await import('../hosting/nico-release-003.mjs');
     checkApproval(approval,initialJournal.attemptBinding.hostingPlanSha256);
+    const pre=await coordinator.read();
+    check(pre.generation===generation&&pre.state.phase==='idle'&&!pre.state.hostingDispatch&&
+      dispatchJournalReady(pre.state.journal),'HOSTING_DISPATCH_NOT_AVAILABLE');
+    const proposed=dispatchReservationFor({approval,journal:pre.state.journal,generation,approvalId});
+    check(manual===`CONFIRM_NICO_RR006_HOSTING_DISPATCH ${proposed.binding} ${generation} ${proposed.grantId}`,
+      'HOSTING_DISPATCH_CONFIRMATION_REQUIRED');
+    const actor=JSON.parse(execFileSync('gh',['api','user'],{encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}));
+    check(actor.login==='Keikei-p'&&actor.id===313776214,'HOSTING_DISPATCH_OWNER_REQUIRED');
+    // Prove final business evidence at the actual idle generation before
+    // spending the one-use grant. The workflow repeats only its existing live
+    // safety checks and uses the same immutable evidence after the control CAS.
+    let isolatedFinalBusiness;
+    const final=approval.finalBusiness;
+    if(final?.mode==='isolated-plus-live-readonly-v1'){
+      check(Object.keys(final).sort().join(',')==='mode,stageCommentId','ISOLATED_FINAL_BUSINESS_PIN_REQUIRED');
+      isolatedFinalBusiness=await prepareIsolatedBusinessTicket({request:readOnly,bundle,initialJournal,approval,authorization,
+        expectedGeneration:generation,stageCommentId:final.stageCommentId,
+        readOwnerComment:id=>JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/issues/comments/'+id],
+          {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']}))});
+    }
+    await verifyCompatibleFinalInventory({request:readOnly,bundle,journal:pre.state.journal,approval,authorization,isolatedFinalBusiness});
     const readMain=()=>JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/git/ref/heads/main'],
       {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})).object?.sha;
     const result=await dispatchHostingOnce({coordinator,generation,approval,approvalId,manual,readMain,

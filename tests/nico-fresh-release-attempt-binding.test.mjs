@@ -101,7 +101,7 @@ test('common recovery CAS conflict leaves the pending claim and never retries',a
 });
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,dispatchHostingOnce,validateHostingDispatchClaim,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,dispatchHostingOnce,validateHostingDispatchClaim,hostingDispatchEvidenceGeneration,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules,reconcileInterruptedRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting,lock as hostingLock} from '../tools/hosting/nico-release-003.mjs';
 
@@ -1320,4 +1320,19 @@ test('consumed dispatch cannot be reopened after a finished claim',async()=>{
  await assert.rejects(f.coordinator.claim('hosting-apply',after.generation),/HOSTING_DISPATCH_ALREADY_USED_OR_UNRESERVED/);
  await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,generation:after.generation}),/HOSTING_DISPATCH_NOT_AVAILABLE/);
  assert.equal(f.sent.length,1);
+});
+
+test('reservation retains exact Stage11 evidence generation only with the bound private authority',async()=>{
+ const f=await dispatchFixture();
+ assert.equal(hostingDispatchEvidenceGeneration({observed:f.idle,expectedGeneration:f.idle.generation,approval:f.approval}),f.idle.generation);
+ await dispatchHostingOnce(f.dispatchArgs);
+ const current=await f.coordinator.read(),authority={approval:f.approval,approvalId:'12345',ticket:f.sent[0].dispatch_ticket};
+ const args={observed:current,expectedGeneration:current.generation,approval:f.approval,dispatchAuthority:authority};
+ assert.equal(hostingDispatchEvidenceGeneration(args),f.idle.generation);
+ for(const wrong of [{...args,expectedGeneration:f.idle.generation},{...args,dispatchAuthority:undefined},
+  {...args,dispatchAuthority:{...authority,ticket:'wrong'}},{...args,dispatchAuthority:{...authority,approvalId:'999'}},
+  {...args,approval:structuredClone(f.approval)},{...args,observed:{...current,generation:f.idle.generation},expectedGeneration:f.idle.generation}])
+  assert.throws(()=>hostingDispatchEvidenceGeneration(wrong));
+ const claim=await f.coordinator.claim('hosting-apply',current.generation,authority);
+ assert.throws(()=>hostingDispatchEvidenceGeneration({...args,observed:claim,expectedGeneration:claim.generation}));
 });
