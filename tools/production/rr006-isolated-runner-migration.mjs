@@ -13,7 +13,11 @@ const additionalFiles=Object.freeze([
  'tests/nico-rr006-isolated-business-candidate.test.mjs','tests/nico-rr006-isolated-business-evidence.test.mjs',
  'tests/nico-rr006-isolated-checkpoint.test.mjs','tests/nico-rr006-isolated-gate-integration.test.mjs',
  'tests/nico-rr006-isolated-runner-migration.test.mjs','tools/production/nico-release-003-functions.mjs',
- 'tools/hosting/nico-release-003.mjs'
+ 'tools/hosting/nico-release-003.mjs',
+ 'tools/production/rr006-stage10-formal-adoption.mjs',
+ 'tests/nico-rr006-stage10-formal-adoption.test.mjs',
+ 'tests/nico-rr006-stage10-formal-adoption-candidate.test.mjs',
+ 'tests/nico-rr006-stage10-formal-adoption-integration.test.mjs'
 ]);
 const origins=['https://github.com/Keikei-p/-.git','https://github.com/Keikei-p/-','git@github.com/Keikei-p/-.git'];
 function migrationScope(approval){

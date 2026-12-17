@@ -32,3 +32,20 @@ for(const [name,mutate] of [['unmerged',f=>f.state.p859.merged=false],['wrong wo
 
 test('preserve historical fixed base even when GitHub reports advanced main on old open PR',()=>{const f=fixture(true);f.state.p851.base.sha=main;f.state.p859.base.sha=main;assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849)});
 test('reject unexpected merge parents despite matching tree',()=>{const f=fixture(true);f.state.parents=main+' '+prior+' '+next;assert.throws(()=>validateIsolatedMigrationCheckout(f.args))});
+
+// Exercise the actual Stage10 paths in the successor range only. The historical
+// fixedMain -> priorRunner range remains subject to its original exact allowlist.
+const stage10AddedPaths=Object.freeze(["tools/production/rr006-stage10-formal-adoption.mjs","tests/nico-rr006-stage10-formal-adoption.test.mjs","tests/nico-rr006-stage10-formal-adoption-candidate.test.mjs","tests/nico-rr006-stage10-formal-adoption-integration.test.mjs"]);
+function stage10PathFixture(hosting=false,unexpected=false){
+ const f=fixture(hosting),git=f.args.git;
+ f.args.git=(...a)=>a[0]==='diff'&&a[1]==='--name-only'&&a[2]===prior&&a[3]===next
+  ? [f.state.changed,...stage10AddedPaths,...(unexpected?['tools/production/unreviewed.mjs']:[])].join('\n')
+  :git(...a);
+ return f;
+}
+for(const hosting of [false,true])test('Stage10 exact successor paths allowed without changing historical authority '+hosting,()=>{
+ const f=stage10PathFixture(hosting);assert.equal(validateIsolatedMigrationCheckout(f.args),f.state.p849);
+});
+test('Stage10 successor still rejects any unlisted path',()=>{
+ const f=stage10PathFixture(false,true);assert.throws(()=>validateIsolatedMigrationCheckout(f.args),/ISOLATED_MIGRATION_SCOPE_CHANGED/);
+});
