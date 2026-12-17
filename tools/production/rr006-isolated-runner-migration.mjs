@@ -63,7 +63,8 @@ const hostingSuccessorFiles=Object.freeze([
  'tools/hosting/nico-release-003.mjs','tools/production/nico-release-003-functions.mjs',
  'tools/production/rr006-isolated-runner-migration.mjs',
  'tests/nico-release-003.test.mjs','tests/nico-rr006-handoff-archive.test.mjs',
- 'tests/nico-rr006-isolated-runner-migration.test.mjs'
+ 'tests/nico-rr006-isolated-runner-migration.test.mjs','tests/nico-fresh-release-attempt-binding.test.mjs',
+ '.github/workflows/nico-shared-hosting-release-003.yml'
 ]);
 export function validateHostingSuccessorReview({approval,reviewBytes,now=Date.now()}){
  const m=migrationScope(approval),s=approval.hostingSuccessor;

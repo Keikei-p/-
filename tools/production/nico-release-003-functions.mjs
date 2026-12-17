@@ -159,6 +159,76 @@ export function validateHandoffApproval(approval,{binding,generation,claimId,ope
     Number.isFinite(Date.parse(approval.reviewedAt))&&Date.parse(approval.reviewedAt)<=Date.now()&&
     Date.now()-Date.parse(approval.reviewedAt)<=24*3600000,'RELEASE_HANDOFF_APPROVAL_MISMATCH');
 }
+// A private Owner grant is bound to the idle journal generation before
+// dispatch. Its reservation is consumed in the same CAS as the Hosting claim.
+// Neither transport errors nor a later handoff can reset this one-use record.
+const hostingDispatchUuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const hostingDispatchCommit=/^[a-f0-9]{40}$/;
+const exactDispatchKeys=(o,keys)=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).sort().join(',')===keys.slice().sort().join(',');
+function dispatchJournalReady(j){
+  return j.done.length===11&&j.individualWriterExposed===true&&j.rules?.state==='RULES_VERIFIED'&&!j.pending&&!j.hosting;
+}
+function dispatchReservationFor({approval,journal,generation,approvalId,now=Date.now()}){
+  const grant=approval?.hostingDispatchGrant,successor=approval?.hostingSuccessor;
+  const binding=journal.attemptBindingSha256,plan=journal.attemptBinding?.hostingPlanSha256;
+  check(exactDispatchKeys(grant,['schema','operation','grantId','binding','generation','journalSha256','mainSha','planSha256','issuedAt'])&&
+    grant.schema==='nico-rr006-hosting-dispatch-grant-v1'&&grant.operation==='hosting-apply'&&
+    hostingDispatchUuid.test(grant.grantId??'')&&hashPattern.test(binding??'')&&grant.binding===binding&&
+    typeof generation==='string'&&generationPattern.test(generation)&&grant.generation===generation&&
+    grant.journalSha256===fingerprint(journal)&&hashPattern.test(plan??'')&&grant.planSha256===plan&&
+    approval.hostingPlanSha256===plan&&approval.approvedForHosting===true&&
+    approval.releaseReadiness?.freshAttemptReview?.attemptBindingSha256===binding&&
+    successor?.schema==='nico-rr006-hosting-successor-v1'&&hostingDispatchCommit.test(successor.mergedMainSha??'')&&
+    grant.mainSha===successor.mergedMainSha&&journal.attemptBinding?.attempt===rr006Attempt&&
+    typeof approvalId==='string'&&generationPattern.test(approvalId)&&
+    Number.isFinite(Date.parse(grant.issuedAt))&&Date.parse(grant.issuedAt)<=now&&now-Date.parse(grant.issuedAt)<=24*3600000,
+    'HOSTING_DISPATCH_GRANT_REQUIRED');
+  return {schema:'nico-rr006-hosting-dispatch-reservation-v1',binding,grantId:grant.grantId,
+    grantSha256:fingerprint(grant),approvalId,baseGeneration:generation,journalSha256:grant.journalSha256,
+    mainSha:grant.mainSha,planSha256:plan,status:'reserved',claimId:null};
+}
+function validateHostingDispatchReservation(state,binding){
+  const r=state.hostingDispatch;
+  if(r===undefined)return;
+  check(exactDispatchKeys(r,['schema','binding','grantId','grantSha256','approvalId','baseGeneration','journalSha256','mainSha','planSha256','status','claimId'])&&
+    r.schema==='nico-rr006-hosting-dispatch-reservation-v1'&&r.binding===binding&&
+    hostingDispatchUuid.test(r.grantId??'')&&hashPattern.test(r.grantSha256??'')&&
+    typeof r.approvalId==='string'&&generationPattern.test(r.approvalId)&&
+    typeof r.baseGeneration==='string'&&generationPattern.test(r.baseGeneration)&&
+    hashPattern.test(r.journalSha256??'')&&hostingDispatchCommit.test(r.mainSha??'')&&
+    r.planSha256===state.journal.attemptBinding?.hostingPlanSha256&&
+    (r.status==='reserved'?r.claimId===null&&state.phase==='idle'&&state.claim===null&&
+      r.journalSha256===fingerprint(state.journal)&&dispatchJournalReady(state.journal):
+      r.status==='claimed'&&hostingDispatchUuid.test(r.claimId??'')&&
+      (state.claim?.operation!=='hosting-apply'||state.claim.id===r.claimId)),
+    'HOSTING_DISPATCH_RESERVATION_INVALID');
+}
+export function validateHostingDispatchClaim({state,approval,approvalId,ticket}){
+  const r=state.hostingDispatch;
+  check(state.phase==='idle'&&r?.status==='reserved'&&ticket===r.grantId,'HOSTING_DISPATCH_RESERVATION_REQUIRED');
+  const expected=dispatchReservationFor({approval,journal:state.journal,generation:r.baseGeneration,approvalId});
+  check(same(expected,r),'HOSTING_DISPATCH_RESERVATION_MISMATCH');
+  return r;
+}
+export async function dispatchHostingOnce({coordinator,generation,approval,approvalId,manual,readMain,send}){
+  check(typeof readMain==='function'&&typeof send==='function'&&
+    hostingDispatchCommit.test(approval?.hostingSuccessor?.mergedMainSha??''),'HOSTING_DISPATCH_ADAPTER_REQUIRED');
+  check(await readMain()===approval.hostingSuccessor.mergedMainSha,'HOSTING_DISPATCH_MAIN_CHANGED');
+  const reserved=await coordinator.reserveHostingDispatch({generation,approval,approvalId,manual});
+  // Exact readback is mandatory; an unknown reservation response is not
+  // permission to send. The reservation is never removed on failure.
+  const after=await coordinator.read();
+  check(after.generation===reserved.generation&&same(after.state,reserved.state),'HOSTING_DISPATCH_RESERVATION_UNVERIFIED');
+  const r=validateHostingDispatchClaim({state:after.state,approval,approvalId,ticket:approval.hostingDispatchGrant.grantId});
+  check(await readMain()===r.mainSha,'HOSTING_DISPATCH_MAIN_CHANGED');
+  try{
+    await send({mode:'release',confirmation:'CONFIRM_NICO_HOSTING_RELEASE',plan_sha256:r.planSha256,
+      approval_comment_id:r.approvalId,journal_generation:after.generation,dispatch_ticket:r.grantId});
+  }catch{
+    throw Error('HOSTING_DISPATCH_RESULT_UNKNOWN_NO_RETRY');
+  }
+  return {state:'HOSTING_DISPATCH_ACCEPTED_NOT_RELEASED',generation:after.generation,grantId:r.grantId};
+}
 export function freshReleaseCoordinator(request,bundle,attemptJournal) {
   validateJournal(bundle,attemptJournal);
   check(attemptJournal.attemptBinding?.attempt===rr006Attempt,'FRESH_ATTEMPT_BINDING_MISMATCH');
@@ -172,6 +242,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
         coordinatedOperations.has(state.claim.operation) : state.claim===null),'RELEASE_JOURNAL_STATE_INVALID');
     validateJournal(bundle,state.journal);
     check(state.journal.attemptBindingSha256===binding,'FRESH_ATTEMPT_BINDING_MISMATCH');
+    validateHostingDispatchReservation(state,binding);
   };
   const read=async()=>{
     const meta=await request('GET',freshReleaseJournalReadUrl());
@@ -193,12 +264,31 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       same(attemptJournal.inventory,bundle.plan.before),'FRESH_UNSTARTED_ATTEMPT_REQUIRED');
     return write('0',{schema:'nico-rr006-working-journal-v1',binding,phase:'idle',claim:null,journal:attemptJournal});
   };
-  const claim=async(operation,expectedGeneration)=>{
+  const reserveHostingDispatch=async({generation,approval,approvalId,manual})=>{
+    const observed=await read(),state=observed.state;
+    check(isCompatiblePlan(bundle.plan)&&observed.generation===generation&&state.phase==='idle'&&
+      state.hostingDispatch===undefined&&dispatchJournalReady(state.journal),'HOSTING_DISPATCH_NOT_AVAILABLE');
+    const reservation=dispatchReservationFor({approval,journal:state.journal,generation,approvalId});
+    check(manual===`CONFIRM_NICO_RR006_HOSTING_DISPATCH ${binding} ${generation} ${reservation.grantId}`,
+      'HOSTING_DISPATCH_CONFIRMATION_REQUIRED');
+    try{return await write(generation,{...state,hostingDispatch:reservation});}
+    catch{throw Error('HOSTING_DISPATCH_RESERVATION_UNVERIFIED');}
+  };
+  const claim=async(operation,expectedGeneration,dispatchAuthority)=>{
     check(coordinatedOperations.has(operation),'RELEASE_OPERATION_INVALID');
     const {generation,state}=await read();
     check(generation===expectedGeneration,'RELEASE_JOURNAL_STALE');
     check(state.phase==='idle','RELEASE_OPERATION_IN_PROGRESS_OR_CLOSED');
-    return write(generation,{...state,phase:'running',claim:{id:randomUUID(),operation,
+    const claimId=randomUUID(),r=state.hostingDispatch;
+    let consumed;
+    if(r?.status==='reserved'){
+      check(operation==='hosting-apply'&&dispatchAuthority,'HOSTING_DISPATCH_RESERVATION_REQUIRED');
+      validateHostingDispatchClaim({state,...dispatchAuthority});
+      consumed={...r,status:'claimed',claimId};
+    }else{
+      check(!dispatchAuthority&&!(r&&operation==='hosting-apply'),'HOSTING_DISPATCH_ALREADY_USED_OR_UNRESERVED');
+    }
+    return write(generation,{...state,...(consumed?{hostingDispatch:consumed}:{}),phase:'running',claim:{id:claimId,operation,
       ...(isCompatiblePlan(bundle.plan)?{initialJournalSha256:fingerprint(state.journal),checkpointCount:0}:{})}});
   };
   const operationSettled=journal=>!journal.pending&&!journal.hosting?.pending&&
@@ -380,9 +470,9 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
     const result=await write(generation,{...state,journal});
     return {state:observed.state,generation:result.generation,productionDocumentWrites:0};
   };
-  const run=async(operation,expectedGeneration,execute)=>{
+  const run=async(operation,expectedGeneration,execute,dispatchAuthority)=>{
     check(typeof execute==='function','RELEASE_OPERATION_INVALID');
-    let held=await claim(operation,expectedGeneration);
+    let held=await claim(operation,expectedGeneration,dispatchAuthority);
     const claimId=held.state.claim.id;
     const journal=structuredClone(held.state.journal);
     const scope=Object.freeze({});
@@ -401,7 +491,7 @@ export function freshReleaseCoordinator(request,bundle,attemptJournal) {
       activeReleaseOperations.delete(scope);
     }
   };
-  return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback};
+  return {read,initialize,claim,checkpoint,run,handoff,verifyHostingRollback,reserveHostingDispatch};
 }
 
 export function validateFreshApproval({approval,bundle,journal,reportBytes,billingBytes,reviewedPr,recoveryDesignBytes,isolatedMigrationReviewBytes,isolatedAdoptionBytes,hostingSuccessorReviewBytes}){
@@ -1546,6 +1636,7 @@ async function readPinnedOwnerApproval(comment,id,binding,kind,request,historica
   const pin=JSON.parse(comment.body.trim());
   if(pin?.schema!=='nico-rr006-private-owner-approval-v1'){
     check(!hostingExpected,'PRIVATE_HOSTING_HANDOFF_PIN_REQUIRED');
+    check(pin?.hostingSuccessor===undefined&&pin?.hostingDispatchGrant===undefined,'PRIVATE_HOSTING_SUCCESSOR_PIN_REQUIRED');
     return pin;
   }
   check(['release','handoff'].includes(kind)&&hashPattern.test(binding??'')&&
@@ -1656,7 +1747,7 @@ function approvedCompatibleCheckout(approval,operation,hostingSuccessorReviewByt
   const git=(...args)=>execFileSync('git',['-c','safe.directory='+root,...args],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
   const gh=endpoint=>JSON.parse(execFileSync('gh',['api',endpoint],{encoding:'utf8',stdio:['ignore','pipe','ignore']}));
   if(approval.hostingSuccessor!==undefined){
-    check(['hosting-handoff','hosting-verify-rollback'].includes(operation),'HOSTING_SUCCESSOR_SCOPE_REQUIRED');
+    check(['hosting-handoff','hosting-verify-rollback','hosting-dispatch'].includes(operation),'HOSTING_SUCCESSOR_SCOPE_REQUIRED');
     return validateIsolatedMigrationCheckout({root,approval,git,gh,hosting:true,localHandoff:true,hostingSuccessorReviewBytes});
   }
   if(approval.isolatedRunnerMigration)return validateIsolatedMigrationCheckout({root,approval,git,gh});
@@ -1783,7 +1874,7 @@ async function compatibleCli(args){
       attemptBindingSha256:state.binding,journalSha256:fingerprint(state.journal),writes:0}));
     return;
   }
-  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback'].includes(operation)&&
+  check(['initialize','rules-apply','rules-verify','rules-rollback','functions-apply','functions-rollback','functions-handoff','rules-handoff','hosting-handoff','hosting-verify-rollback','hosting-dispatch'].includes(operation)&&
     rest.length>=5&&rest.length<=6&&rest.slice(0,5).every(Boolean),'COMPATIBLE_OPERATION_ARGUMENTS');
   const token=operatorToken();
   const readOnly=functionTransport(token,false);
@@ -1823,6 +1914,19 @@ async function compatibleCli(args){
   authorization.lineageAuthorities=await readRecoveryLineageAuthorities((await coordinator.read()).state.journal,approval,
     id=>readOwner(id,'handoff',true));
   const manual=process.env.NICO_COMPATIBLE_CONFIRMATION;
+  if(operation==='hosting-dispatch'){
+    check(rest.length===5&&generationPattern.test(generation)&&approval.hostingSuccessor,
+      'HOSTING_DISPATCH_ARGUMENTS');
+    const {checkApproval}=await import('../hosting/nico-release-003.mjs');
+    checkApproval(approval,initialJournal.attemptBinding.hostingPlanSha256);
+    const readMain=()=>JSON.parse(execFileSync('gh',['api','repos/Keikei-p/-/git/ref/heads/main'],
+      {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})).object?.sha;
+    const result=await dispatchHostingOnce({coordinator,generation,approval,approvalId,manual,readMain,
+      send:inputs=>execFileSync('gh',['workflow','run','nico-shared-hosting-release-003.yml','--repo','Keikei-p/-','--ref','main',
+        ...Object.entries(inputs).flatMap(([key,value])=>['-f',key+'='+value])],
+        {encoding:'utf8',timeout:30000,stdio:['ignore','pipe','ignore']})});
+    console.log(JSON.stringify(result));return;
+  }
   if(operation==='hosting-verify-rollback'){
     check(rest.length===5&&generationPattern.test(generation),'HOSTING_RECOVERY_CONFIRMATION_REQUIRED');
     const {hostingTransport,publicGet}=await import('../hosting/nico-release-003.mjs');

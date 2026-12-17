@@ -101,7 +101,7 @@ test('common recovery CAS conflict leaves the pending claim and never retries',a
 });
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
+import {bindFreshAttempt,candidateRulesBlob,checkRulesWindow,executeStep,freshReleaseCoordinator,dispatchHostingOnce,validateHostingDispatchClaim,freshReleaseJournalObject,freshReleaseSave,inspectFreshFunctionsBaseline,lock,rulesPlanHash,naturalRulesWindow,stagesFor,validateFreshApproval,reviewCompatibleSuccessor,compatibleSuccessorCostEnvelope,compatibleStagesFor,compatibleRecoveryStages,prepareCompatibleFunctionsPlan,patchFor,reconcileStep,compatibleSourcePins,bindCompatibleAttempt,functionTransport,runCompatibleOperation,verifyCompatibleFinalInventory,readCompatibleHostingEvidence} from '../tools/production/nico-release-003-functions.mjs';
 import {applyRules,rollbackRules,reconcileInterruptedRules} from '../tools/production/nico-release-003-rules.mjs';
 import {fingerprint,reconcileInterruptedHosting,rollbackHosting,sha256,readCandidate,runCompatibleHosting,lock as hostingLock} from '../tools/hosting/nico-release-003.mjs';
 
@@ -1229,4 +1229,95 @@ test('Owner Functions-only acceptance is not a Hosting release approval',async()
  const {checkApproval}=await import('../tools/hosting/nico-release-003.mjs');
  const approval=f.evidence.releaseApproval;
  assert.throws(()=>checkApproval(approval,approval.hostingPlanSha256),/RELEASE_APPROVAL_OR_COST_EVIDENCE_MISMATCH/);
+});
+
+async function dispatchFixture(){
+ const f=await commonRecoveryCase(11,true);
+ const idle=await f.coordinator.handoff(f.args),j=idle.state.journal;
+ const approval={approvedForHosting:true,hostingPlanSha256:j.attemptBinding.hostingPlanSha256,
+  releaseReadiness:{freshAttemptReview:{attemptBindingSha256:j.attemptBindingSha256}},
+  hostingSuccessor:{schema:'nico-rr006-hosting-successor-v1',mergedMainSha:'a'.repeat(40)},
+  hostingDispatchGrant:{schema:'nico-rr006-hosting-dispatch-grant-v1',operation:'hosting-apply',
+   grantId:'32345678-1234-4123-8123-123456789abc',binding:j.attemptBindingSha256,generation:idle.generation,
+   journalSha256:fingerprint(j),mainSha:'a'.repeat(40),planSha256:j.attemptBinding.hostingPlanSha256,issuedAt:new Date().toISOString()}};
+ const sent=[];
+ const args={coordinator:f.coordinator,generation:idle.generation,approval,approvalId:'12345',
+  manual:'CONFIRM_NICO_RR006_HOSTING_DISPATCH '+j.attemptBindingSha256+' '+idle.generation+' '+approval.hostingDispatchGrant.grantId,
+  readMain:async()=>approval.hostingSuccessor.mergedMainSha,send:async inputs=>{sent.push(structuredClone(inputs))}};
+ return {...f,idle,approval,sent,dispatchArgs:args};
+}
+test('one CAS reserves a single authorized successor dispatch across competing clients',async()=>{
+ const f=await dispatchFixture();
+ const attempts=await Promise.allSettled([dispatchHostingOnce(f.dispatchArgs),dispatchHostingOnce(f.dispatchArgs)]);
+ assert.equal(attempts.filter(r=>r.status==='fulfilled').length,1);
+ assert.equal(f.sent.length,1);
+ const current=await f.coordinator.read();
+ assert.equal(current.state.hostingDispatch.status,'reserved');
+ assert.deepEqual(current.state.journal,f.idle.state.journal);
+ assert.equal(f.sent[0].journal_generation,current.generation);
+ assert.equal(f.sent[0].dispatch_ticket,f.approval.hostingDispatchGrant.grantId);
+ assert.equal(f.sent[0].approval_comment_id,'12345');
+ assert.equal(attempts.find(r=>r.status==='fulfilled').value.state,'HOSTING_DISPATCH_ACCEPTED_NOT_RELEASED');
+ await assert.rejects(f.coordinator.claim('functions-apply',current.generation),/HOSTING_DISPATCH_RESERVATION_REQUIRED/);
+ await assert.rejects(f.coordinator.claim('hosting-apply',current.generation),/HOSTING_DISPATCH_RESERVATION_REQUIRED/);
+ const auth={approval:f.approval,approvalId:'12345',ticket:f.sent[0].dispatch_ticket};
+ for(const wrong of [{...auth,ticket:'wrong'},{...auth,approvalId:'99999'},{...auth,approval:{...f.approval,hostingDispatchGrant:{...f.approval.hostingDispatchGrant,mainSha:'b'.repeat(40)}}}])
+  await assert.rejects(f.coordinator.claim('hosting-apply',current.generation,wrong));
+ assert.deepEqual(await f.coordinator.read(),current);
+ const claimAttempts=await Promise.allSettled([f.coordinator.claim('hosting-apply',current.generation,auth),f.coordinator.claim('hosting-apply',current.generation,auth)]);
+ assert.equal(claimAttempts.filter(r=>r.status==='fulfilled').length,1);
+ const claimed=await f.coordinator.read();
+ assert.equal(claimed.state.hostingDispatch.status,'claimed');
+ assert.equal(claimed.state.hostingDispatch.claimId,claimed.state.claim.id);
+ assert.deepEqual(claimed.state.journal,current.state.journal);
+});
+test('ambiguous dispatch never sends again even with a different grant or new generation',async()=>{
+ const f=await dispatchFixture();
+ const send=async inputs=>{f.sent.push(inputs);throw Error('response lost')};
+ await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,send}),/HOSTING_DISPATCH_RESULT_UNKNOWN_NO_RETRY/);
+ const current=await f.coordinator.read();
+ assert.equal(current.state.hostingDispatch.status,'reserved');
+ assert.equal(f.sent.length,1);
+ await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,send}),/HOSTING_DISPATCH_NOT_AVAILABLE/);
+ const newApproval=structuredClone(f.approval);newApproval.hostingDispatchGrant.generation=current.generation;
+ newApproval.hostingDispatchGrant.grantId='42345678-1234-4123-8123-123456789abc';
+ await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,generation:current.generation,approval:newApproval,send}),/HOSTING_DISPATCH_NOT_AVAILABLE/);
+ assert.equal(f.sent.length,1);
+ assert.deepEqual(await f.coordinator.read(),current);
+});
+test('lost reservation CAS response or changed main after reservation cannot dispatch',async()=>{
+ const f=await dispatchFixture();
+ const real=f.coordinator.reserveHostingDispatch;
+ const unknown={...f.coordinator,reserveHostingDispatch:async a=>{await real(a);throw Error('response lost')}};
+ await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,coordinator:unknown}));
+ assert.equal(f.sent.length,0);
+ const current=await f.coordinator.read();assert.equal(current.state.hostingDispatch.status,'reserved');
+ await assert.rejects(dispatchHostingOnce(f.dispatchArgs),/HOSTING_DISPATCH_NOT_AVAILABLE/);
+ assert.equal(f.sent.length,0);
+ const g=await dispatchFixture();let reads=0;
+ await assert.rejects(dispatchHostingOnce({...g.dispatchArgs,readMain:async()=>++reads===1?g.approval.hostingSuccessor.mergedMainSha:'b'.repeat(40)}),/HOSTING_DISPATCH_MAIN_CHANGED/);
+ assert.equal(g.sent.length,0);
+ assert.equal((await g.coordinator.read()).state.hostingDispatch.status,'reserved');
+});
+test('dispatch requires manual confirmation, exact generation, journal, binding, plan, main, and current grant',async()=>{
+ const f=await dispatchFixture(),before=f.writes();
+ for(const change of [{generation:'1'},{journalSha256:'0'.repeat(64)},{binding:'0'.repeat(64)},{planSha256:'0'.repeat(64)},
+  {mainSha:'0'.repeat(40)},{issuedAt:'2000-01-01T00:00:00Z'},{issuedAt:'2999-01-01T00:00:00Z'},{operation:'hosting-rollback'}]){
+  const approval={...f.approval,hostingDispatchGrant:{...f.approval.hostingDispatchGrant,...change}};
+  await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,approval}),/HOSTING_DISPATCH_GRANT_REQUIRED/);
+ }
+ await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,manual:'wrong'}),/HOSTING_DISPATCH_CONFIRMATION_REQUIRED/);
+ assert.equal(f.sent.length,0);assert.equal(f.writes(),before);assert.deepEqual(await f.coordinator.read(),f.idle);
+});
+test('consumed dispatch cannot be reopened after a finished claim',async()=>{
+ const f=await dispatchFixture();
+ await dispatchHostingOnce(f.dispatchArgs);
+ const r=await f.coordinator.read(),auth={approval:f.approval,approvalId:'12345',ticket:f.sent[0].dispatch_ticket};
+ assert.equal(validateHostingDispatchClaim({state:r.state,...auth}).status,'reserved');
+ await f.coordinator.run('hosting-apply',r.generation,async()=>({state:'SYNTHETIC_TEST_ONLY'}),auth);
+ const after=await f.coordinator.read();
+ assert.equal(after.state.phase,'idle');assert.equal(after.state.hostingDispatch.status,'claimed');
+ await assert.rejects(f.coordinator.claim('hosting-apply',after.generation),/HOSTING_DISPATCH_ALREADY_USED_OR_UNRESERVED/);
+ await assert.rejects(dispatchHostingOnce({...f.dispatchArgs,generation:after.generation}),/HOSTING_DISPATCH_NOT_AVAILABLE/);
+ assert.equal(f.sent.length,1);
 });

@@ -36,6 +36,9 @@ on:
       journal_generation:
         type: string
         description: Exact shared journal generation (required for compatible 11-stage release or recovery)
+      dispatch_ticket:
+        type: string
+        description: Exact one-use successor Hosting dispatch reservation ID (release only)
 
 permissions:
   contents: read
@@ -106,6 +109,7 @@ jobs:
           NICO_EXPECTED_CURRENT: ${{ inputs.expected_current_version }}
           NICO_CONFIRMATION: ${{ inputs.confirmation }}
           NICO_JOURNAL_GENERATION: ${{ inputs.journal_generation }}
+          NICO_DISPATCH_TICKET: ${{ inputs.dispatch_ticket }}
         run: |
           set -euo pipefail
           umask 077
