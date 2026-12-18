@@ -101,13 +101,21 @@ test("joint month selection follows the canonical month and invalidates stale in
  assert.equal(ctx.partnerCanonicalJointPeriodDate("week","2026-11","2026-12-18"),"2026-12-18");
  assert.equal(ctx.partnerCanonicalJointPeriodDate("month","2026-13","2026-12-18"),"");
  assert.equal(ctx.partnerCanonicalJointPeriodDate("year","2026-11","2026-12-18"),"");
- ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);assert.equal(nonce.get("partnerDetail"),7);assert.equal(nodes.partnerSharedRankingContent.cleared,true);
+ ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);assert.equal(nonce.get("partnerDetail"),8);assert.equal(nodes.partnerSharedRankingContent.cleared,true);
  ctx.NICO_SAME_APP_JOINT_HTTP_ENABLED=false;ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);
  const i=html.indexOf("async function loadSharedDailyStandings("),j=html.indexOf('pInline("partnerSharedRankingsRefresh").onclick=',i);
  const loadSource=html.slice(i,j);let calls=[];
  const load=vm.runInNewContext("("+loadSource+")",{NICO_SAME_APP_JOINT_HTTP_ENABLED:true,pInline:id=>nodes[id],auth:{currentUser:{uid:"p"}},getTodayString:()=>"2026-12-18",partnerCanonicalJointPeriodDate:ctx.partnerCanonicalJointPeriodDate,sharedDailyRankingGeneration:0,sharedDailyRankingViewNonce:nonce,tryLoadVerifiedSameAppJointCount:async args=>{calls.push(args);return true;}});
  await load("partner");assert.equal(calls[0].date,"2026-11-01");assert.equal(calls[0].kind,"month");
- nodes.sharedCountPeriodpartner.value="day";await load("partner");assert.equal(calls[1].date,"2026-12-18");assert.equal(calls[1].kind,"day");
+ nodes.sharedCountPeriodpartner.value="day";nodes.sharedCountScopepartner={value:"partner"};
+ await load("partner");assert.equal(calls[1].date,"2026-11-01");assert.equal(calls[1].kind,"month");assert.equal(calls[1].scope,"joint");
+ nodes.pInlineDashboardMonth.value="2026-12";await load("partner");
+ assert.equal(calls[2].date,"2026-12-01");assert.equal(calls[2].kind,"month");
+ const reload=[];
+ nodes.partnerSameAppDashboardDetails={hidden:false};ctx.partnerSameAppSelectedPanel="individual";
+ ctx.partnerPublishedTabAllowed=()=>true;ctx.loadSharedDailyStandings=where=>reload.push(where);
+ ctx.NICO_SAME_APP_JOINT_HTTP_ENABLED=true;ctx.invalidatePartnerCanonicalJointPeriod();assert.deepEqual(reload,["partner"]);
+ ctx.partnerPublishedTabAllowed=()=>false;ctx.invalidatePartnerCanonicalJointPeriod();assert.deepEqual(reload,["partner"]);
 });
 
 // Materialize exactly the already-approved RR006 Hosting transforms; no network or deploy.
