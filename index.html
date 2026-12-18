@@ -7228,6 +7228,11 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
         inputmode="numeric"
         placeholder="例：3000000">
 
+      <label for="teamRevenuePlannedDays">月間予定稼働日数（任意）</label>
+      <input id="teamRevenuePlannedDays" type="number" min="1" max="31" step="1" inputmode="numeric" placeholder="例：20">
+      <label for="teamRevenueElapsedDays">消化した稼働日数（任意）</label>
+      <input id="teamRevenueElapsedDays" type="number" min="0" max="31" step="1" inputmode="numeric" placeholder="例：10">
+      <div class="goal-team-label">両方を入力してください。未設定の場合は空欄。0件報告から日数は推定しません。</div>
       <div class="goal-team-label">
         件数目標とは別管理です。売上閲覧権限がある人にだけ表示されます。
       </div>
@@ -19999,6 +20004,21 @@ function getTeamRevenueGoal(
 }
 
 
+function parseRevenueWorkDays(planned,elapsed){
+  if(typeof planned!=="string"||typeof elapsed!=="string")return null;
+  if(planned.trim()===""&&elapsed.trim()==="")return {plannedWorkDays:null,elapsedWorkDays:null};
+  if(!/^\d{1,2}$/.test(planned.trim())||!/^\d{1,2}$/.test(elapsed.trim()))return null;
+  const p=Number(planned),e=Number(elapsed);
+  return p>=1&&p<=31&&e>=0&&e<=p?{plannedWorkDays:p,elapsedWorkDays:e}:null;
+}
+
+function buildRevenueDailyPlan(target,actual,planned,elapsed){
+  if(!Number.isSafeInteger(target)||target<0||!Number.isFinite(actual)||actual<0||
+     !Number.isInteger(planned)||planned<1||planned>31||!Number.isInteger(elapsed)||elapsed<0||elapsed>planned)return null;
+  const remaining=Math.max(0,target-actual),days=planned-elapsed;
+  return {planned,elapsed,days,initial:Math.ceil(target/planned),remaining,required:remaining===0?0:days>0?Math.ceil(remaining/days):null};
+}
+
 function renderTeamGoalInputs() {
 
   teamGoalProductList.innerHTML =
@@ -20045,6 +20065,9 @@ function renderTeamGoalInputs() {
         )
       );
 
+    document.getElementById("teamRevenuePlannedDays").value = revenueGoal?.plannedWorkDays ?? "";
+    document.getElementById("teamRevenueElapsedDays").value = revenueGoal?.elapsedWorkDays ?? "";
+
     teamRevenueGoalInput.value =
       targetRevenue > 0
         ? String(
@@ -20058,6 +20081,8 @@ function renderTeamGoalInputs() {
 
     teamRevenueGoalInput.value =
       "";
+    document.getElementById("teamRevenuePlannedDays").value = "";
+    document.getElementById("teamRevenueElapsedDays").value = "";
 
   }
 
@@ -20286,6 +20311,7 @@ saveTeamGoalModal.onclick =
     }
 
 
+    let revenueWorkDays = null;
     let targetRevenue =
       null;
 
@@ -20328,6 +20354,11 @@ saveTeamGoalModal.onclick =
 
       }
 
+      revenueWorkDays = parseRevenueWorkDays(document.getElementById("teamRevenuePlannedDays").value, document.getElementById("teamRevenueElapsedDays").value);
+      if (!revenueWorkDays) {
+        showError("予定稼働日数は1〜31日、消化日数は0〜予定日数の整数で両方入力してください。");
+        return;
+      }
       targetRevenue =
         parsedRevenueTarget;
 
@@ -20408,6 +20439,7 @@ saveTeamGoalModal.onclick =
           `${currentUserData.companyId}_${editingGoalTeamId}_${month}`;
 
         const revenueGoalData = {
+          ...revenueWorkDays,
 
           companyId:
             currentUserData.companyId,
@@ -36643,6 +36675,14 @@ function renderSelectedTeamMemberDetail(
     }
 
 
+    const savedRevenueGoal = getTeamRevenueGoal(team.id, dashboardMonth.value);
+    const dailyRevenuePlan = buildRevenueDailyPlan(revenueGoalProgress.targetRevenue, revenueGoalProgress.actualRevenue, savedRevenueGoal?.plannedWorkDays, savedRevenueGoal?.elapsedWorkDays);
+    const dailyRevenueSummary = document.createElement("div");
+    dailyRevenueSummary.className = "team-goal-summary-total";
+    dailyRevenueSummary.textContent = dailyRevenuePlan && revenueGoalProgress.targetRevenue > 0
+      ? `予定 ${dailyRevenuePlan.planned}日 / 消化 ${dailyRevenuePlan.elapsed}日 / 残り ${dailyRevenuePlan.days}日｜当初1日目標 ${formatYen(dailyRevenuePlan.initial)}｜今後1日必要売上 ${dailyRevenuePlan.required === null ? "残り稼働日なし・目標未達" : formatYen(dailyRevenuePlan.required)}`
+      : "売上日割り計算：目標または稼働日数未設定";
+    revenueGoalSummary.appendChild(dailyRevenueSummary);
     container.appendChild(
       revenueGoalSummary
     );
