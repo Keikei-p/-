@@ -13358,6 +13358,7 @@ function partnerMainPendingInvite(){
 }
 function resetPartnerInline(){
  ++partnerInlineSessionEpoch;
+ partnerCanonicalPeriodMode="month";
  invalidatePartnerCanonicalMonth();
  ++partnerInlineNonce;++ownerPartnerTeamsNonce;++partnerAuditNonce;
  // Clear company-specific count snapshots and invalidate in-flight ranking reads
@@ -13372,9 +13373,10 @@ function resetPartnerInline(){
  pInline("partnerSameAppDashboardDetails").hidden=true;
  for(const id of ["pInlineCountFields","pInlineRanking","pInlineTeams",
    "pInlinePeople","pInlineHistory","partnerSharedDetailTree",
-   "pPartnerProductSummary","pPartnerDaily","pInlinePrivateProductList"]){
+   "pPartnerProductSummary","pPartnerAnalysis","pPartnerChart","pPartnerDaily","pInlinePrivateProductList"]){
   const el=pInline(id);if(el?.replaceChildren)el.replaceChildren();
  }
+ for(const name of ["analysis","chart","products"])pInline("partnerPeriodControls-"+name)?.remove();
  pInline("pPartnerReportText").value="";
  pInline("pPartnerGoalResult").textContent="";
  pInline("pInlineSave").disabled=true;
@@ -13393,7 +13395,8 @@ function resetPartnerInline(){
 }
 let restoreSharedSalesSlots=null;
 let partnerCanonicalMonthGeneration=0;
-async function collectPartnerCanonicalMonth({month,today,scope,readDay,projectDay,isCurrent}){
+let partnerCanonicalMonthDisplay=null,partnerCanonicalPeriodMode="month";
+async function collectPartnerCanonicalMonth({month,today,scope,readDay,projectDay,isCurrent,onVerifiedDay}){
  const fail=()=>{throw Error("partner_month_unverified");};
  const validDate=date=>typeof date==="string"&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)&&
   Number.isFinite(Date.parse(date+"T00:00:00Z"))&&new Date(date+"T00:00:00Z").toISOString().slice(0,10)===date;
@@ -13424,9 +13427,106 @@ async function collectPartnerCanonicalMonth({month,today,scope,readDay,projectDa
   totalCount+=view.companyTotalCount;
   if(view.reportedCount>0)workDays++;
   if(!Number.isSafeInteger(totalCount))fail();
+  if(typeof onVerifiedDay==="function")onVerifiedDay(view,snapshot);
  }
  if(!isCurrent())fail();
  return {month,totalCount,workDays,checkedDays:dates.length};
+}
+function buildPartnerCanonicalMonthDisplay({month,scope,days,totalCount}){
+ const fail=()=>{throw Error("partner_month_detail_unverified");};
+ if(!Array.isArray(days)||!days.length||days.length>31||!Number.isSafeInteger(totalCount)||totalCount<0)fail();
+ const categories=days[0].activeInputCategories;
+ if(!Array.isArray(categories)||new Set(categories).size!==categories.length)fail();
+ const teams=new Map(),staff=new Map(),records=[],seenDates=new Set();
+ let total=0;
+ for(const day of days){
+  if(!day||!day.date.startsWith(month+"-")||seenDates.has(day.date)||
+     day.companyName!==scope.companyName||JSON.stringify(day.activeInputCategories)!==JSON.stringify(categories)||
+     !Array.isArray(day.teamDetails)||!Array.isArray(day.historicalUnassigned))fail();
+  seenDates.add(day.date);
+  const seenStaff=new Set();let daily=0;
+  for(const group of [...day.teamDetails,...day.historicalUnassigned]){
+   const historical=group.unverified===true;
+   if(historical?group.id!==null:typeof group.id!=="string"||!group.id)fail();
+   if(!historical)teams.set(group.id,{id:group.id,name:group.name,active:group.active});
+   if(!Array.isArray(group.members))fail();
+   for(const row of group.members){
+    if(row.reported!==true)continue;
+    if(typeof row.id!=="string"||!row.id||seenStaff.has(row.id)||!Number.isSafeInteger(row.count)||row.count<0||
+       !row.counts||Object.keys(row.counts).length!==categories.length||
+       categories.some(k=>!Object.hasOwn(row.counts,k)||!Number.isSafeInteger(row.counts[k])||row.counts[k]<0)||
+       categories.reduce((sum,k)=>sum+row.counts[k],0)!==row.count)fail();
+    seenStaff.add(row.id);daily+=row.count;
+    staff.set(row.id,{id:row.id,name:row.name,active:false});
+    records.push({staffId:row.id,teamIdSnapshot:historical?null:group.id,
+     counts:Object.fromEntries(categories.map(k=>[k,row.counts[k]])),totalCount:row.count});
+   }
+  }
+  if(daily!==day.companyTotalCount||seenStaff.size!==day.reportedCount)fail();
+  total+=daily;
+ }
+ if(total!==totalCount)fail();
+ return {role:scope.role,companyName:scope.companyName,date:month,periodMonth:true,
+  categories:[...categories],enabledCategories:[...categories],records,
+  teams:[...teams.values()],staff:[...staff.values()]};
+}
+function renderPartnerCanonicalPeriodPanels(){
+ const name=partnerSameAppSelectedPanel;
+ const ids={analysis:"pPartnerAnalysis",chart:"pPartnerChart",products:"pPartnerProductSummary"};
+ if(!Object.hasOwn(ids,name)||!partnerPublishedTabAllowed(name)||
+    appScreen.dataset.partnerCountOnly!=="true")return;
+ const root=pInline(ids[name]);if(!root)return;
+ const toolbarId="partnerPeriodControls-"+name;
+ let toolbar=pInline(toolbarId);
+ if(!toolbar){
+  toolbar=document.createElement("div");toolbar.id=toolbarId;toolbar.className="revenue-chart-toolbar";
+  toolbar.setAttribute("aria-label","集計期間");
+  root.before(toolbar);
+ }
+ toolbar.replaceChildren();
+ for(const [value,label] of [["month","月間"],["day","選択日"]]){
+  const button=document.createElement("button");button.type="button";button.className="revenue-chart-mode";
+  button.textContent=label;button.setAttribute("aria-pressed",String(partnerCanonicalPeriodMode===value));
+  button.onclick=()=>{partnerCanonicalPeriodMode=value;renderPartnerCanonicalPeriodPanels();};
+  toolbar.append(button);
+ }
+ const monthly=partnerCanonicalPeriodMode==="month";
+ const snap=monthly?partnerCanonicalMonthDisplay:partnerInlineData;
+ const caption=document.createElement("span");caption.className="p-inline-muted";
+ caption.textContent=monthly?
+  (pInline("pInlineDashboardMonth")?.value||"")+"｜公開対象商材の保存済み件数":
+  (snap?.date||"")+"｜選択日の保存済み件数";
+ toolbar.append(caption);
+ root.replaceChildren();
+ if(!snap){
+  partnerMainAppendRow(root,monthly?"月間件数は未取得です":"選択日の件数は未取得です",
+   monthly?"上の「月間件数を取得」を押してください":"最新データを更新してください");
+  return;
+ }
+ const display=snap.ownerProducts===undefined?snap:projectPartnerDayDisplayCounts(snap);
+ const keys=display.enabledCategories??display.categories;
+ if(name==="analysis"){renderPartnerCountAnalysisDrilldown(snap);return;}
+ const byProduct=new Map(keys.map(k=>[k,0])),byTeam=new Map();
+ for(const row of display.records){
+  const team=row.teamIdSnapshot||"unverified";
+  byTeam.set(team,(byTeam.get(team)||0)+row.totalCount);
+  for(const key of keys)byProduct.set(key,byProduct.get(key)+(row.counts?.[key]||0));
+ }
+ if(name==="chart"){
+  renderPartnerCountChart(byTeam,byProduct,new Map(snap.teams.map(t=>[t.id,t])),snap.date);
+  return;
+ }
+ for(const [key,n] of [...byProduct].sort((a,b)=>b[1]-a[1]))
+  partnerMainAppendRow(root,key,n+"件");
+ // Private products are not included in the shared monthly projection.
+ // The original day-only private detail is still available without alteration.
+ if(!monthly){
+  const privateNames=new Map((snap.privateProducts||[]).map(p=>[p.id,p.name])),totals=new Map();
+  for(const row of display.records)for(const [id,n] of Object.entries(row.privateCounts||{}))
+   totals.set(id,(totals.get(id)||0)+n);
+  for(const [id,n] of [...totals].sort((a,b)=>b[1]-a[1]))if(n)
+   partnerMainAppendRow(root,(privateNames.get(id)||"過去の専用商材")+"（社内のみ）",n+"件");
+ }
 }
 function buildPartnerCanonicalMonthControls(dashboard){
  const select=dashboard.querySelector(":scope > .dashboard-select");
@@ -13460,11 +13560,13 @@ function buildPartnerCanonicalMonthControls(dashboard){
 function invalidatePartnerCanonicalMonth(){
  const status=pInline("pInlineMonthStatus");
  ++partnerCanonicalMonthGeneration;
+ partnerCanonicalMonthDisplay=null;
  if(!status)return;
  pInline("pInlineMonthCount").textContent="—";
  pInline("pInlineMonthWorkDays").textContent="—";
  pInline("pInlineMonthRefresh").disabled=false;
  status.textContent="月間件数は未取得です。月を選択し、取得してください。";
+ renderPartnerCanonicalPeriodPanels();
 }
 async function refreshPartnerCanonicalMonth(){
  const input=pInline("pInlineDashboardMonth"),button=pInline("pInlineMonthRefresh");
@@ -13480,13 +13582,21 @@ async function refreshPartnerCanonicalMonth(){
   input.isConnected&&input.value===month&&appScreen.dataset.partnerCountOnly==="true";
  button.disabled=true;pInline("pInlineMonthStatus").textContent="月間の保存済み件数を照合中…";
  try{
+  const days=[];let catalogKey;
   const result=await collectPartnerCanonicalMonth({month,today:partnerMainDate(),scope,isCurrent:current,
    readDay:async date=>(await partnerMainCountRead({date,...(workspace?{workspaceCompanyId:workspace}:{})})).data,
-   projectDay:buildPartnerUnifiedCountTeamView});
+   projectDay:buildPartnerUnifiedCountTeamView,
+   onVerifiedDay:(view,snapshot)=>{
+    const key=JSON.stringify([snapshot.categories,snapshot.enabledCategories??null,snapshot.ownerProducts??null]);
+    if(catalogKey!==undefined&&catalogKey!==key)throw Error("partner_month_catalog_changed");
+    catalogKey=key;days.push(view);
+   }});
   if(!current())return;
+  partnerCanonicalMonthDisplay=buildPartnerCanonicalMonthDisplay({month,scope,days,totalCount:result.totalCount});
   pInline("pInlineMonthCount").textContent=result.totalCount+"件";
   pInline("pInlineMonthWorkDays").textContent=result.workDays+"日";
   pInline("pInlineMonthStatus").textContent=result.checkedDays+"日分の保存済み公開対象商材を照合しました（協力店専用商材は別集計）。";
+  renderPartnerCanonicalPeriodPanels();
  }catch{
   if(current())pInline("pInlineMonthStatus").textContent="月間件数を確認できませんでした。未取得分を0件扱いせず、再取得してください。";
  }finally{if(current())button.disabled=false;}
@@ -13746,7 +13856,7 @@ function renderPartnerCountAnalysisDrilldown(snap){
    person.count+=r.totalCount;person.records.push(r);people.set(r.staffId,person);
   }
   // Never infer a report from today's roster; preserve "未報告" vs 0.
-  if(["owner","leader"].includes(snap.role))for(const person of snap.staff){
+  if(!snap.periodMonth&&["owner","leader"].includes(snap.role))for(const person of snap.staff){
    if(person.active!==true||people.has(person.id)||
       (scope.id!=="all"&&person.teamId!==scope.id))continue;
    people.set(person.id,{id:person.id,name:person.name,reported:false,count:0,records:[]});
@@ -13795,7 +13905,7 @@ function renderPartnerCountChart(byTeam,byProduct,teamById,date){
   toolbar.append(button);
  }
  const caption=document.createElement("p");caption.className="p-inline-muted";
- caption.textContent="選択日 "+date+"｜保存済み件数だけを表示";
+ caption.textContent=(date.length===7?"月間 ":"選択日 ")+date+"｜保存済み件数だけを表示";
  chart.append(toolbar,caption,body);
  const data=partnerCountChartMode==="team"?
   [...byTeam].map(([id,count])=>({name:teamById.get(id)?.name||"当時の班未確認",count})):
@@ -13813,7 +13923,7 @@ function renderPartnerCountChart(byTeam,byProduct,teamById,date){
    Math.max(0,item.count/max*100)+"%";
   rail.append(bar);row.append(label,rail);body.append(row);
  }
- if(!data.length)partnerMainAppendRow(body,"この日の報告はありません","未報告を0件と判定しません");
+ if(!data.length)partnerMainAppendRow(body,date.length===7?"この月の報告はありません":"この日の報告はありません","未報告を0件と判定しません");
 }
 function renderPartnerCountOnlyExtras(){
  const snap=partnerInlineData;
@@ -13845,6 +13955,7 @@ function renderPartnerCountOnlyExtras(){
   privateTotals.set(id,(privateTotals.get(id)||0)+n);
  for(const [id,n] of [...privateTotals].sort((a,b)=>b[1]-a[1]))
   if(n)partnerMainAppendRow(products,(privateProductById.get(id)||"過去の専用商材")+"（社内のみ）",n+"件");
+ renderPartnerCanonicalPeriodPanels();
  if(partnerOptionalPublicationProtectionActive()){
   // Do not pre-render optional report/goal data from the mandatory editable
   // count-entry payload before Owner publication and tab API verification.
@@ -14706,6 +14817,7 @@ function partnerSameAppSelectPanel(name){
   });
  }
  partnerSameAppPositionPanel(name);
+ renderPartnerCanonicalPeriodPanels();
  if(partnerInlineData&&partnerOptionalPublicationProtectionActive()&&
     ["report","daily","history","goal"].includes(name))
   void loadPartnerPublishedOptionalPanel(name);
