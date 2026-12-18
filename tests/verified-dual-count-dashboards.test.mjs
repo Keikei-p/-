@@ -464,3 +464,84 @@ test("bare finance-coded names cannot leave the authenticated count API",()=>{
  assert.equal(buildVerifiedCountDashboard(ordinary).companyBreakdown[1].name,"協力店Ａ");
  assert.deepEqual(buildVerifiedCountDashboard(ordinary),buildVendorDashboard(ordinary));
 });
+
+import {buildVerifiedOwnProductMemberView} from "../ranking/verified-dual-count-dashboards.mjs";
+import {buildVerifiedOwnProductMemberView as buildVendorProductMembers} from "../functions-ranking-approvals/ranking/verified-dual-count-dashboards.mjs";
+function productMemberFixture(){
+ const input=fixture(3);
+ input.period={kind:"month",day:"2026-11-01",asOf:"2026-11-08"};
+ input.context=auth("partner_owner");
+ input.context.activeCountSharingVerified=true;
+ const policy={serverVerified:true,ownerUidVerified:true,published:true,
+  hubCompanyId:"hub",viewerCompanyId:"partner",snapshotReadTime:TIME,
+  tabs:["product","individual"]};
+ return {input,policy};
+}
+test("authorized product drilldown ranks only own verified staff and keeps default response unchanged",()=>{
+ const args=productMemberFixture(),before=structuredClone(args);
+ const original=build(args.input),view=buildVerifiedOwnProductMemberView(args);
+ assert.deepEqual(view,{schema:"nico-verified-own-product-members-v1",role:"partner_owner",
+  scope:"own_company",period:"month",range:{start:"2026-11-01",end:"2026-11-08"},
+  readTime:TIME,unit:"件",products:[{name:"NURO",count:3,assignedCount:3,unassignedCount:0,
+   members:[{rank:1,name:"協力店A担当",count:3}]}]});
+ assert(!JSON.stringify(view).includes("自社担当"));
+ assert(!JSON.stringify(view).includes("partnerSku01"));
+ assert(!JSON.stringify(view).includes("協力店未報告"));
+ assert(!JSON.stringify(view).includes("協力店0件"));
+ assert.deepEqual(build(args.input),original);
+ assert.deepEqual(args,before);
+ assert.deepEqual(buildVendorProductMembers(args),view);
+});
+test("product member counts preserve corrections, rank ties and unassigned reports without invented staff",()=>{
+ const args=productMemberFixture(),x=args.input;
+ const p2=x.sources[1].records.find(r=>r.uid==="p2");
+ p2.totalCount=3;p2.reportStatus="submitted";
+ x.sources[1].lines.push(ln(p2,"partnerSku01",3));
+ x.unassigned=[{companyId:"partner",date:"2026-11-07",sourceId:"oldQuick",
+  productId:"partnerSku01",kind:"company-code-ledger",exclusiveVerified:true,count:4}];
+ let view=buildVerifiedOwnProductMemberView(args);
+ assert.equal(view.products[0].count,10);
+ assert.equal(view.products[0].assignedCount,6);
+ assert.equal(view.products[0].unassignedCount,4);
+ assert.deepEqual(view.products[0].members.map(m=>m.rank),[1,1]);
+ const p1=x.sources[1].records.find(r=>r.uid==="p1"&&r.date==="2026-11-08");
+ const line=x.sources[1].lines.find(r=>r.recordId===p1.sourceId);
+ p1.totalCount=5;line.count=5;
+ view=buildVerifiedOwnProductMemberView(args);
+ assert.equal(view.products[0].count,12);
+ assert.equal(view.products[0].assignedCount,8);
+ assert.equal(view.products[0].members[0].name,"協力店A担当");
+ assert.deepEqual(view.products[0].members.map(m=>m.rank),[1,2]);
+});
+test("product-member projection requires own verified context, both published tabs, same read time and complete inputs",()=>{
+ const edits=[
+  a=>{a.policy.tabs=["product"]},a=>{a.policy.tabs=["individual"]},
+  a=>{a.policy.tabs=["product","product","individual"]},a=>{a.policy.published=false},
+  a=>{a.policy.ownerUidVerified=false},a=>{a.policy.viewerCompanyId="hub"},
+  a=>{a.policy.hubCompanyId="other"},a=>{a.policy.snapshotReadTime="2026-11-08T02:15:31.000Z"},
+  a=>{a.input.context=auth("hub_owner")},a=>{a.input.context.activeCountSharingVerified=false},
+  a=>{a.input.context.completeSnapshotBudgetApproved=false},a=>{a.input.filters={companyId:"hub"}},
+  a=>{a.input.period.kind="day"},a=>{a.input.sources[1].isComplete=false},
+  a=>{a.input.sources[1].records[0].totalRevenue=999},
+  a=>{a.input.sources[1].roster[0].name="売上500円"},
+  a=>{a.input.sources[1].lines[0].count=4}
+ ];
+ for(const edit of edits){
+  const args=productMemberFixture();edit(args);
+  assert.throws(()=>buildVerifiedOwnProductMemberView(args),undefined,edit.toString());
+  assert.throws(()=>buildVendorProductMembers(args),undefined,edit.toString());
+ }
+});
+test("same-label products do not merge and no foreign product names enter own-company drilldown",()=>{
+ const args=productMemberFixture();
+ args.input.productGroups=[];
+ args.input.sources[0].products[0].name="他社限定商材";
+ const p=args.input.sources[1].records[0];
+ p.totalCount=5;args.input.sources[1].lines.push(ln(p,"partnerSku05",2,1));
+ args.input.sources[1].products[1].name="NURO";
+ const result=buildVerifiedOwnProductMemberView(args);
+ assert.equal(result.products.length,2);
+ assert.deepEqual(result.products.map(x=>x.count),[3,2]);
+ assert(result.products.every(x=>x.members.length===1&&x.members[0].name==="協力店A担当"));
+ assert(!JSON.stringify(result).includes("他社限定商材"));
+});
