@@ -849,3 +849,74 @@ test('existing-email secondary partner: active server context blocks four financ
   await assertSucceeds(getDoc(doc(db,coll,id)),
    'inactive secondary context preserves original internal history: '+coll);
 });
+
+/* RR006 revenue workday successor: new rules must preserve old authorizations. */
+function workdayPatch(plannedWorkDays,elapsedWorkDays){
+ return {plannedWorkDays,elapsedWorkDays,updatedAt:serverTimestamp()};
+}
+test('RR006 workdays: legacy goal remains readable and old-client update retains configured days',async()=>{
+ const ref=doc(dbFor('owner'),'revenueGoals','workday-legacy');
+ await assertSucceeds(setDoc(ref,revenueGoalPayload()));
+ const before=(await getDoc(ref)).data();
+ assert.equal(before.plannedWorkDays,undefined);
+ await assertSucceeds(updateDoc(ref,workdayPatch(20,10)));
+ await assertSucceeds(updateDoc(ref,{targetRevenue:2200000,updatedAt:serverTimestamp()}));
+ const after=(await getDoc(ref)).data();
+ assert.equal(after.targetRevenue,2200000);
+ assert.equal(after.plannedWorkDays,20);assert.equal(after.elapsedWorkDays,10);
+ assert.deepEqual(after.createdAt,before.createdAt);
+ assert.equal(after.companyId,before.companyId);assert.equal(after.teamId,before.teamId);assert.equal(after.month,before.month);
+});
+test('RR006 workdays: owner and permitted own-team leader can create and clear optional pair',async()=>{
+ const ref=doc(dbFor('leaderA'),'revenueGoals','workday-leader');
+ await assertSucceeds(setDoc(ref,{...revenueGoalPayload(),plannedWorkDays:31,elapsedWorkDays:0}));
+ await assertSucceeds(updateDoc(ref,workdayPatch(20,20)));
+ await assertSucceeds(updateDoc(ref,workdayPatch(null,null)));
+ const saved=(await getDoc(ref)).data();
+ assert.equal(saved.plannedWorkDays,null);assert.equal(saved.elapsedWorkDays,null);
+ assert.equal(saved.targetRevenue,3000000);
+ await assertSucceeds(setDoc(doc(dbFor('owner'),'revenueGoals','workday-owner-b'),{...revenueGoalPayload('b'),plannedWorkDays:1,elapsedWorkDays:0}));
+});
+test('RR006 workdays: invalid dates, types and incomplete pairs are denied on create and update',async()=>{
+ const db=dbFor('owner'),ref=doc(db,'revenueGoals','workday-valid');
+ await assertSucceeds(setDoc(ref,{...revenueGoalPayload(),plannedWorkDays:20,elapsedWorkDays:10}));
+ const bad=[{plannedWorkDays:0,elapsedWorkDays:0},{plannedWorkDays:32,elapsedWorkDays:1},{plannedWorkDays:10,elapsedWorkDays:11},{plannedWorkDays:20,elapsedWorkDays:-1},{plannedWorkDays:2.5,elapsedWorkDays:1},{plannedWorkDays:'20',elapsedWorkDays:1},{plannedWorkDays:null,elapsedWorkDays:1},{plannedWorkDays:20,elapsedWorkDays:null},{plannedWorkDays:true,elapsedWorkDays:0}];
+ for(const [i,data] of bad.entries()){
+  await assertFails(setDoc(doc(db,'revenueGoals','workday-bad-'+i),{...revenueGoalPayload(),...data}));
+  await assertFails(updateDoc(ref,{...data,updatedAt:serverTimestamp()}));
+ }
+ for(const data of [{plannedWorkDays:20},{elapsedWorkDays:10}]){
+  await assertFails(setDoc(doc(db,'revenueGoals','workday-incomplete'),{...revenueGoalPayload(),...data}));
+ }
+ const saved=(await getDoc(ref)).data();
+ assert.equal(saved.plannedWorkDays,20);assert.equal(saved.elapsedWorkDays,10);
+});
+test('RR006 workdays: existing owner/leader scope and immutable identity remain enforced',async()=>{
+ const db=dbFor('owner'),ref=doc(db,'revenueGoals','workday-b');
+ await assertSucceeds(setDoc(ref,{...revenueGoalPayload('b'),plannedWorkDays:20,elapsedWorkDays:10}));
+ for(const actor of ['leaderA','leaderB','helper','inactive','foreign']){
+  const other=doc(dbFor(actor),'revenueGoals',ref.id);
+  await assertFails(updateDoc(other,workdayPatch(25,5)));
+ }
+ for(const patch of [{companyId:'company-b'},{teamId:'a'},{month:'2026-11'},{arbitraryField:1}]){
+  await assertFails(updateDoc(ref,{...patch,...workdayPatch(25,5)}));
+ }
+ await assertFails(deleteDoc(ref));
+ assert.equal((await getDoc(ref)).data().plannedWorkDays,20);
+ await assertSucceeds(getDoc(doc(dbFor('helper'),'revenueGoals',ref.id)));
+ for(const actor of ['leaderA','leaderB','inactive','foreign'])await assertFails(getDoc(doc(dbFor(actor),'revenueGoals',ref.id)));
+});
+test('RR006 workdays: active secondary partner cannot read/list/create/update financial goals',async()=>{
+ const owner=dbFor('owner'),ref=doc(owner,'revenueGoals','workday-secondary');
+ await assertSucceeds(setDoc(ref,{...revenueGoalPayload(),plannedWorkDays:20,elapsedWorkDays:10}));
+ await env.withSecurityRulesDisabled(async ctx=>setDoc(doc(ctx.firestore(),'partnerWorkspaceContexts','owner'),{
+  uid:'owner',kind:'partner_secondary',active:true,primaryCompanyId:company,partnerCompanyId:'partner-company',hubCompanyId:company,role:'owner'
+ }));
+ await assertFails(getDoc(ref));
+ await assertFails(getDocsFromServer(query(collection(owner,'revenueGoals'),where('companyId','==',company))));
+ await assertFails(updateDoc(ref,workdayPatch(25,5)));
+ await assertFails(setDoc(doc(owner,'revenueGoals','workday-partner-create'),{...revenueGoalPayload(),plannedWorkDays:20,elapsedWorkDays:0}));
+ await env.withSecurityRulesDisabled(async ctx=>updateDoc(doc(ctx.firestore(),'partnerWorkspaceContexts','owner'),{active:false}));
+ const restored=(await assertSucceeds(getDoc(ref))).data();
+ assert.equal(restored.plannedWorkDays,20);assert.equal(restored.elapsedWorkDays,10);
+});
