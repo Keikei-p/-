@@ -10987,6 +10987,7 @@ function showMonthlyRecordsState(message,pending) {
   dashboard.classList.toggle("monthly-records-pending",Boolean(pending));
 }
 function subscribeSelectedMonthRecords() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
   if(unsubscribeRecords){unsubscribeRecords();unsubscribeRecords=null;}
   const generation=++recordQueryGeneration;
   const month=dashboardMonth.value||getTodayString().slice(0,7);
@@ -13399,6 +13400,7 @@ function resetPartnerInline(){
  pInline("partnerInviteAtMain").hidden=true;
 }
 let restoreSharedSalesSlots=null;
+let legacyInternalPresentationEntered=false;
 let partnerCanonicalMonthGeneration=0;
 let partnerCanonicalMonthDisplay=null,partnerCanonicalPeriodMode="month";
 async function collectPartnerCanonicalMonth({month,today,scope,readDay,projectDay,isCurrent,onVerifiedDay}){
@@ -13780,6 +13782,9 @@ function buildPartnerCanonicalDashboardCards(grid){
 }
 function mountPartnerCanonicalNavigation(){
  if(restoreSharedSalesSlots)return true;
+ // A previous internal session may have unresolved asynchronous render work.
+ // Do not repurpose its nodes until a fresh login document has been created.
+ if(legacyInternalPresentationEntered)return false;
  const form=pInline("recordManagement"),dashboard=pInline("dashboard"),workspace=pInline("partnerInlineWorkspace");
  const formControls=pInline("partnerRecordControls"),details=pInline("partnerSameAppDashboardDetails");
  const grid=dashboard?.querySelector(":scope > .dashboard-app-grid");
@@ -13792,9 +13797,10 @@ function mountPartnerCanonicalNavigation(){
  const financeMonth=pInline("monthlyRevenue")?.parentElement;
  const monthStatus=pInline("monthlyRecordsStatus");
  const dateToolbar=pInline("partnerGlobalDateToolbar"),status=pInline("pInlineStatus");
+ const dayRefresh=pInline("pInlineRefresh"),dayRefreshGroup=dayRefresh?.parentElement;
  const returnButton=pInline("pInlineReturnToOwnCompany"),management=pInline("partnerManagementTabs");
  if(!form||!dashboard||!workspace||!formControls||!details||!cards||!monthToolbar||!monthSummary||!detailShell||
-    !teamGroup||!support||!financeCount||!financeMonth||!monthStatus||!dateToolbar||!status||!returnButton||!management)return false;
+    !teamGroup||!support||!financeCount||!financeMonth||!monthStatus||!dateToolbar||!status||!returnButton||!management||!dayRefreshGroup)return false;
  // The Owner nodes themselves are the presentation authority. Partner nodes
  // created at startup are inert event adapters; they must not remain visible.
  // Preserve original node identities, attributes, child lists and form state.
@@ -13819,7 +13825,7 @@ function mountPartnerCanonicalNavigation(){
    checked:node.tagName==="INPUT"?node.checked:undefined});
  };
  for(const node of [workspace,formControls,form,dashboard,grid,detailShell,details,monthToolbar,monthSummary,
-    financeCount.parentElement,teamGroup,support,support.nextElementSibling,status,dateToolbar,returnButton,management])remember(node);
+    financeCount.parentElement,teamGroup,support,support.nextElementSibling,status,dateToolbar,dayRefreshGroup,dayRefresh,returnButton,management])remember(node);
  for(const {a,canonical} of pairs){
   remember(canonical);
   remember(form.querySelector('label[for="'+a+'"]'));
@@ -13929,7 +13935,11 @@ function mountPartnerCanonicalNavigation(){
   // the detail frame. Status remains visible for fail-closed API errors.
   details.prepend(dateToolbar);
   dateToolbar.hidden=true;
-  monthStatus.after(status);
+  // Keep the existing daily recovery action available even if every tab is OFF.
+  dayRefresh.classList.add("team-action-button");
+  dayRefresh.textContent="最新データに更新";
+  dayRefreshGroup.hidden=true;
+  monthStatus.after(status,dayRefresh);
   dashboard.append(management);
   dashboard.classList.remove("monthly-records-pending");
   appScreen.addEventListener("click",capture,true);
@@ -17151,6 +17161,9 @@ onAuthStateChanged(
 
       loginStatus.textContent =
         "未ログイン";
+      // Discard every old internal renderer closure before a different role
+      // can use the shared live controls. Normal sign-in remains required.
+      if(legacyInternalPresentationEntered)location.reload();
 
     }
 
@@ -17380,6 +17393,8 @@ async function loadUserData(
       showLegacyFinanceEntryBlocked(checkedEntry.mode);
       return false;
     }
+    if(auth.currentUser?.uid!==user.uid)return false;
+    legacyInternalPresentationEntered=true;
     currentUserData={...checkedEntry.profile,uid:user.uid};
 
     await loadCompanyData();
@@ -18189,6 +18204,7 @@ resetThemeColorButton.addEventListener(
 
 
 function applyRevenueVisibility() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
 
   const allowed =
     canCurrentUserViewRevenue();
@@ -18929,6 +18945,7 @@ deleteOwnAccountButton.onclick =
 ===================================================== */
 
 function startRealtimeListeners() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
 
   stopRealtimeListeners();
   loadLocalRankingGroups();
@@ -25964,6 +25981,7 @@ addManagedMemberButton.onclick =
 */
 
 function updateRecordMemberOptions() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
   recordSupportMembersLabel.style.display = isCurrentTeamLeader() ? "block" : "none";
 
 
@@ -26107,6 +26125,7 @@ function updateRecordMemberOptions() {
 }
 
 async function prepareRecordInputs() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
 
   if (
     !recordDate.value
@@ -26628,6 +26647,7 @@ function buildProductInputGroups(
 function prepareProductInputList(
   existingResults = null
 ) {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
 
   productInputList.innerHTML =
     "";
@@ -26922,6 +26942,7 @@ function ensureRecordMemberOption(
 
 
 function showRecordCorrectionTeam(record) {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
   const previousTeam = recordCorrectionTeam.value;
   recordCorrectionTeam.innerHTML = '<option value="">所属なし</option>';
   const leader = isCurrentTeamLeader();
@@ -27392,6 +27413,7 @@ function calculateResultsTotals(
 
 
 function updateRecordTotals() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
 
   updateProductGroupTotals();
 
@@ -27462,6 +27484,7 @@ recordSupportMembers.addEventListener("change", async () => {
 });
 
 async function loadExistingRecordIntoForm() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
 
   if (
     !recordDate.value ||
@@ -31839,6 +31862,7 @@ function getCurrentTeamName(
 ===================================================== */
 
 function renderDashboard() {
+  if(appScreen.dataset.partnerCountOnly==="true")return;
   if(!recordsReady||recordsSubscribedMonth!==dashboardMonth.value) {
     showMonthlyRecordsState("全件確認後に集計を表示します。",true);
     return;
