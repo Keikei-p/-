@@ -53,6 +53,10 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    const originalForm=pInline('recordManagement'),originalDashboard=pInline('dashboard');
    const originalGrid=originalDashboard.querySelector('.dashboard-app-grid');
    const ownerState=[originalForm.innerHTML,originalDashboard.innerHTML];
+   const canonicalOrder=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")].map(b=>b.id);
+   const expectedPanels={salesAnalysisToggle:'analysis',individualRankingToggle:'individual',productRankingToggle:'product',teamRankingToggle:'team',revenueChartToggle:'chart',allTeamsOverviewToggle:'detail',productSummaryToggle:'products',reportBuilderToggle:'report',dailyGoalCalculatorToggle:'goal',dailySummaryToggle:'daily',recordHistoryToggle:'history'};
+   let ownerDashboardClicks=0;
+   originalGrid.querySelectorAll(":scope > .dashboard-app-button").forEach(b=>b.addEventListener('click',()=>ownerDashboardClicks++));
    let ownerClicks=0;
    pInline('saveRecordButton').addEventListener('click',()=>ownerClicks++);
    appScreen.dataset.partnerCountOnly='true';
@@ -63,6 +67,10 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    if(pInline('recordTotalRevenue')||pInline('salesAnalysisToggle')||pInline('productInputList')||
       pInline('dashboardDetailArea')||pInline('saveRecordButton'))throw Error('Owner-only content connected');
    if(!pInline('pInlineCountFields').closest('#recordManagement'))throw Error('duplicate input layout');
+   const partnerCards=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")];
+   if(JSON.stringify(partnerCards.map(b=>b.dataset.partnerPanel))!==JSON.stringify(canonicalOrder.map(id=>expectedPanels[id])))throw Error('canonical dashboard order mismatch');
+   if(partnerCards.some(b=>b.id||b.children.length!==3||b.querySelector('.dashboard-app-meta').textContent.includes('売上')))throw Error('unsafe dashboard card');
+   window.__ownerDashboardClicks=()=>ownerDashboardClicks;
    window.__restoreAndVerify=()=>{
     pInline('partnerSameAppDashboardDetails').hidden=true;
     restoreSharedSalesPresentation();
@@ -81,6 +89,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    };
   `});
   assert.equal(await page.locator('#pInlineCountFields input[data-owner-product-id]').count(),4);
+  assert.equal(await page.locator('#pInlineCountFields .product-input-group--compact .product-plan-grid .product-plan-cell input[data-owner-product-id]').count(),4);
   const text=await page.locator('#pInlineCountFields').innerText();
   for(const label of ['SB光新規','SBAIR','つばさ電気','HTB','35件','86件'])assert(text.includes(label));
   for(const [id,n] of Object.entries({light:2,air:3,energy:4,htb:5}))
@@ -90,6 +99,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   await page.evaluate(()=>window.__publishReport());
   await report.click();
   assert.equal(await page.locator('#pPartnerReportText').inputValue(),'架空報告：14件');
+  assert.equal(await page.evaluate(()=>window.__ownerDashboardClicks()),0);
   await report.click();
   assert.equal(await page.locator('#partnerSameAppDashboardDetails').isVisible(),false);
   assert.equal(await page.locator('input[data-owner-product-id="light"]').inputValue(),'2');

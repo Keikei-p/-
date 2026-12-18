@@ -5028,21 +5028,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
     <div class="summary-card"><div class="summary-label">報告した担当者</div><div id="pPartnerStaffCount" class="summary-value">-</div></div>
     <div class="summary-card"><div class="summary-label">班数</div><div id="pPartnerTeamCount" class="summary-value">-</div></div>
   </div>
-  <div id="partnerDashboardControls">
-    <button class="dashboard-app-button" type="button" data-partner-panel="record"><span class="dashboard-app-icon">✏️</span><span class="dashboard-app-title">実績入力</span><span class="dashboard-app-meta">登録・訂正</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="analysis"><span class="dashboard-app-icon">📈</span><span class="dashboard-app-title">件数分析</span><span class="dashboard-app-meta">全体・班・商材</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="individual"><span class="dashboard-app-icon">🏆</span><span class="dashboard-app-title">個人ランキング</span><span class="dashboard-app-meta">件数順</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="product"><span class="dashboard-app-icon">📦</span><span class="dashboard-app-title">商材別ランキング</span><span class="dashboard-app-meta">件数順</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="team"><span class="dashboard-app-icon">👥</span><span class="dashboard-app-title">班ランキング</span><span class="dashboard-app-meta">件数順</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="chart"><span class="dashboard-app-icon">📊</span><span class="dashboard-app-title">件数グラフ</span><span class="dashboard-app-meta">班別の推移</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="detail"><span class="dashboard-app-icon">📋</span><span class="dashboard-app-title">班別詳細</span><span class="dashboard-app-meta">班・担当者</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="products"><span class="dashboard-app-icon">📦</span><span class="dashboard-app-title">商材別</span><span class="dashboard-app-meta">件数集計</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="report"><span class="dashboard-app-icon">📣</span><span class="dashboard-app-title">報告文</span><span class="dashboard-app-meta">自動作成・コピー</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="goal"><span class="dashboard-app-icon">🎯</span><span class="dashboard-app-title">目標日割り計算</span><span class="dashboard-app-meta">必要件数</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="daily"><span class="dashboard-app-icon">📅</span><span class="dashboard-app-title">日別</span><span class="dashboard-app-meta">日付別件数</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="history"><span class="dashboard-app-icon">📝</span><span class="dashboard-app-title">登録履歴</span><span class="dashboard-app-meta">登録・訂正内容</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="members"><span class="dashboard-app-icon">👤</span><span class="dashboard-app-title">班・メンバー</span><span class="dashboard-app-meta">班編成・招待</span></button>
-  </div>
+  <div id="partnerDashboardControls" hidden></div>
   <div id="partnerManagementTabs" class="partner-management-tabs" role="group" aria-label="自社と同じ管理タブ">
     <button type="button" class="quick-menu-button" data-partner-panel="invite" aria-controls="partnerPanelInvite"><span class="quick-menu-icon">✉️</span>招待リンク</button>
     <button type="button" class="quick-menu-button" data-partner-panel="teams" aria-controls="partnerPanelTeams"><span class="quick-menu-icon">👥</span>班管理</button>
@@ -13427,6 +13413,39 @@ function restoreSharedSalesPresentation(){
  restoreSharedSalesSlots();
  restoreSharedSalesSlots=null;
 }
+// Use the self dashboard's ordered static controls as the layout authority.
+// Never copy owner data, IDs, inline styles, or finance event listeners.
+function buildPartnerCanonicalDashboardCards(grid){
+ const spec={
+  salesAnalysisToggle:["analysis","💰","売上分析","📈","件数分析","全体・班・商材"],
+  individualRankingToggle:["individual","🏆","個人ランキング","🏆","個人ランキング","件数順"],
+  productRankingToggle:["product","📦","商材別ランキング","📦","商材別ランキング","件数順"],
+  teamRankingToggle:["team","👥","班ランキング","👥","班ランキング","件数順"],
+  revenueChartToggle:["chart","📊","収益グラフ","📊","件数グラフ","班別の推移"],
+  allTeamsOverviewToggle:["detail","📋","班別詳細","📋","班別詳細","班・担当者"],
+  productSummaryToggle:["products","📦","商材別","📦","商材別","件数集計"],
+  reportBuilderToggle:["report","📣","報告文","📣","報告文","自動作成・コピー"],
+  dailyGoalCalculatorToggle:["goal","🎯","目標日割り計算","🎯","目標日割り計算","班・商材別の必要件数"],
+  dailySummaryToggle:["daily","📅","日別","📅","日別","日付別件数"],
+  recordHistoryToggle:["history","📝","登録履歴","📝","登録履歴","登録・訂正内容"]
+ };
+ const source=[...grid.children].filter(node=>node.classList.contains("dashboard-app-button"));
+ if(source.length!==Object.keys(spec).length||new Set(source.map(n=>n.id)).size!==source.length)return null;
+ const cards=[];
+ for(const node of source){
+  if(!Object.hasOwn(spec,node.id))return null;
+  const [panel,oldIcon,oldTitle,icon,title,meta]=spec[node.id];
+  if(node.querySelector(".dashboard-app-icon")?.textContent.trim()!==oldIcon||
+     node.querySelector(".dashboard-app-title")?.textContent.trim()!==oldTitle)return null;
+  const button=document.createElement("button");
+  button.type="button";button.className="dashboard-app-button";button.dataset.partnerPanel=panel;
+  for(const [className,value] of [["dashboard-app-icon",icon],["dashboard-app-title",title],["dashboard-app-meta",meta]]){
+   const span=document.createElement("span");span.className=className;span.textContent=value;button.append(span);
+  }
+  cards.push(button);
+ }
+ return cards;
+}
 function mountPartnerCanonicalNavigation(){
  if(restoreSharedSalesSlots)return true;
 
@@ -13448,7 +13467,8 @@ function mountPartnerCanonicalNavigation(){
  const staff=field("pInlineStaff");
  const location=field("pInlineWorkLocation");
  const team=pInline("pInlineWorkingTeam").parentElement;
- const cards=[...dashboardControls.children];
+ const cards=buildPartnerCanonicalDashboardCards(dashGrid);
+ if(!cards)return false;
  const panels={record:"recordManagement",individual:"partnerPanelRankings",
   product:"partnerPanelRankings",team:"partnerPanelRankings",detail:"partnerPanelDetail",
   products:"partnerPanelProductSummary",report:"partnerPanelReport",goal:"partnerPanelGoal",
@@ -14760,6 +14780,19 @@ function renderPartnerEntryTotals(){
  if(partnerInlineHasUnsavedCounts())
   pInline("pInlineSaveStatus").textContent="未保存の件数があります。「一括登録」を押すまで反映されません。";
 }
+// Use the self record form's product-card structure and CSS, with only
+// count inputs; preserve each input's exact key and save/readback contract.
+function appendPartnerCanonicalCountField(grid,name,input){
+ const label=document.createElement("label");
+ label.className="product-input-group product-input-group--compact";
+ const title=document.createElement("div");title.className="product-input-group-title";
+ const text=document.createElement("span");text.className="product-input-name";text.textContent=name;title.append(text);
+ const plans=document.createElement("div");plans.className="product-plan-grid";
+ const cell=document.createElement("div");cell.className="product-plan-cell";
+ const unit=document.createElement("span");unit.className="product-plan-unit";unit.textContent="件数";
+ input.setAttribute("aria-label",name+" 件数");
+ cell.append(unit,input);plans.append(cell);label.append(title,plans);grid.append(label);
+}
 function partnerInlineRenderCounts(){
  const snap=partnerInlineData;
  if(!snap||snap.role==="hub")return;
@@ -14796,30 +14829,20 @@ function partnerInlineRenderCounts(){
  pInline("pInlineSaveStatus").textContent="";
  delete pInline("pInlineSaveStatus").dataset.result;
  if(individualProducts===null)for(const key of enabledKeys){
-  const label=document.createElement("label");
-  label.className="p-inline-field product-input-group product-input-group--compact";
-  const title=document.createElement("div");title.className="product-input-group-title";
-  const name=document.createElement("span");name.className="product-input-name";
-  name.textContent=key;title.append(name);label.append(title);
   const input=document.createElement("input");input.type="number";input.min="0";input.max="9999";
   input.step="1";input.inputMode="numeric";input.className="product-plan-input";input.dataset.countKey=key;
   input.value=String(entry?.counts?.[key]??0);
   input.addEventListener("input",renderPartnerEntryTotals);
-  label.append(input);grid.append(label);
+  appendPartnerCanonicalCountField(grid,key,input);
  }
  if(individualProducts!==null){
   for(const product of individualProducts){
-   const label=document.createElement("label");
-   label.className="p-inline-field product-input-group product-input-group--compact";
-   const title=document.createElement("div");title.className="product-input-group-title";
-   const name=document.createElement("span");name.className="product-input-name";
-   name.textContent=product.name;title.append(name);label.append(title);
    const input=document.createElement("input");input.type="number";input.min="0";
    input.max="9999";input.step="1";input.inputMode="numeric";input.className="product-plan-input";
    input.dataset.ownerProductId=product.id;
    input.value=String(entry?.ownerProductCounts?.[product.id]??0);
    input.addEventListener("input",renderPartnerEntryTotals);
-   label.append(input);grid.append(label);
+   appendPartnerCanonicalCountField(grid,product.name,input);
   }
   for(const key of enabledKeys){
    const prior=entry?.counts?.[key]??0;
@@ -14847,18 +14870,12 @@ function partnerInlineRenderCounts(){
    continue;
   }
   if(!product.active&&prior===0)continue;
-  const label=document.createElement("label");
-  label.className="p-inline-field product-input-group product-input-group--compact";
-  const title=document.createElement("div");title.className="product-input-group-title";
-  const name=document.createElement("span");name.className="product-input-name";
-  name.textContent=product.name+"（協力店専用）";
-  title.append(name);label.append(title);
   const input=document.createElement("input");input.type="number";input.min="0";
   input.max="9999";input.step="1";input.inputMode="numeric";input.className="product-plan-input";
   input.dataset.privateCountId=product.id;input.value=String(prior);
   if(!product.active)input.readOnly=true;
   input.addEventListener("input",renderPartnerEntryTotals);
-  label.append(input);grid.append(label);
+  appendPartnerCanonicalCountField(grid,product.name+"（協力店専用）",input);
  }
  pInline("pInlineSave").disabled=!staffId||partnerInlineBusy||
   (individualProducts!==null?individualProducts.length===0:snap.enabledCategories?.length===0)||(!entry&&
