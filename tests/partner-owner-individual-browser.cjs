@@ -82,7 +82,19 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    for(let node=appScreen;node&&node!==document.body;node=node.parentElement)node.style.display='block';
    const originalForm=pInline('recordManagement'),originalDashboard=pInline('dashboard');
    const originalGrid=originalDashboard.querySelector('.dashboard-app-grid');
+   const physicalIds={recordDate:'pInlineRecordDate',recordMember:'pInlineStaff',recordCorrectionTeam:'pInlineWorkingTeam',
+    recordLocation:'pInlineWorkLocation',productInputList:'pInlineCountFields',recordTotalCount:'pInlineEntryTotals',
+    saveRecordButton:'pInlineSave',noResultButton:'pInlineZero',clearRecordButton:'pInlineClear',recordSaveStatus:'pInlineSaveStatus',
+    dashboardMonth:'pInlineDashboardMonth',monthlyCount:'pInlineMonthCount',monthlyWorkDays:'pInlineMonthWorkDays',monthlyRecordsStatus:'pInlineMonthStatus'};
+   const originalControls=Object.fromEntries(Object.keys(physicalIds).map(id=>[id,pInline(id)]));
+   const originalFrame=pInline('dashboardDetailArea'),originalCards=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")];
+   pInline('recordTotalRevenue').textContent='OWNER_FINANCE_SENTINEL_98765';
+   pInline('monthlyRevenue').textContent='OWNER_FINANCE_SENTINEL_98765';
+   const secret=document.createElement('span');secret.textContent='OWNER_FINANCE_SENTINEL_98765';pInline('productInputList').append(secret);
    const ownerState=[originalForm.innerHTML,originalDashboard.innerHTML];
+   let ownerChangeCalls=0,partnerChangeCalls=0;
+   pInline('recordDate').addEventListener('change',()=>ownerChangeCalls++);
+   pInline('pInlineRecordDate').onchange=()=>partnerChangeCalls++;
    const canonicalOrder=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")].map(b=>b.id);
    const expectedPanels={salesAnalysisToggle:'analysis',individualRankingToggle:'individual',productRankingToggle:'product',teamRankingToggle:'team',revenueChartToggle:'chart',allTeamsOverviewToggle:'detail',productSummaryToggle:'products',reportBuilderToggle:'report',dailyGoalCalculatorToggle:'goal',dailySummaryToggle:'daily',recordHistoryToggle:'history'};
    let ownerDashboardClicks=0;
@@ -94,11 +106,22 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    pInline('pInlineDate').value=partnerInlineData.date;
    installSharedCountFilters('partner',pInline('partnerSharedRankingsRefresh'));
    installSharedCountFilters('partnerDetail',pInline('partnerSharedDetailRefresh'),{allowDirect:false});
+   legacyInternalPresentationEntered=true;
+   if(mountPartnerCanonicalNavigation())throw Error('dirty internal document reused');
+   legacyInternalPresentationEntered=false;
    if(!mountPartnerCanonicalNavigation())throw Error('count presentation did not mount');
    if(pInline('recordManagement')!==originalForm||pInline('dashboard')!==originalDashboard||
       pInline('partnerSameAppNavigation')!==originalGrid)throw Error('different presentation roots');
-   if(pInline('recordTotalRevenue')||pInline('salesAnalysisToggle')||pInline('productInputList')||
-      pInline('dashboardDetailArea')||pInline('saveRecordButton'))throw Error('Owner-only content connected');
+   if(pInline('recordTotalRevenue')||pInline('monthlyRevenue')||pInline('salesAnalysisToggle')||pInline('productInputList')||
+      pInline('saveRecordButton')||pInline('salesAnalysisContent'))throw Error('Owner-only content connected');
+   for(const [owner,partner] of Object.entries(physicalIds))
+    if(pInline(partner)!==originalControls[owner])throw Error('duplicated control '+owner);
+   if(pInline('dashboardDetailArea')!==originalFrame||!originalFrame.contains(pInline('partnerSameAppDashboardDetails')))
+    throw Error('dashboard frame not shared');
+   if(originalForm.textContent.includes('OWNER_FINANCE_SENTINEL')||originalDashboard.textContent.includes('OWNER_FINANCE_SENTINEL'))
+    throw Error('stale finance in shared DOM');
+   pInline('pInlineRecordDate').dispatchEvent(new Event('change',{bubbles:true}));
+   if(ownerChangeCalls!==0||partnerChangeCalls!==1)throw Error('owner event route was reached');
    if(!pInline('pInlineCountFields').closest('#recordManagement'))throw Error('duplicate input layout');
    if(typeof initializePartnerCanonicalRecordControls==="function"){
     if(pInline('pInlineCountFields').tagName!=='DIV'||pInline('pInlineEntryTotals').tagName!=='DIV'||pInline('pInlineSaveStatus').tagName!=='DIV')throw Error('record template mismatch');
@@ -108,6 +131,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    }
    const partnerCards=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")];
    if(JSON.stringify(partnerCards.map(b=>b.dataset.partnerPanel))!==JSON.stringify(canonicalOrder.map(id=>expectedPanels[id])))throw Error('canonical dashboard order mismatch');
+   if(partnerCards.some((b,i)=>b!==originalCards[i]))throw Error('dashboard button copied instead of shared');
    if(partnerCards.some(b=>b.id||b.children.length!==3||b.querySelector('.dashboard-app-meta').textContent.includes('売上')))throw Error('unsafe dashboard card');
    window.__ownerDashboardClicks=()=>ownerDashboardClicks;
    window.__restoreAndVerify=()=>{
@@ -117,6 +141,9 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
     if(pInline('pInlineCountFields').closest('#recordManagement'))throw Error('partner inputs left mounted');
     if(originalForm.innerHTML!==ownerState[0]||originalDashboard.innerHTML!==ownerState[1])
      throw Error('Owner DOM changed after restoring');
+    for(const [owner,node] of Object.entries(originalControls))if(pInline(owner)!==node)throw Error('Owner control identity changed '+owner);
+    pInline('recordDate').dispatchEvent(new Event('change',{bubbles:true}));
+    if(ownerChangeCalls!==1||partnerChangeCalls!==1)throw Error('Owner listener not restored');
     pInline('saveRecordButton').click();
     return ownerClicks;
    };
@@ -197,7 +224,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   assert(!result.error,result.error);assert.match(result.result,/実績を修正できました/);
   assert.deepEqual(result.calls[0].ownerProductCounts,{light:2,air:3,energy:4,htb:5});
   assert(Object.values(result.calls[0].counts).every(n=>n===0));
-  console.log(JSON.stringify({width,published,inputs:4,savedCount:14,retainedHistory:121,externalRequestsBlocked:blocked,realAccounts:false}));
+  console.log(JSON.stringify({width,published,inputs:4,savedCount:14,retainedHistory:121,externalRequestsBlocked:blocked,sharedPhysicalControls:14,sharedPhysicalDashboardCards:11,ownerEventIsolation:true,staleFinanceAbsent:true,realAccounts:false}));
   if(width===375&&process.env.NICO_QA_SCREENSHOT)
    await page.locator('#recordManagement').screenshot({path:process.env.NICO_QA_SCREENSHOT});
   assert.equal(await page.evaluate(()=>window.__restoreAndVerify()),1);
