@@ -16943,9 +16943,7 @@ pInline("partnerEmailLinkPasswordButton").onclick=async()=>{
    Auth状態
 ===================================================== */
 
-onAuthStateChanged(
-  auth,
-  async user => {
+async function routeNicoAuthenticatedUser(user) {
 
     // Email-link completion and initial password cannot be skipped by auth routing.
     if(partnerEmailLinkPending||partnerEmailLinkBusy||partnerEmailLinkPasswordState){
@@ -17084,32 +17082,121 @@ onAuthStateChanged(
 
     }
 
+}
+
+function nicoRetentionValid(ticket,uid,now,mono){
+  return !!ticket&&typeof uid==="string"&&uid===ticket.uid&&
+    Number.isFinite(now)&&Number.isFinite(mono)&&
+    now>=ticket.start&&mono>=ticket.mono&&
+    now-ticket.start<300000&&mono-ticket.mono<300000;
+}
+
+let nicoResumeTicket=null;
+let nicoResumeTimer=null;
+function nicoResumeScope(){
+  const partner=appScreen.dataset.partnerCountOnly==="true";
+  const profile=currentUserData;
+  if(partner){
+    if(!partnerInlineData||loginStatus.textContent!=="ログイン済み・協力店")return null;
+    return JSON.stringify(["partner",partnerInlineWorkspaceCompany,partnerInlineData.companyName,partnerInlineData.role]);
   }
-);
+  if(!profile?.companyId||databaseStatus.textContent!=="接続済み")return null;
+  return JSON.stringify(["internal",profile.companyId,profile.teamId,profile.role,profile.companyRole,
+    profile.active,profile.accessKind,profile.memberType,profile.canViewRevenue,profile.canViewUnitPrice,
+    profile.canCreateInvite,getEffectiveMasterUid(),getCurrentRevenueScopeStartDate()]);
+}
+function nicoClearResume(){
+  const ticket=nicoResumeTicket;
+  nicoResumeTicket=null;
+  if(nicoResumeTimer!==null){clearTimeout(nicoResumeTimer);nicoResumeTimer=null;}
+  if(ticket){
+    appScreen.style.opacity=ticket.opacity;
+    appScreen.inert=ticket.appInert;
+    authScreen.inert=ticket.authInert;
+  }
+}
+function nicoExpireResume(ticket){
+  if(ticket!==nicoResumeTicket)return;
+  appScreen.style.display="none";
+  authScreen.style.display="block";
+  stopRealtimeListeners();
+  nicoClearResume();
+  void signOut(auth).catch(()=>location.reload());
+}
+onAuthStateChanged(auth, async user=>{
+  if(nicoResumeTicket){
+    if(user){
+      if(user.uid!==nicoResumeTicket.uid)nicoExpireResume(nicoResumeTicket);
+      return;
+    }
+    appScreen.style.display="none";
+    nicoClearResume();
+  }
+  await routeNicoAuthenticatedUser(user);
+});
 
-
-// Preserve the already-published fresh-login policy when partners share this screen.
+// Preserve memory-only fresh startup. This successor only retains the same live page for five minutes.
 // iOS/PWA backgrounding must immediately hide the opened dashboard, never financial data.
 // Leave the original login, email confirmation and invite screens untouched.
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "hidden" ||
-      appScreen.style.display !== "block" ||
-      (!auth.currentUser && !partnerMainCodeActive())) return;
-  appScreen.style.display = "none";
-  authScreen.style.display = "block";
-  void stopRealtimeListeners();
-  if (partnerMainCodeActive()) {
-    const token=partnerMainCodeToken;
-    partnerMainCodeForget();
-    resetPartnerInline();
-    currentUser=null;
-    currentUserData=null;
-    currentCompanyData=null;
-    loginStatus.textContent="未ログイン";
-    void partnerMainCodeLogout({codeSessionToken:token}).catch(() => {});
+document.addEventListener("visibilitychange", async () => {
+  if(document.visibilityState==="hidden"){
+    if(nicoResumeTicket){
+      // A second background event while revalidating invalidates the attempt.
+      if(nicoResumeTicket.resuming)nicoExpireResume(nicoResumeTicket);
+      return;
+    }
+    if(appScreen.style.display!=="block"||(!auth.currentUser&&!partnerMainCodeActive()))return;
+    const scope=nicoResumeScope();
+    appScreen.style.display="none";
+    authScreen.style.display="block";
+    void stopRealtimeListeners();
+    // Legacy company-code login retains the original immediate logout policy.
+    if(partnerMainCodeActive()){
+      const token=partnerMainCodeToken;
+      partnerMainCodeForget();
+      resetPartnerInline();
+      currentUser=null;
+      currentUserData=null;
+      currentCompanyData=null;
+      loginStatus.textContent="未ログイン";
+      void partnerMainCodeLogout({codeSessionToken:token}).catch(()=>{});
+      return;
+    }
+    const user=auth.currentUser;
+    if(!user?.emailVerified||!scope){
+      void signOut(auth).catch(()=>location.reload());
+      return;
+    }
+    const ticket={uid:user.uid,user,scope,start:Date.now(),mono:performance.now(),
+      opacity:appScreen.style.opacity,appInert:appScreen.inert,authInert:authScreen.inert,resuming:false};
+    nicoResumeTicket=ticket;
+    appScreen.style.opacity="0";
+    appScreen.inert=true;
+    authScreen.inert=true;
+    nicoResumeTimer=setTimeout(()=>nicoExpireResume(ticket),300000);
     return;
   }
-  void signOut(auth).catch(() => location.reload());
+  if(document.visibilityState!=="visible"||!nicoResumeTicket)return;
+  const ticket=nicoResumeTicket;
+  if(ticket.resuming)return;
+  const valid=()=>nicoResumeTicket===ticket&&auth.currentUser===ticket.user&&
+    document.visibilityState==="visible"&&nicoRetentionValid(ticket,auth.currentUser?.uid,Date.now(),performance.now());
+  if(!valid()){nicoExpireResume(ticket);return;}
+  ticket.resuming=true;
+  try{
+    await ticket.user.reload();
+    if(!valid()||!ticket.user.emailVerified)throw Error("retention_identity_changed");
+    await ticket.user.getIdToken(true);
+    if(!valid())throw Error("retention_expired");
+    // Run the same existing verified login routing with the financial subtree
+    // opaque and inert; never reveal data based solely on a cached auth token.
+    await routeNicoAuthenticatedUser(ticket.user);
+    if(!valid()||appScreen.style.display!=="block"||nicoResumeScope()!==ticket.scope)
+      throw Error("retention_scope_changed");
+    nicoClearResume();
+  }catch{
+    nicoExpireResume(ticket);
+  }
 });
 
 /* =====================================================
