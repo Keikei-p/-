@@ -37,6 +37,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git merge-base --is-ancestor f1f7d58425dd58cc5d11bf5c2e4783382ee60746 HEAD
+          git merge-base --is-ancestor 471a9511630930c899820fcc479188949597f5af HEAD
           test -z "${GOOGLE_APPLICATION_CREDENTIALS:-}${FIREBASE_SERVICE_ACCOUNT_JSON:-}${FIREBASE_TOKEN:-}"
           node --test tests/rr006-retention-revenue-days-successor.test.cjs tests/rr006-revenue-workdays-successor.test.cjs
       - name: Install existing emulator test dependencies
