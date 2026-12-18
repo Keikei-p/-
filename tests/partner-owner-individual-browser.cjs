@@ -37,12 +37,13 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
     if(!NICO_SAME_APP_JOINT_HTTP_ENABLED)return;
     const detail=where==="partnerDetail",tab=detail?"detail":partnerSameAppSelectedPanel;
     if(!partnerPublishedTabAllowed(tab))throw Error("unpublished fixture tab");
-    const kind=pInline("sharedCountPeriod"+where).value,date=partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth").value,pInline("pInlineDate").value);
+    const kind="month",date=partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth").value,pInline("pInlineDate").value);
     window.__publishedCalls.push({where,tab,kind,date});
     const root=pInline(detail?"partnerSharedDetailTree":"partnerSharedRankingContent");
     const status=pInline(detail?"partnerSharedDetailStatus":"partnerSharedRankingsStatus");
     const rows=detail?[{name:"公開班",count:121,reportStatus:"報告済",members:[{name:"架空担当",count:121,reportStatus:"報告済"}],products:[{name:"商材A",count:121}]}]:[{rank:1,name:"公開順位",count:121}];
     renderPublishedPartnerCountTab({document,root,status,payload:{schema,tab,rows},appendRankRow:appendVerifiedCountRankRow,companyName:"架空協力店"});
+    if(!detail)applyPartnerRankingColumns();
    };
    const sharedDailyRankingViewNonce=new Map();
    ${publishedRenderer}
@@ -88,6 +89,9 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
     dashboardMonth:'pInlineDashboardMonth',monthlyCount:'pInlineMonthCount',monthlyWorkDays:'pInlineMonthWorkDays',monthlyRecordsStatus:'pInlineMonthStatus'};
    const originalControls=Object.fromEntries(Object.keys(physicalIds).map(id=>[id,pInline(id)]));
    const originalFrame=pInline('dashboardDetailArea'),originalCards=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")];
+   const originalRankLayouts=['individual','product'].map(n=>pInline(n+'RankingLayout').closest('.ranking-layout-toolbar'));
+   let ownerRankLayoutClicks=0;
+   originalRankLayouts.forEach(n=>n.addEventListener('click',()=>ownerRankLayoutClicks++));
    pInline('recordTotalRevenue').textContent='OWNER_FINANCE_SENTINEL_98765';
    pInline('monthlyRevenue').textContent='OWNER_FINANCE_SENTINEL_98765';
    const secret=document.createElement('span');secret.textContent='OWNER_FINANCE_SENTINEL_98765';pInline('productInputList').append(secret);
@@ -118,6 +122,11 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
     if(pInline(partner)!==originalControls[owner])throw Error('duplicated control '+owner);
    if(pInline('dashboardDetailArea')!==originalFrame||!originalFrame.contains(pInline('partnerSameAppDashboardDetails')))
     throw Error('dashboard frame not shared');
+   for(const [i,name] of ['individual','product'].entries()){
+    if(document.querySelector('[data-partner-ranking-layout="'+name+'"]')!==originalRankLayouts[i])
+     throw Error('ranking toolbar not physically shared '+name);
+   }
+   window.__ownerRankLayoutClicks=()=>ownerRankLayoutClicks;
    if(originalForm.textContent.includes('OWNER_FINANCE_SENTINEL')||originalDashboard.textContent.includes('OWNER_FINANCE_SENTINEL'))
     throw Error('stale finance in shared DOM');
    pInline('pInlineRecordDate').dispatchEvent(new Event('change',{bubbles:true}));
@@ -175,16 +184,40 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   await page.evaluate(()=>window.__publishRankDetail());
   for(const tab of ['individual','product','team']){
    const button=page.locator('#dashboard button[data-partner-panel="'+tab+'"]');await button.click();
+   assert.equal(await page.locator('#partnerGlobalDateToolbar').isVisible(),false);
+   for(const suffix of ['partner','partnerDetail'])for(const key of ['Period','Scope'])
+    assert.equal(await page.locator('#sharedCount'+key+suffix).count(),0);
+   assert.equal(await page.locator('#partnerSharedRankingsRefresh').isVisible(),false);
+   assert.equal(await page.locator('#partnerPeriodControls-rank').count(),0);
+   if(tab!=='team'){
+    const layout=page.locator('[data-partner-ranking-layout="'+tab+'"]');
+    assert.equal(await layout.isVisible(),true);
+    await layout.getByRole('button',{name:'2列',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.__ownerRankLayoutClicks()),0);
+    const selector=published?'#partnerSharedRankingContent .ranking-grid':'#partnerMonth-rank';
+    assert.equal(await page.locator(selector).first().getAttribute('data-columns'),'2');
+   }
    if(published){
     assert.match(await page.locator('#partnerSharedRankingContent').innerText(),/公開順位.*121件/s);
     assert.equal(await page.locator('#partnerMonth-rank').count(),0);
     const calls=await page.evaluate(()=>window.__publishedCalls);assert.deepEqual(calls.at(-1),{where:'partner',tab,kind:'month',date:'2026-11-01'});
+    if(tab==='individual'){
+     const recordDay=await page.locator('#pInlineRecordDate').inputValue();
+     await page.locator('#pInlineDashboardMonth').fill('2026-10');
+     await page.waitForFunction(()=>window.__publishedCalls.at(-1)?.date==='2026-10-01');
+     assert.equal(await page.locator('#pInlineRecordDate').inputValue(),recordDay);
+     await page.locator('#pInlineDashboardMonth').fill('2026-11');
+     await page.waitForFunction(()=>window.__publishedCalls.at(-1)?.date==='2026-11-01');
+    }
    }else assert.match(await page.locator('#partnerMonth-rank').innerText(),tab==='product'?/86件/:/121件/);
    assert.equal(await page.locator('#pInlineRanking').isVisible(),false);
    await button.click();
   }
   const detail=page.locator('#dashboard button[data-partner-panel="detail"]');
   await detail.click();
+  assert.equal(await page.locator('#partnerGlobalDateToolbar').isVisible(),false);
+  assert.equal(await page.locator('#partnerSharedDetailRefresh').isVisible(),false);
+  assert.equal(await page.locator('#partnerPeriodControls-detail').count(),0);
   if(published){
    assert.equal(await page.locator('#pInlineTeamDetails').isVisible(),false);
    assert.equal(await page.locator('#partnerMonth-detail').count(),0);
@@ -224,7 +257,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   assert(!result.error,result.error);assert.match(result.result,/実績を修正できました/);
   assert.deepEqual(result.calls[0].ownerProductCounts,{light:2,air:3,energy:4,htb:5});
   assert(Object.values(result.calls[0].counts).every(n=>n===0));
-  console.log(JSON.stringify({width,published,inputs:4,savedCount:14,retainedHistory:121,externalRequestsBlocked:blocked,sharedPhysicalControls:14,sharedPhysicalDashboardCards:11,ownerEventIsolation:true,staleFinanceAbsent:true,realAccounts:false}));
+  console.log(JSON.stringify({width,published,inputs:4,savedCount:14,retainedHistory:121,externalRequestsBlocked:blocked,sharedPhysicalControls:14,sharedPhysicalDashboardCards:11,sharedRankingToolbars:2,rankingSeparateDateFilters:0,monthAutoReload:published,ownerEventIsolation:true,staleFinanceAbsent:true,realAccounts:false}));
   if(width===375&&process.env.NICO_QA_SCREENSHOT)
    await page.locator('#recordManagement').screenshot({path:process.env.NICO_QA_SCREENSHOT});
   assert.equal(await page.evaluate(()=>window.__restoreAndVerify()),1);
