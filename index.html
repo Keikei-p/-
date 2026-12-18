@@ -4518,6 +4518,8 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] .p-inline-actions{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
 #appScreen[data-partner-count-only="true"] .p-inline-actions button{min-height:44px}
 #appScreen[data-partner-count-only="true"] .p-inline-list{display:grid;gap:8px;margin:10px 0}
+/* The count list grid rule must never override the hidden state. */
+#appScreen[data-partner-count-only="true"] .p-inline-list[hidden]{display:none!important}
 #appScreen[data-partner-count-only="true"] .p-inline-row{padding:12px;border:1px solid var(--border);border-radius:10px;overflow-wrap:anywhere}
 #appScreen[data-partner-count-only="true"] .p-inline-muted{color:var(--sub);font-size:13px}
 #appScreen[data-partner-count-only="true"] .p-inline-card{background:var(--card,#fff);border:1px solid var(--border);border-radius:12px;padding:16px;margin:12px 0}
