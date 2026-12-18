@@ -4506,6 +4506,12 @@ body.product-reordering .product-list {
 #authScreen[data-partner-invite="true"] .auth-wrapper{display:none!important}
 #appScreen[data-partner-count-only="true"] .p-inline-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:12px 0}
 #appScreen[data-partner-count-only="true"] #partnerGlobalDateToolbar[hidden]{display:none!important}
+#appScreen[data-partner-count-only="true"] [data-partner-ranking-layout][hidden],
+#appScreen[data-partner-count-only="true"] #partnerSharedRankingsRefresh[hidden],
+#appScreen[data-partner-count-only="true"] #partnerSharedDetailRefresh[hidden]{display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerSharedRankingsSection{padding:0;border:0;margin:0;background:transparent}
+#appScreen[data-partner-count-only="true"] #partnerSharedRankingsSection>h3,
+#appScreen[data-partner-count-only="true"] #partnerSharedRankingsSection>.p-inline-muted{display:none!important}
 #appScreen[data-partner-count-only="true"] .p-inline-field{display:flex;flex-direction:column;gap:6px;min-width:0}
 #appScreen[data-partner-count-only="true"] .p-inline-field input,#appScreen[data-partner-count-only="true"] .p-inline-field select{width:100%;min-height:44px;min-width:0}
 #appScreen[data-partner-count-only="true"] .p-inline-actions{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
@@ -13505,32 +13511,20 @@ function renderPartnerCanonicalMonthTeamDetails(root,snap){
 function renderPartnerCanonicalRankingPeriodPanel(name){
  const detail=name==="detail",dayRoot=pInline(detail?"pInlineTeamDetails":"pInlineRanking");
  if(!dayRoot||NICO_SAME_APP_JOINT_HTTP_ENABLED===true)return;
- // Do not substitute local aggregates for the published joint endpoint.
+ // Before publication, keep the verified local monthly view; never pass
+ // it off as the published joint ranking. No separate period selector.
  const id=detail?"detail":"rank";
- let root=pInline("partnerMonth-"+id),toolbar=pInline("partnerPeriodControls-"+id);
+ let root=pInline("partnerMonth-"+id);
  if(!root){
-  toolbar=document.createElement("div");toolbar.id="partnerPeriodControls-"+id;toolbar.className="revenue-chart-toolbar";
-  toolbar.setAttribute("aria-label","協力店内の集計期間");
-  root=document.createElement("div");root.id="partnerMonth-"+id;root.className=dayRoot.className;
-  dayRoot.before(toolbar,root);
+  root=document.createElement("div");root.id="partnerMonth-"+id;
+  root.className=detail?dayRoot.className:"ranking-grid";
+  dayRoot.before(root);
  }
- toolbar.replaceChildren();
- for(const [value,label] of [["month","月間"],["day","選択日"]]){
-  const button=document.createElement("button");button.type="button";button.className="revenue-chart-mode";
-  button.textContent=label;button.setAttribute("aria-pressed",String(partnerCanonicalPeriodMode===value));
-  button.onclick=()=>{partnerCanonicalPeriodMode=value;renderPartnerCanonicalPeriodPanels();};
-  toolbar.append(button);
- }
- const monthly=partnerCanonicalPeriodMode==="month";
- const label=document.createElement("span");label.className="p-inline-muted";
- label.textContent=(monthly?pInline("pInlineDashboardMonth")?.value:pInline("pInlineDate")?.value)+"｜協力店内のみ";
- toolbar.append(label);
- dayRoot.hidden=monthly;root.hidden=!monthly;root.replaceChildren();
- if(!monthly){if(!detail)renderPartnerRankingOnlyPanel();return;}
+ dayRoot.hidden=true;root.hidden=false;root.replaceChildren();
  const snap=partnerCanonicalMonthDisplay;
  if(!snap){partnerMainAppendRow(root,"月間件数は未取得です","上の「月間件数を取得」を押してください");return;}
  if(detail)renderPartnerCanonicalMonthTeamDetails(root,snap);
- else renderPartnerRankingOnlyPanel(snap,root);
+ else {renderPartnerRankingOnlyPanel(snap,root);applyPartnerRankingColumns();}
 }
 function renderPartnerCanonicalPeriodPanels(){
  const name=partnerSameAppSelectedPanel;
@@ -13602,10 +13596,14 @@ function partnerCanonicalJointPeriodDate(kind,month,day){
 function invalidatePartnerCanonicalJointPeriod(){
  if(NICO_SAME_APP_JOINT_HTTP_ENABLED!==true)return;
  for(const [where,statusId,contentId] of [["partner","partnerSharedRankingsStatus","partnerSharedRankingContent"],["partnerDetail","partnerSharedDetailStatus","partnerSharedDetailTree"]]){
-  if(pInline("sharedCountPeriod"+where)?.value!=="month")continue;
   sharedDailyRankingViewNonce.set(where,(sharedDailyRankingViewNonce.get(where)||0)+1);
   pInline(contentId)?.replaceChildren();
-  const status=pInline(statusId);if(status)status.textContent="表示月を変更しました。件数を更新してください。";
+  const status=pInline(statusId);if(status)status.textContent="選択月の件数を確認しています。";
+ }
+ if(pInline("partnerSameAppDashboardDetails")?.hidden===false){
+  const name=partnerSameAppSelectedPanel;
+  if(["individual","product","team","detail"].includes(name)&&partnerPublishedTabAllowed(name))
+   void loadSharedDailyStandings(name==="detail"?"partnerDetail":"partner");
  }
 }
 function buildPartnerCanonicalMonthControls(dashboard){
@@ -13781,6 +13779,21 @@ function buildPartnerCanonicalDashboardCards(grid){
  }
  return cards;
 }
+function applyPartnerRankingColumns(){
+ const panel=pInline("partnerPanelRankings");
+ if(!panel)return;
+ const layouts=[...panel.querySelectorAll("[data-partner-ranking-layout]")];
+ let columns="1";
+ for(const node of layouts){
+  const active=node.dataset.partnerRankingLayout===partnerSameAppSelectedPanel;
+  node.hidden=!active;
+  if(active){
+   const value=node.querySelector('button[aria-pressed="true"]')?.dataset.rankingCols;
+   if(["1","2","3"].includes(value))columns=value;
+  }
+ }
+ for(const grid of panel.querySelectorAll(".ranking-grid"))grid.dataset.columns=columns;
+}
 function mountPartnerCanonicalNavigation(){
  if(restoreSharedSalesSlots)return true;
  // A previous internal session may have unresolved asynchronous render work.
@@ -13793,6 +13806,9 @@ function mountPartnerCanonicalNavigation(){
  const monthToolbar=dashboard?.querySelector(":scope > .dashboard-select");
  const monthSummary=dashboard?.querySelector(":scope > .dashboard-summary");
  const detailShell=pInline("dashboardDetailArea");
+ const rankPanel=pInline("partnerPanelRankings");
+ const rankLayouts=["individual","product"].map(name=>({name,node:pInline(name+"RankingLayout")?.closest(".ranking-layout-toolbar")}));
+ if(!rankPanel||rankLayouts.some(x=>!x.node||!detailShell?.contains(x.node)))return false;
  const teamGroup=pInline("recordCorrectionTeamGroup"),support=pInline("recordSupportMembersLabel");
  const financeCount=pInline("recordTotalRevenue")?.parentElement;
  const financeMonth=pInline("monthlyRevenue")?.parentElement;
@@ -13833,6 +13849,11 @@ function mountPartnerCanonicalNavigation(){
  }
  for(const {node} of monthly)remember(node);
  for(const {node} of cards){remember(node);for(const child of node.children)remember(child);}
+ remember(rankPanel);
+ for(const {node} of rankLayouts){
+  remember(node.parentElement);remember(node);
+  for(const button of node.querySelectorAll("button[data-ranking-cols]"))remember(button);
+ }
  const version=pInline("pInlineVersion");
  if(!version)return false;
  remember(version);
@@ -13840,6 +13861,16 @@ function mountPartnerCanonicalNavigation(){
  const capture=event=>{
   if(appScreen.dataset.partnerCountOnly!=="true")return;
   const target=event.target;
+  const column=target.closest?.("button[data-ranking-cols]");
+  const layout=column?.closest("[data-partner-ranking-layout]");
+  if(event.type==="click"&&layout&&rankPanel.contains(layout)){
+   event.stopImmediatePropagation();event.preventDefault();
+   if(layout.hidden||!["1","2","3"].includes(column.dataset.rankingCols))return;
+   for(const button of layout.querySelectorAll("button[data-ranking-cols]"))
+    button.setAttribute("aria-pressed",String(button===column));
+   applyPartnerRankingColumns();
+   return;
+  }
   const card=target.closest?.("button[data-partner-panel]");
   if(event.type==="click"&&card&&grid.contains(card)){
    event.stopImmediatePropagation();event.preventDefault();
@@ -13923,6 +13954,10 @@ function mountPartnerCanonicalNavigation(){
   }
   // Reuse the original dashboard detail frame. Detach every Owner-only panel
   // before displaying the authenticated count panel. No financial renderer runs.
+  for(const {name,node} of rankLayouts){
+   node.dataset.partnerRankingLayout=name;node.hidden=true;
+   rankPanel.prepend(node);
+  }
   detailShell.replaceChildren(details);
   detailShell.hidden=false;
   details.classList.remove("dashboard-detail-area");
@@ -14267,6 +14302,12 @@ function sharedVerifiedProductCategory(label){
 // Shared count-only scoreboard: hub and partner call the SAME audited
 // endpoint. Fetch only when the ranking is opened / refresh is requested.
 function installSharedCountFilters(where,anchor,{allowDirect=true}={}){
+ // The dashboard month is the only partner ranking period. Do not mount
+ // a separate date/period/company selector. Owner controls are unchanged.
+ if(where==="partner"||where==="partnerDetail"){
+  anchor.hidden=true;
+  return;
+ }
  if(NICO_SAME_APP_JOINT_HTTP_ENABLED!==true)return;
  const heading=anchor.parentElement?.querySelector("h3");
  if(heading)heading.textContent=heading.textContent.replace("（選択日）","");
@@ -14281,7 +14322,6 @@ function installSharedCountFilters(where,anchor,{allowDirect=true}={}){
    const option=document.createElement("option");option.value=value;option.textContent=name;
    select.append(option);
   }
-  if(key==="Period"&&(where==="partner"||where==="partnerDetail"))select.value="month";
   select.addEventListener("change",()=>void loadSharedDailyStandings(where));
   field.append(select);filters.append(field);
  }
@@ -14647,14 +14687,14 @@ async function tryLoadVerifiedSameAppJointCount({where,date,partner,detail,statu
   if(!sharedDailyRankingIsCurrent(where,epoch,seq)||
      partnerInlineIdentity()!==identity||
      (!codeIdentity&&auth.currentUser?.uid!==uid)||
-     kind!==(pInline("sharedCountPeriod"+where)?.value||"day")||
-     scope!==(pInline("sharedCountScope"+where)?.value||"joint")||
+     kind!=="month"||scope!=="joint"||
      date!==partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth")?.value,pInline("pInlineDate").value)||
      tab!==(detail?"detail":partnerSameAppSelectedPanel))return true;
   renderPublishedPartnerCountTab({
    document,root:content,status,payload:published,appendRankRow:appendVerifiedCountRankRow,
    companyName:partnerInlineData?.companyName
   });
+  if(!detail)applyPartnerRankingColumns();
   return true;
  }
  const [bridgeModule,projectionModule,panelModule]=await Promise.all([
@@ -14701,8 +14741,9 @@ async function loadSharedDailyStandings(where,force=false){
   partner?"partnerSharedRankingsStatus":named?"ownerSharedStatus"+named:"ownerSharedRankingsStatus";
  const contentField=detail?(partner?"partnerSharedDetailTree":"ownerSharedDetailTree"):
   partner?"partnerSharedRankingContent":named?"ownerSharedContent"+named:"ownerSharedRankingContent";
- const kind=pInline("sharedCountPeriod"+where)?.value||"day";
- const scope=pInline("sharedCountScope"+where)?.value||"joint";
+ const canonicalPartner=partner&&NICO_SAME_APP_JOINT_HTTP_ENABLED===true;
+ const kind=canonicalPartner?"month":pInline("sharedCountPeriod"+where)?.value||"day";
+ const scope=canonicalPartner?"joint":pInline("sharedCountScope"+where)?.value||"joint";
  const date=partner&&NICO_SAME_APP_JOINT_HTTP_ENABLED===true?
   partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth")?.value,pInline(dateField).value):pInline(dateField).value;
  const status=pInline(statusField);
@@ -14948,7 +14989,9 @@ function partnerSameAppSelectPanel(name){
   if(partnerInlineData)form.scrollIntoView({behavior:"smooth",block:"start"});
   return;
  }
- pInline("partnerGlobalDateToolbar").hidden=false;
+ // Date-dependent daily reports/history keep their contract.
+ // Rankings and team details use only the dashboard month.
+ pInline("partnerGlobalDateToolbar").hidden=!["daily","history","report","goal"].includes(name);
  const map={record:"recordManagement",individual:"partnerPanelRankings",
   product:"partnerPanelRankings",team:"partnerPanelRankings",
   detail:"partnerPanelDetail",daily:"partnerPanelDaily",
@@ -14983,6 +15026,7 @@ function partnerSameAppSelectPanel(name){
   });
  }
  partnerSameAppPositionPanel(name);
+ applyPartnerRankingColumns();
  if(partnerInlineData&&partnerOptionalPublicationProtectionActive()&&
     ["report","daily","history","goal"].includes(name))
   void loadPartnerPublishedOptionalPanel(name);
@@ -15027,7 +15071,7 @@ function partnerSameAppTogglePanel(name){
  const detail=pInline("partnerSameAppDashboardDetails");
  if(partnerSameAppSelectedPanel===name&&!detail.hidden){
   detail.hidden=true;
-  pInline("partnerGlobalDateToolbar").hidden=false;
+  pInline("partnerGlobalDateToolbar").hidden=true;
   for(const nav of ["partnerSameAppNavigation","partnerManagementTabs"]){
    pInline(nav).querySelectorAll("[data-partner-panel]").forEach(button=>{
     button.setAttribute("aria-pressed","false");
