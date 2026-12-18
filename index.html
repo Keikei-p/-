@@ -5019,7 +5019,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
     自社アカウントの画面に戻る
   </button>
   <div id="partnerGlobalDateToolbar" class="p-inline-grid">
-    <label class="p-inline-field">ダッシュボードの表示日<input id="pInlineDate" type="date"></label>
+    <label class="p-inline-field">詳細・実績入力の表示日<input id="pInlineDate" type="date"></label>
     <div class="p-inline-field"><label for="pInlineRefresh">最新データ</label><button id="pInlineRefresh" type="button">更新</button></div>
   </div>
   <p id="pInlineStatus" role="status" aria-live="polite"></p>
@@ -13357,6 +13357,7 @@ function partnerMainPendingInvite(){
  return null;
 }
 function resetPartnerInline(){
+ invalidatePartnerCanonicalMonth();
  ++partnerInlineSessionEpoch;
  ++partnerInlineNonce;++ownerPartnerTeamsNonce;++partnerAuditNonce;
  // Clear company-specific count snapshots and invalidate in-flight ranking reads
@@ -13391,6 +13392,105 @@ function resetPartnerInline(){
  pInline("partnerInviteAtMain").hidden=true;
 }
 let restoreSharedSalesSlots=null;
+let partnerCanonicalMonthGeneration=0;
+async function collectPartnerCanonicalMonth({month,today,scope,readDay,projectDay,isCurrent}){
+ const fail=()=>{throw Error("partner_month_unverified");};
+ const validDate=date=>typeof date==="string"&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)&&
+  Number.isFinite(Date.parse(date+"T00:00:00Z"))&&new Date(date+"T00:00:00Z").toISOString().slice(0,10)===date;
+ if(!validDate(today)||typeof month!=="string")fail();
+ if(!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)||month>today.slice(0,7)||
+    !scope||!["owner","leader","member"].includes(scope.role)||typeof scope.companyName!=="string"||!scope.companyName||
+    typeof readDay!=="function"||typeof projectDay!=="function"||typeof isCurrent!=="function")fail();
+ const first=new Date(month+"-01T00:00:00Z");
+ if(first.getTime()<Date.parse(today+"T00:00:00Z")-366*86400000)fail();
+ const end=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,1));
+ const dates=[];
+ for(let date=new Date(first);date<end&&date.toISOString().slice(0,10)<=today;date.setUTCDate(date.getUTCDate()+1))
+  dates.push(date.toISOString().slice(0,10));
+ if(!dates.length||dates.length>31)fail();
+ let totalCount=0,workDays=0;
+ // One request at a time, only on explicit refresh. No persistent cache,
+ // no partial totals, no requests for future days or another workspace.
+ for(const date of dates){
+  if(!isCurrent())fail();
+  const snapshot=await readDay(date);
+  if(!isCurrent()||!snapshot||snapshot.date!==date||
+     snapshot.role!==scope.role||snapshot.companyName!==scope.companyName||
+     (snapshot.teamId??null)!==(scope.teamId??null))fail();
+  const view=projectDay(snapshot);
+  if(!view||view.date!==date||!Number.isSafeInteger(view.companyTotalCount)||
+     view.companyTotalCount<0||!Number.isSafeInteger(view.reportedCount)||
+     view.reportedCount<0||(view.reportedCount===0&&view.companyTotalCount!==0))fail();
+  totalCount+=view.companyTotalCount;
+  if(view.reportedCount>0)workDays++;
+  if(!Number.isSafeInteger(totalCount))fail();
+ }
+ if(!isCurrent())fail();
+ return {month,totalCount,workDays,checkedDays:dates.length};
+}
+function buildPartnerCanonicalMonthControls(dashboard){
+ const select=dashboard.querySelector(":scope > .dashboard-select");
+ const originalMonth=select?.querySelector("#dashboardMonth");
+ const originalSummary=dashboard.querySelector(":scope > .dashboard-summary");
+ const originalStatus=dashboard.querySelector(":scope > #monthlyRecordsStatus");
+ if(!originalMonth||originalMonth.type!=="month"||!originalSummary||!originalStatus)return null;
+ const toolbar=document.createElement("div");toolbar.className=select.className;
+ const input=document.createElement("input");input.type="month";input.id="pInlineDashboardMonth";
+ input.required=true;input.setAttribute("aria-label",originalMonth.getAttribute("aria-label")||"実績表示月");
+ input.value=pInline("pInlineDate").value.slice(0,7);
+ const refresh=document.createElement("button");refresh.type="button";refresh.className="team-action-button";
+ refresh.id="pInlineMonthRefresh";refresh.textContent="月間件数を取得";
+ toolbar.append(input,refresh);
+ const cards=[];
+ for(const [selfId,id,expected] of [["monthlyCount","pInlineMonthCount","月間件数"],["monthlyWorkDays","pInlineMonthWorkDays","稼働日数"]]){
+  const original=originalSummary.querySelector("#"+selfId);
+  const sourceCard=original?.parentElement,sourceLabel=sourceCard?.querySelector(".summary-label");
+  if(!sourceLabel||sourceLabel.textContent.trim()!==expected)return null;
+  const card=document.createElement("div");card.className=sourceCard.className;
+  const label=document.createElement("div");label.className=sourceLabel.className;label.textContent=expected;
+  const value=document.createElement("div");value.id=id;value.className=original.className;value.textContent="—";
+  card.append(label,value);cards.push(card);
+ }
+ const status=document.createElement("div");status.id="pInlineMonthStatus";status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+ status.textContent="月間件数は未取得です。月を選択し、取得してください。";
+ input.onchange=()=>invalidatePartnerCanonicalMonth();
+ refresh.onclick=()=>void refreshPartnerCanonicalMonth();
+ return {toolbar,cards,status};
+}
+function invalidatePartnerCanonicalMonth(){
+ const status=pInline("pInlineMonthStatus");
+ ++partnerCanonicalMonthGeneration;
+ if(!status)return;
+ pInline("pInlineMonthCount").textContent="—";
+ pInline("pInlineMonthWorkDays").textContent="—";
+ pInline("pInlineMonthRefresh").disabled=false;
+ status.textContent="月間件数は未取得です。月を選択し、取得してください。";
+}
+async function refreshPartnerCanonicalMonth(){
+ const input=pInline("pInlineDashboardMonth"),button=pInline("pInlineMonthRefresh");
+ if(!input||!button||button.disabled||partnerInlineBusy||!partnerInlineData||
+    appScreen.dataset.partnerCountOnly!=="true")return;
+ const identity=partnerInlineIdentity(),workspace=partnerInlineWorkspaceCompany,epoch=partnerInlineSessionEpoch;
+ if(!identity)return;
+ const month=input.value,scope={role:partnerInlineData.role,companyName:partnerInlineData.companyName,teamId:partnerInlineData.teamId};
+ invalidatePartnerCanonicalMonth();
+ const generation=partnerCanonicalMonthGeneration;
+ const current=()=>generation===partnerCanonicalMonthGeneration&&identity===partnerInlineIdentity()&&
+  workspace===partnerInlineWorkspaceCompany&&epoch===partnerInlineSessionEpoch&&
+  input.isConnected&&input.value===month&&appScreen.dataset.partnerCountOnly==="true";
+ button.disabled=true;pInline("pInlineMonthStatus").textContent="月間の保存済み件数を照合中…";
+ try{
+  const result=await collectPartnerCanonicalMonth({month,today:partnerMainDate(),scope,isCurrent:current,
+   readDay:async date=>(await partnerMainCountRead({date,...(workspace?{workspaceCompanyId:workspace}:{})})).data,
+   projectDay:buildPartnerUnifiedCountTeamView});
+  if(!current())return;
+  pInline("pInlineMonthCount").textContent=result.totalCount+"件";
+  pInline("pInlineMonthWorkDays").textContent=result.workDays+"日";
+  pInline("pInlineMonthStatus").textContent=result.checkedDays+"日分の保存済み公開対象商材を照合しました（協力店専用商材は別集計）。";
+ }catch{
+  if(current())pInline("pInlineMonthStatus").textContent="月間件数を確認できませんでした。未取得分を0件扱いせず、再取得してください。";
+ }finally{if(current())button.disabled=false;}
+}
 function initializePartnerCanonicalRecordControls(doc=document){
  const root=doc.getElementById("partnerRecordControls");
  const form=doc.getElementById("recordManagement");
@@ -13518,7 +13618,8 @@ function mountPartnerCanonicalNavigation(){
  const location=field("pInlineWorkLocation");
  const team=pInline("pInlineWorkingTeam").parentElement;
  const cards=buildPartnerCanonicalDashboardCards(dashGrid);
- if(!cards)return false;
+ const monthly=buildPartnerCanonicalMonthControls(dashboard);
+ if(!cards||!monthly)return false;
  const panels={record:"recordManagement",individual:"partnerPanelRankings",
   product:"partnerPanelRankings",team:"partnerPanelRankings",detail:"partnerPanelDetail",
   products:"partnerPanelProductSummary",report:"partnerPanelReport",goal:"partnerPanelGoal",
@@ -13549,8 +13650,9 @@ function mountPartnerCanonicalNavigation(){
  countGroup.replaceChildren(countGroup.querySelector(".record-total-label"),pInline("pInlineEntryTotals"));
  totals.replaceChildren(countGroup);
 
- dashTitle.replaceChildren(pInline("pInlineTitle"));
- dashSummary.replaceChildren(...partnerSummary.children);
+ // Reuse the original monthly title and summary grid. The selected-day
+ // counters remain in the hidden workspace for existing day-only panels.
+ dashSummary.replaceChildren(...monthly.cards);
  dashGrid.id="partnerSameAppNavigation";
  dashGrid.setAttribute("role","group");
  dashGrid.setAttribute("aria-label","営業実績管理メニュー");
@@ -13564,9 +13666,9 @@ function mountPartnerCanonicalNavigation(){
  }
  partnerPublishedTabIds=null;
  dashGrid.replaceChildren(...cards,details);
- dashboard.replaceChildren(dashTitle,pInline("pInlineReturnToOwnCompany"),
-  pInline("partnerGlobalDateToolbar"),pInline("pInlineStatus"),dashSummary,
-  dashGrid,pInline("partnerManagementTabs"));
+ dashboard.replaceChildren(dashTitle,monthly.toolbar,monthly.status,dashSummary,
+  pInline("pInlineReturnToOwnCompany"),pInline("partnerGlobalDateToolbar"),
+  pInline("pInlineStatus"),dashGrid,pInline("partnerManagementTabs"));
  const ownerMonthlyPending=dashboard.classList.contains("monthly-records-pending");
  dashboard.classList.remove("monthly-records-pending");
 
@@ -15342,6 +15444,7 @@ async function loadPartnerRevisionHistory(){
 async function partnerInlineFetch(){
  const identity=partnerInlineIdentity();
  if(!identity)return false;
+ invalidatePartnerCanonicalMonth();
  const seq=++partnerInlineNonce;
  partnerInlineStatus("件数を読み込み中...");
  try{
