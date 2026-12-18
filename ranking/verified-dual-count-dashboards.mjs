@@ -235,11 +235,32 @@ function goalIndex(items,roster){
  }
  return goals;
 }
-export function buildVerifiedCountDashboard({
+// Existing public contracts stay unchanged. The new view is deliberately
+// server-only and NOT registered on the existing HTTP endpoint.
+export function buildVerifiedCountDashboard(input){
+ return buildCountDashboard(input);
+}
+export function buildVerifiedOwnProductMemberView({input,policy}={}){
+ const ctx=input?.context;
+ const tabs=policy?.tabs;
+ const knownTabs=["product","team","individual","detail","report","daily","history","goal"];
+ if(ctx?.role!=="partner_owner"||ctx.activeCountSharingVerified!==true||
+    ctx.serverVerified!==true||input?.period?.kind!=="month"||
+    (input.filters!==undefined&&(!input.filters||Array.isArray(input.filters)||
+      typeof input.filters!=="object"||Object.keys(input.filters).length!==0))||
+    !policy||policy.serverVerified!==true||policy.ownerUidVerified!==true||
+    policy.published!==true||policy.hubCompanyId!==ctx.hubCompanyId||
+    policy.viewerCompanyId!==ctx.viewerCompanyId||!TIME.test(policy.snapshotReadTime||"")||
+    !Array.isArray(tabs)||tabs.length>knownTabs.length||
+    tabs.some(tab=>!knownTabs.includes(tab))||new Set(tabs).size!==tabs.length||
+    !tabs.includes("product")||!tabs.includes("individual"))stop();
+ return buildCountDashboard(input,policy);
+}
+function buildCountDashboard({
  context,hubCompanyId,approvedCompanyIds,sources,
  period,filters={},productGroups=[],unassigned=[],personGoals=[],
  historicalBest=[]
-}={}){
+}={},productMemberPolicy=null){
  if(!id(hubCompanyId)||!Array.isArray(approvedCompanyIds))stop();
  ownerContext(context,hubCompanyId,approvedCompanyIds);
  if(!period||Object.keys(period).sort().join("|")!==
@@ -521,6 +542,39 @@ export function buildVerifiedCountDashboard({
  if(Boolean(ownCompanyRow)!==inScope(ownCompany)||add(
   ownTeamDetails.reduce((sum,team)=>add(sum,team.count),0),
   ownUnidentifiedCount)!==ownCount)stop();
+ // Only own-company staff details can leave this additional view. Separate
+ // product and individual publication are both required, with the same read
+ // time as the authoritative counts. Do not infer a per-person split from
+ // company-only reports, or disclose an internal/source identifier.
+ if(productMemberPolicy!==null){
+  if(productMemberPolicy.snapshotReadTime!==parsed.readTime)stop();
+  let memberRows=0;
+  const productViews=ownProducts.map(product=>{
+   const members=[];
+   for(const person of rankedPeople){
+    if(person.companyId!==ownCompany||person.reportStatus==="未報告")continue;
+    const matched=person.topProducts.find(p=>p.id===product.id);
+    if(!matched||matched.count===0)continue;
+    members.push({id:person.id,name:label(person.name),count:count(matched.count)});
+    if(++memberRows>10000)stop();
+   }
+   const assignedCount=members.reduce((n,m)=>add(n,m.count),0);
+   if(assignedCount>product.count)stop();
+   const sorted=ordered(members,m=>m.count).map(m=>({
+    rank:m.rank,name:m.name,count:m.count
+   }));
+   return {name:label(product.name),count:count(product.count),assignedCount,
+    unassignedCount:product.count-assignedCount,members:sorted};
+  });
+  if(productViews.reduce((n,p)=>add(n,p.count),0)!==ownCount||
+     productViews.reduce((n,p)=>add(n,p.unassignedCount),0)!==ownUnidentifiedCount)stop();
+  const result={schema:"nico-verified-own-product-members-v1",role:"partner_owner",
+   scope:"own_company",period:"month",range:{start:range.start,end:range.end},
+   readTime:parsed.readTime,unit:"件",products:productViews};
+  auditNoFinancialKeys(result);
+  if(JSON.stringify(result).length>400000)stop();
+  return result;
+ }
  const data={schema:common.schema,period:common.period,range,unit:"件",
   readTime:common.readTime,role:"partner_owner",
   own:{company:parsed.names.get(ownCompany),
