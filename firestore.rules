@@ -1374,6 +1374,16 @@ service cloud.firestore {
     }
 
     match /revenueGoals/{goalId} {
+      function validRevenueWorkDays(data) {
+        return (!data.keys().hasAny(['plannedWorkDays', 'elapsedWorkDays']))
+          || (data.keys().hasAll(['plannedWorkDays', 'elapsedWorkDays'])
+            && ((data.plannedWorkDays == null && data.elapsedWorkDays == null)
+              || (data.plannedWorkDays is int && data.elapsedWorkDays is int
+                && data.plannedWorkDays >= 1 && data.plannedWorkDays <= 31
+                && data.elapsedWorkDays >= 0
+                && data.elapsedWorkDays <= data.plannedWorkDays)));
+      }
+
       allow read: if resource.data.companyId != null
         && sameCompany(resource.data.companyId)
         && !activeSecondaryPartnerContext()
@@ -1391,7 +1401,7 @@ service cloud.firestore {
 
       allow create: if !activeSecondaryPartnerContext()
         && request.resource.data.keys().hasOnly([
-          'companyId', 'teamId', 'month', 'targetRevenue',
+          'companyId', 'teamId', 'month', 'targetRevenue', 'plannedWorkDays', 'elapsedWorkDays',
           'createdAt', 'updatedAt'
         ])
         && request.resource.data.companyId != null
@@ -1406,6 +1416,7 @@ service cloud.firestore {
         && request.resource.data.month.size() == 7
         && request.resource.data.targetRevenue is number
         && request.resource.data.targetRevenue >= 0
+        && validRevenueWorkDays(request.resource.data)
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (
@@ -1428,9 +1439,10 @@ service cloud.firestore {
         && request.resource.data.month == resource.data.month
         && request.resource.data.targetRevenue is number
         && request.resource.data.targetRevenue >= 0
+        && validRevenueWorkDays(request.resource.data)
         && request.resource.data.updatedAt == request.time
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['targetRevenue', 'updatedAt'])
+          .hasOnly(['targetRevenue', 'updatedAt', 'plannedWorkDays', 'elapsedWorkDays'])
         && (
           (
             get(memberPath(resource.data.companyId, request.auth.uid)).data.companyRole == 'owner'
