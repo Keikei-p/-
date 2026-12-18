@@ -48,6 +48,7 @@ export function assertEvidence(pin, planSha, proof) {
 export async function executeCore(pin, planSha, {hosting,journal,verifyEvidence,raw}) {
   const proof=await verifyEvidence();
   assertEvidence(pin,planSha,proof);
+  const evidenceHash=fingerprint(proof);
   const initial=validateSnapshot(pin,await hosting.readSnapshot(),raw);
   need(await hosting.verifyPublicBefore(pin)===true,'PUBLIC_BASELINE_FAILED');
   need(await journal.claimOnce(planSha,proof.ownerApprovalSha256)===true,'CLAIM_UNAVAILABLE');
@@ -71,7 +72,9 @@ export async function executeCore(pin, planSha, {hosting,journal,verifyEvidence,
   need(finalized?.version?.name===created.name&&finalized.version.status==='FINALIZED'&&fingerprint(finalized.version.config)===pin.configSha256&&fingerprint(finalized.files)===pin.nextManifestSha256,'FINALIZED_VERSION_MISMATCH');
   await checkpoint('FINALIZED_NOT_LIVE',created.name);
   await current();
-  assertEvidence(pin,planSha,await verifyEvidence());
+  const finalProof=await verifyEvidence();
+  assertEvidence(pin,planSha,finalProof);
+  need(fingerprint(finalProof)===evidenceHash,'APPROVAL_EVIDENCE_CHANGED');
   need(await hosting.verifyPublicBefore(pin)===true,'PUBLIC_BASELINE_FAILED');
   await checkpoint('BEFORE_PUBLISH',created.name);
   // Last pre-publish read. The live adapter must also serialize Hosting operations.
