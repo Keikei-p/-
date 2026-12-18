@@ -4437,8 +4437,10 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] #partnerManagementTabs{display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerSameAppNavigation>[data-partner-panel="members"]{display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerPanelRankings>.p-inline-card:first-child{display:none!important}
-#appScreen[data-partner-count-only="true"] #partnerPanelDetail>.p-inline-card:first-child{display:block!important}
-#appScreen[data-partner-count-only="true"] #partnerPanelDetail>.p-inline-card:nth-child(2){display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail:not([data-published-detail="true"])>.p-inline-card:first-child{display:block!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail:not([data-published-detail="true"])>.p-inline-card:nth-child(2){display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail[data-published-detail="true"]>.p-inline-card:first-child{display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail[data-published-detail="true"]>.p-inline-card:nth-child(2):not([hidden]){display:block!important}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree>section{margin:10px 0 16px}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree>section>h4{font-size:15px;margin:10px 2px}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree details>div.p-inline-row{margin:7px 2px;padding:10px}
@@ -14915,8 +14917,10 @@ function partnerSameAppSelectPanel(name){
   if(NICO_SAME_APP_JOINT_HTTP_ENABLED===true){
    const oldCard=oldDetail.closest(".p-inline-card");
    if(oldCard)oldCard.hidden=true;
+   pInline("partnerPanelDetail").dataset.publishedDetail="true";
    const published=pInline("partnerSharedDetailTree").closest(".p-inline-card");
    if(published){
+    published.hidden=false;
     const heading=published.querySelector("h3");
     if(heading)heading.textContent="公開済み協力店の班詳細（件数のみ）";
    }
