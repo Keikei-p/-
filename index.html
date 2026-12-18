@@ -4641,6 +4641,10 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
 @media(max-width:760px){#authScreen .auth-wrapper{grid-template-columns:minmax(0,1fr);gap:12px;max-width:520px;padding:18px 15px 28px}#authScreen .nf-brand{text-align:center;padding:4px 0}#authScreen .nf-kicker{font-size:9px}#authScreen .nf-headline{font-size:clamp(29px,8vw,42px);margin:7px 0 4px}#authScreen .nf-headline span{display:inline}#authScreen .nf-headline span+span{margin-left:.23em}#authScreen .nf-japanese{font-size:13px}#authScreen .nf-accent,#authScreen .nf-message,#authScreen .nf-support,#authScreen .nf-graph{display:none}#authScreen .auth-card{padding:23px 21px;border-radius:18px}#authScreen .nf-card-kicker{margin-top:10px}}
 @media(max-width:370px){#authScreen .auth-wrapper{padding:12px 9px 22px}#authScreen .auth-card{padding:17px 15px}}
 @media(prefers-reduced-motion:reduce){#authScreen .nf-graph .nf-curve,#nfLoginFX:before,#nfLoginFX:after,#nfLoginFX .nf-ring,#nfLoginFX .nf-ring:before,#nfLoginFX .nf-ring:after,#nfLoginFX .nf-fx-symbol,#nfLoginFX .nf-fx-center:before{animation:none!important}#nfLoginFX{transition:none!important}}
+/* The detached management dialogs must not survive a suspended financial screen. */
+html[data-nico-resume-lock] body > * {opacity:0!important;pointer-events:none!important}
+html[data-nico-resume-lock] .modal-overlay {display:none!important}
+html[data-nico-resume-lock] body::after {content:"ログイン状態を確認中";position:fixed;inset:0;display:grid;place-items:center;background:#f5f7fb;color:#334155;font-size:16px;z-index:2147483647;pointer-events:auto}
 </style>
 
 </head>
@@ -17105,6 +17109,9 @@ function nicoResumeScope(){
     profile.active,profile.accessKind,profile.memberType,profile.canViewRevenue,profile.canViewUnitPrice,
     profile.canCreateInvite,getEffectiveMasterUid(),getCurrentRevenueScopeStartDate()]);
 }
+function nicoCloseDetachedDialogs(){
+  for(const modal of document.querySelectorAll(".modal-overlay"))modal.style.display="none";
+}
 function nicoClearResume(){
   const ticket=nicoResumeTicket;
   nicoResumeTicket=null;
@@ -17113,6 +17120,8 @@ function nicoClearResume(){
     appScreen.style.setProperty("opacity",ticket.opacity,ticket.opacityPriority);
     appScreen.inert=ticket.appInert;
     authScreen.inert=ticket.authInert;
+    nicoCloseDetachedDialogs();
+    document.documentElement.removeAttribute("data-nico-resume-lock");
   }
 }
 function nicoExpireResume(ticket){
@@ -17151,6 +17160,7 @@ document.addEventListener("visibilitychange", async () => {
     }
     if(appScreen.style.display!=="block"||(!auth.currentUser&&!partnerMainCodeActive()))return;
     const scope=nicoResumeScope();
+    nicoCloseDetachedDialogs();
     appScreen.style.display="none";
     authScreen.style.display="block";
     void stopRealtimeListeners();
@@ -17175,6 +17185,7 @@ document.addEventListener("visibilitychange", async () => {
       opacity:appScreen.style.getPropertyValue("opacity"),opacityPriority:appScreen.style.getPropertyPriority("opacity"),
       appInert:appScreen.inert,authInert:authScreen.inert,resuming:false,expiring:false};
     nicoResumeTicket=ticket;
+    document.documentElement.setAttribute("data-nico-resume-lock","");
     appScreen.style.setProperty("opacity","0","important");
     appScreen.inert=true;
     authScreen.inert=true;
