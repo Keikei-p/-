@@ -1,0 +1,191 @@
+name: NICO UI successor read-only preflight
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/nico-rr006-ui-readonly-preflight.yml'
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Exact confirmation for read-only production metadata checks (not release)
+        required: true
+        type: string
+      candidate:
+        description: Exact reviewed UI candidate SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'nico-factory-hosting' || format('nico-ui-preflight-review-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: false
+
+jobs:
+  verify-transport:
+    if: >-
+      github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.confirmation == 'CONFIRM_NICO_UI_READONLY_PREFLIGHT' &&
+      inputs.candidate == 'f1f7d58425dd58cc5d11bf5c2e4783382ee60746')
+    outputs:
+      manifest_sha: ${{ steps.expected.outputs.manifest_sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify immutable preflight before credential access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          command -v gh >/dev/null
+          file="$RUNNER_TEMP/nico-ui-preflight.mjs"
+          gh api 'repos/Keikei-p/-/issues/comments/7828543401' --jq .body |
+            sed -n '/^NICO_PREFLIGHT_BASE64_BEGIN$/,/^NICO_PREFLIGHT_BASE64_END$/p' |
+            sed '1d;$d' | base64 -d > "$file"
+          test "$(wc -c < "$file")" -eq 8907
+          printf '%s  %s\n' 0596316e55a4b9c7d640a6fc7ba0e5a0bcc4ee66cb06fca02cfa0823ad14b4d4 "$file" | sha256sum -c -
+          node --check "$file"
+          node "$file" --selftest
+          rm -f -- "$file"
+          echo 'IMMUTABLE_PREFLIGHT=PASS; NO_GOOGLE_CREDENTIALS; MOCK_ONLY'
+
+      - name: Reconstruct all 57 expected published asset hashes without Google credentials
+        id: expected
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
+          import {gzipSync} from 'node:zlib';
+          import {appendFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const sha = b => createHash('sha256').update(b).digest('hex');
+          const lockId = '8ed5e8890c5fcbaa086fcffc225ae0e46db63ba5';
+          const old = '243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72';
+          const prefix = 'repos/Keikei-p/-/';
+          const gh = args => execFileSync('gh', args, {stdio:['ignore','pipe','ignore'],maxBuffer:8*1024*1024,timeout:20000});
+          const blob = JSON.parse(gh(['api',prefix+'git/blobs/'+lockId]));
+          const bytes = Buffer.from(blob.content,'base64');
+          assert.equal(blob.sha,lockId);
+          assert.equal(createHash('sha1').update(Buffer.from('blob '+bytes.length+'\0')).update(bytes).digest('hex'),lockId);
+          const lock = JSON.parse(bytes);
+          assert.equal(lock.candidate,old);
+          assert.equal(Object.keys(lock.originalFiles).length,33);
+          assert.equal(Object.keys(lock.sourceAssets).length,25);
+          const files = {...lock.originalFiles};
+          const direct = 'https://asia-northeast1-sales-management-cc116.cloudfunctions.net/getVerifiedJointCountRanking';
+          const route = 'https://nico-factory.web.app/v1/owner-visible-counts';
+          function replaceOnce(s,a,b){assert.equal(s.split(a).length,2);return s.replace(a,b);}
+          for(const [path,expected] of Object.entries(lock.sourceAssets)){
+            assert.match(path,/^\/[A-Za-z0-9_./-]+$/);
+            assert.ok(!path.split('/').includes('..'));
+            assert.equal(Object.hasOwn(files,path),path==='/index.html');
+            const resource=path.slice(1).split('/').map(encodeURIComponent).join('/');
+            const entry=JSON.parse(gh(['api',prefix+'contents/'+resource+'?ref='+old]));
+            assert.equal(entry.type,'file');
+            assert.equal(entry.path,path.slice(1));
+            assert.match(entry.sha,/^[a-f0-9]{40}$/);
+            const assetBlob=JSON.parse(gh(['api',prefix+'git/blobs/'+entry.sha]));
+            assert.equal(assetBlob.sha,entry.sha);
+            assert.equal(assetBlob.encoding,'base64');
+            let asset=Buffer.from(assetBlob.content,'base64');
+            assert.equal(asset.length,entry.size);
+            assert.equal(createHash('sha1').update(Buffer.from('blob '+asset.length+'\0')).update(asset).digest('hex'),entry.sha,'GIT_BLOB_HASH_MISMATCH '+path);
+            assert.equal(sha(asset),expected,'PINNED_SOURCE_MISMATCH '+path);
+            if(path==='/index.html'){
+              let s=asset.toString('utf8');
+              for(const flag of ['NICO_SAME_APP_JOINT_HTTP_ENABLED','NICO_PARTNER_TAB_UI_ENABLED','NICO_PARTNER_TAB_SERVER_GUARD_VERIFIED']) s=replaceOnce(s,'const '+flag+' = false;','const '+flag+' = true;');
+              s=replaceOnce(s,'endpoint:"'+direct+'"','endpoint:"'+route+'"');
+              asset=Buffer.from(s);
+              assert.equal(sha(asset),'5bd7f844b34d61ebefe25ef30ff9b2c0c8fce15d6f84e5441e7a999556087571');
+            }
+            if(path==='/ranking/published-partner-tab-client.mjs') asset=Buffer.from(replaceOnce(asset.toString('utf8'),'const API="'+direct+'";','const API="'+route+'";'));
+            const gzip=gzipSync(asset,{level:9});gzip[9]=255;
+            files[path]=sha(gzip);
+          }
+          assert.equal(Object.keys(files).length,57);
+          for(const value of Object.values(files)) assert.match(value,/^[a-f0-9]{64}$/);
+          const digest=sha(JSON.stringify(Object.fromEntries(Object.keys(files).sort().map(k=>[k,files[k]]))));
+          appendFileSync(process.env.GITHUB_OUTPUT,'manifest_sha='+digest+'\n');
+          console.log('EXPECTED_MANIFEST=PASS; 57 PATHS; 25 PINNED SOURCE ASSETS; NO_GOOGLE_CREDENTIALS');
+          NODE
+
+  read-only:
+    needs: verify-transport
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.confirmation == 'CONFIRM_NICO_UI_READONLY_PREFLIGHT' &&
+      inputs.candidate == 'f1f7d58425dd58cc5d11bf5c2e4783382ee60746'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify immutable preflight before credential access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          command -v gh >/dev/null
+          command -v gcloud >/dev/null
+          file="$RUNNER_TEMP/nico-ui-preflight.mjs"
+          gh api 'repos/Keikei-p/-/issues/comments/7828543401' --jq .body |
+            sed -n '/^NICO_PREFLIGHT_BASE64_BEGIN$/,/^NICO_PREFLIGHT_BASE64_END$/p' |
+            sed '1d;$d' | base64 -d > "$file"
+          test "$(wc -c < "$file")" -eq 8907
+          printf '%s  %s\n' 0596316e55a4b9c7d640a6fc7ba0e5a0bcc4ee66cb06fca02cfa0823ad14b4d4 "$file" | sha256sum -c -
+          node --check "$file"
+          node "$file" --selftest
+          test "$(gh api 'repos/Keikei-p/-/pulls/862' --jq .head.sha)" = 'f1f7d58425dd58cc5d11bf5c2e4783382ee60746'
+          echo IMMUTABLE_PREFLIGHT=PASS
+      - name: Read-only live Hosting comparison using existing ADC
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          EXPECTED_MANIFEST_SHA: ${{ needs.verify-transport.outputs.manifest_sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          file="$RUNNER_TEMP/nico-ui-preflight.mjs"
+          test "$(wc -c < "$file")" -eq 8907
+          printf '%s  %s\n' 0596316e55a4b9c7d640a6fc7ba0e5a0bcc4ee66cb06fca02cfa0823ad14b4d4 "$file" | sha256sum -c -
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || { echo EXISTING_ADC_UNAVAILABLE; exit 1; }
+          secrets_dir="$(mktemp -d "$RUNNER_TEMP/nico-ui-adc.XXXXXX")"
+          trap 'rm -f -- "$secrets_dir/adc.json" "$secrets_dir/result.txt" "$file"; rmdir -- "$secrets_dir"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$secrets_dir/adc.json"
+          unset FIREBASE_SERVICE_ACCOUNT_JSON
+          export GOOGLE_APPLICATION_CREDENTIALS="$secrets_dir/adc.json"
+          gcloud auth application-default print-access-token --quiet >/dev/null 2>&1 || { echo EXISTING_ADC_FAILED; exit 1; }
+          echo EXISTING_ADC=PASS
+          [[ "$EXPECTED_MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
+          node "$file" > "$secrets_dir/result.txt"
+          node --input-type=module - "$secrets_dir/result.txt" <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          const raw=readFileSync(process.argv[2],'utf8');
+          const suffix='\nNICO_UI_PREFLIGHT=PASS; NO_DEPLOY; NO_PRODUCTION_WRITE\n';
+          assert.ok(raw.endsWith(suffix),'PREFLIGHT_RECEIPT_MISSING');
+          const receipt=JSON.parse(raw.slice(0,-suffix.length));
+          assert.equal(receipt.plan.originalManifestSha256,process.env.EXPECTED_MANIFEST_SHA,'FULL_LIVE_MANIFEST_MISMATCH');
+          assert.equal(receipt.plan.files,57);
+          assert.deepEqual(receipt.plan.changed,['/index.html']);
+          assert.equal(receipt.approvedForRelease,false);
+          assert.equal(receipt.productionWrites,0);
+          assert.equal(receipt.deployed,false);
+          console.log(JSON.stringify(receipt,null,2));
+          console.log('FULL_57_ASSET_MANIFEST=PASS');
+          NODE
+          echo 'CLOUD_PREFLIGHT=PASS; NO_DEPLOY; NO_PRODUCTION_WRITE'
