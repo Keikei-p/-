@@ -1,0 +1,88 @@
+name: NICO UI successor exact-plan manual release
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Verify final evidence without writes, or separately authorized publication
+        required: true
+        type: choice
+        options: [verify, publish]
+        default: verify
+      confirmation:
+        description: Exact mode confirmation and plan SHA
+        required: true
+        type: string
+      runner_head:
+        description: Exact independently reviewed PR 864 head
+        required: true
+        type: string
+      owner_comment_id:
+        description: New human Owner approval comment ID
+        required: true
+        type: string
+      owner_body_sha256:
+        description: SHA256 of exact new human Owner approval body
+        required: true
+        type: string
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+concurrency:
+  group: nico-factory-hosting
+  cancel-in-progress: false
+jobs:
+  successor:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.repository == 'Keikei-p/-' && github.actor == 'Keikei-p' &&
+      github.triggering_actor == 'Keikei-p' && github.run_attempt == 1 &&
+      ((inputs.mode == 'verify' && inputs.confirmation == 'VERIFY_NICO_UI_SUCCESSOR db40290e589410dd4ed3253826ef3765a7d7e6e49bf8f35f827f5a48f2569643') ||
+       (inputs.mode == 'publish' && inputs.confirmation == 'PUBLISH_NICO_UI_SUCCESSOR db40290e589410dd4ed3253826ef3765a7d7e6e49bf8f35f827f5a48f2569643'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify exact merged runner before credentials
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_HEAD: ${{ inputs.runner_head }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          pr="$(gh api 'repos/Keikei-p/-/pulls/864')"
+          test "$(jq -r .merged <<< "$pr")" = true
+          test "$(jq -r .head.sha <<< "$pr")" = "$RUNNER_HEAD"
+          test "$(jq -r .merge_commit_sha <<< "$pr")" = "$GITHUB_SHA"
+          test "$(gh api 'repos/Keikei-p/-/git/ref/heads/main' --jq .object.sha)" = "$GITHUB_SHA"
+          node --test tools/hosting/nico-ui-successor-release-core.test.mjs
+      - name: Exact evidence gated successor
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          NICO_MODE: ${{ inputs.mode }}
+          NICO_CONFIRMATION: ${{ inputs.confirmation }}
+          NICO_RUNNER_HEAD: ${{ inputs.runner_head }}
+          NICO_OWNER_COMMENT_ID: ${{ inputs.owner_comment_id }}
+          NICO_OWNER_BODY_SHA256: ${{ inputs.owner_body_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$NICO_OWNER_COMMENT_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$NICO_OWNER_BODY_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON"
+          dir="$(mktemp -d "$RUNNER_TEMP/nico-successor-adc.XXXXXX")"
+          trap 'rm -f -- "$dir/adc.json"; rmdir -- "$dir"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$dir/adc.json"
+          unset FIREBASE_SERVICE_ACCOUNT_JSON
+          export GOOGLE_APPLICATION_CREDENTIALS="$dir/adc.json"
+          node tools/hosting/nico-ui-successor-cli.mjs
