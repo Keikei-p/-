@@ -1,0 +1,32 @@
+name: NICO RR006 successor mobile browser - NO DEPLOY
+on:
+  push:
+    branches:
+      - candidate/rr006-retention-revenue-days-successor-20261218
+    paths:
+      - .github/workflows/nico-rr006-retention-workdays-browser-no-deploy.yml
+permissions:
+  contents: read
+jobs:
+  offline-browser:
+    if: github.ref == 'refs/heads/candidate/rr006-retention-revenue-days-successor-20261218'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run updated retention regressions
+        run: |
+          node --test tests/rr006-retention-revenue-days-successor.test.cjs tests/rr006-revenue-workdays-successor.test.cjs
+      - name: Install isolated browser test runtime
+        run: |
+          npm install --prefix "$RUNNER_TEMP/nico-rr006-browser" --ignore-scripts --no-audit --no-fund --package-lock=false playwright@1.65.1
+          "$RUNNER_TEMP/nico-rr006-browser/node_modules/.bin/playwright" install --with-deps chromium webkit
+      - name: Actual DOM CSS and synthetic resume cases
+        run: |
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/nico-rr006-browser/node_modules/playwright" node tests/rr006-retention-workdays-browser.cjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/nico-rr006-browser/node_modules/playwright" node tests/partner-owner-individual-browser.cjs
