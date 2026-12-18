@@ -21,6 +21,7 @@ jobs:
           node-version: '22'
       - name: Run updated retention regressions
         run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node --test tests/rr006-retention-revenue-days-successor.test.cjs tests/rr006-revenue-workdays-successor.test.cjs
       - name: Install isolated browser test runtime
         run: |
