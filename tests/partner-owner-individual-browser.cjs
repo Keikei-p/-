@@ -46,7 +46,9 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
     partnerInlineData.records=[{...partnerInlineData.records[0],version:2,
      ownerProductCounts:data.ownerProductCounts,ownerProductTotalCount:14}];
     return {data:{saved:true,date:partnerInlineData.date,staffId:'staff',version:2}};};
-   const partnerMainCountRead=async()=>({data:structuredClone(partnerInlineData)});
+   let partnerInlineSessionEpoch=0;const partnerMainDate=()=> "2026-11-02";
+   const buildPartnerUnifiedCountTeamView=snap=>({date:snap.date,companyTotalCount:snap.records.reduce((n,r)=>n+r.totalCount,0),reportedCount:snap.records.length});
+   const partnerMainCountRead=async payload=>({data:payload.date==="2026-11-01"?{...structuredClone(partnerInlineData),date:payload.date}:payload.date==="2026-11-02"?{...structuredClone(partnerInlineData),date:payload.date,records:[]}:structuredClone(partnerInlineData)});
    if(typeof initializePartnerCanonicalRecordControls==="function")initializePartnerCanonicalRecordControls();
   `+source+`
    document.querySelectorAll('body > *').forEach(n=>n.style.display='none');
@@ -62,6 +64,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    pInline('saveRecordButton').addEventListener('click',()=>ownerClicks++);
    appScreen.dataset.partnerCountOnly='true';
    if(getComputedStyle(originalForm).display!=='none')throw Error('Owner form visible before scope mount');
+   pInline('pInlineDate').value=partnerInlineData.date;
    if(!mountPartnerCanonicalNavigation())throw Error('count presentation did not mount');
    if(pInline('recordManagement')!==originalForm||pInline('dashboard')!==originalDashboard||
       pInline('partnerSameAppNavigation')!==originalGrid)throw Error('different presentation roots');
@@ -95,6 +98,12 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
     originalGrid.querySelector('[data-partner-panel="report"]').hidden=false;
    };
   `});
+  assert.match(await page.locator('#dashboard > .dashboard-title').innerText(),/月間ダッシュボード/);
+  assert.equal(await page.locator('#pInlineDashboardMonth').inputValue(),'2026-11');
+  assert.equal(await page.locator('#pInlineMonthCount').innerText(),'—');
+  await page.locator('#pInlineMonthRefresh').click();
+  await page.waitForFunction(()=>document.getElementById('pInlineMonthCount').textContent==='121件');
+  assert.equal(await page.locator('#pInlineMonthWorkDays').innerText(),'1日');
   assert.equal(await page.locator('#pInlineCountFields input[data-owner-product-id]').count(),4);
   assert.equal(await page.locator('#pInlineCountFields .product-input-group--compact .product-plan-grid .product-plan-cell input[data-owner-product-id]').count(),4);
   const text=await page.locator('#pInlineCountFields').innerText();
