@@ -17110,25 +17110,29 @@ function nicoClearResume(){
   nicoResumeTicket=null;
   if(nicoResumeTimer!==null){clearTimeout(nicoResumeTimer);nicoResumeTimer=null;}
   if(ticket){
-    appScreen.style.opacity=ticket.opacity;
+    appScreen.style.setProperty("opacity",ticket.opacity,ticket.opacityPriority);
     appScreen.inert=ticket.appInert;
     authScreen.inert=ticket.authInert;
   }
 }
 function nicoExpireResume(ticket){
-  if(ticket!==nicoResumeTicket)return;
+  if(ticket!==nicoResumeTicket||ticket.expiring)return;
+  ticket.expiring=true;
   appScreen.style.display="none";
   authScreen.style.display="block";
   stopRealtimeListeners();
-  nicoClearResume();
-  void signOut(auth).catch(()=>location.reload());
+  // Do not remove the privacy mask while a stale asynchronous route may
+  // still be running. The original memory-only startup will clear auth.
+  void signOut(auth).then(()=>location.reload(),()=>location.reload());
 }
 onAuthStateChanged(auth, async user=>{
   if(nicoResumeTicket){
+    if(nicoResumeTicket.expiring)return;
     if(user){
-      if(user.uid!==nicoResumeTicket.uid)nicoExpireResume(nicoResumeTicket);
+      if(user!==nicoResumeTicket.user)nicoExpireResume(nicoResumeTicket);
       return;
     }
+    if(nicoResumeTicket.resuming){nicoExpireResume(nicoResumeTicket);return;}
     appScreen.style.display="none";
     nicoClearResume();
   }
@@ -17168,9 +17172,10 @@ document.addEventListener("visibilitychange", async () => {
       return;
     }
     const ticket={uid:user.uid,user,scope,start:Date.now(),mono:performance.now(),
-      opacity:appScreen.style.opacity,appInert:appScreen.inert,authInert:authScreen.inert,resuming:false};
+      opacity:appScreen.style.getPropertyValue("opacity"),opacityPriority:appScreen.style.getPropertyPriority("opacity"),
+      appInert:appScreen.inert,authInert:authScreen.inert,resuming:false,expiring:false};
     nicoResumeTicket=ticket;
-    appScreen.style.opacity="0";
+    appScreen.style.setProperty("opacity","0","important");
     appScreen.inert=true;
     authScreen.inert=true;
     nicoResumeTimer=setTimeout(()=>nicoExpireResume(ticket),300000);
@@ -17179,7 +17184,7 @@ document.addEventListener("visibilitychange", async () => {
   if(document.visibilityState!=="visible"||!nicoResumeTicket)return;
   const ticket=nicoResumeTicket;
   if(ticket.resuming)return;
-  const valid=()=>nicoResumeTicket===ticket&&auth.currentUser===ticket.user&&
+  const valid=()=>nicoResumeTicket===ticket&&!ticket.expiring&&auth.currentUser===ticket.user&&
     document.visibilityState==="visible"&&nicoRetentionValid(ticket,auth.currentUser?.uid,Date.now(),performance.now());
   if(!valid()){nicoExpireResume(ticket);return;}
   ticket.resuming=true;
