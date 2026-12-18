@@ -4641,6 +4641,8 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
 @media(max-width:760px){#authScreen .auth-wrapper{grid-template-columns:minmax(0,1fr);gap:12px;max-width:520px;padding:18px 15px 28px}#authScreen .nf-brand{text-align:center;padding:4px 0}#authScreen .nf-kicker{font-size:9px}#authScreen .nf-headline{font-size:clamp(29px,8vw,42px);margin:7px 0 4px}#authScreen .nf-headline span{display:inline}#authScreen .nf-headline span+span{margin-left:.23em}#authScreen .nf-japanese{font-size:13px}#authScreen .nf-accent,#authScreen .nf-message,#authScreen .nf-support,#authScreen .nf-graph{display:none}#authScreen .auth-card{padding:23px 21px;border-radius:18px}#authScreen .nf-card-kicker{margin-top:10px}}
 @media(max-width:370px){#authScreen .auth-wrapper{padding:12px 9px 22px}#authScreen .auth-card{padding:17px 15px}}
 @media(prefers-reduced-motion:reduce){#authScreen .nf-graph .nf-curve,#nfLoginFX:before,#nfLoginFX:after,#nfLoginFX .nf-ring,#nfLoginFX .nf-ring:before,#nfLoginFX .nf-ring:after,#nfLoginFX .nf-fx-symbol,#nfLoginFX .nf-fx-center:before{animation:none!important}#nfLoginFX{transition:none!important}}
+/* Keep the existing goal editor usable with the extra fields on short phones. */
+#teamGoalModal .modal {max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow-y:auto;overscroll-behavior:contain}
 /* The detached management dialogs must not survive a suspended financial screen. */
 html[data-nico-resume-lock] body > * {opacity:0!important;pointer-events:none!important}
 html[data-nico-resume-lock] .modal-overlay {display:none!important}
