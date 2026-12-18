@@ -4436,7 +4436,8 @@ body.product-reordering .product-list {
    and direct management shortcuts; the existing safe hamburger remains. */
 #appScreen[data-partner-count-only="true"] #partnerManagementTabs{display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerSameAppNavigation>[data-partner-panel="members"]{display:none!important}
-#appScreen[data-partner-count-only="true"] #partnerPanelRankings>.p-inline-card:first-child{display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelRankings[data-published-ranking="true"]>.p-inline-card:has(#pInlineRanking){display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelRankings[data-published-ranking="false"]>#partnerSharedRankingsSection{display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerPanelDetail:not([data-published-detail="true"])>.p-inline-card:first-child{display:block!important}
 #appScreen[data-partner-count-only="true"] #partnerPanelDetail:not([data-published-detail="true"])>.p-inline-card:nth-child(2){display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerPanelDetail[data-published-detail="true"]>.p-inline-card:first-child{display:none!important}
@@ -13954,6 +13955,7 @@ function mountPartnerCanonicalNavigation(){
   }
   // Reuse the original dashboard detail frame. Detach every Owner-only panel
   // before displaying the authenticated count panel. No financial renderer runs.
+  rankPanel.dataset.publishedRanking=String(NICO_SAME_APP_JOINT_HTTP_ENABLED===true);
   for(const {name,node} of rankLayouts){
    node.dataset.partnerRankingLayout=name;node.hidden=true;
    rankPanel.prepend(node);
