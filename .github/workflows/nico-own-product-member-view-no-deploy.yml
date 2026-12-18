@@ -1,0 +1,29 @@
+name: NICO Own Product Member Count View - NO DEPLOY
+on:
+  push:
+    branches:
+      - candidate/rr006-product-member-count-view-20261218
+    paths:
+      - ranking/verified-dual-count-dashboards.mjs
+      - functions-ranking-approvals/ranking/verified-dual-count-dashboards.mjs
+      - tests/verified-dual-count-dashboards.test.mjs
+      - .github/workflows/nico-own-product-member-view-no-deploy.yml
+permissions:
+  contents: read
+jobs:
+  count-projection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify mirror and affected count projection regressions
+        run: |
+          set -euo pipefail
+          cmp ranking/verified-dual-count-dashboards.mjs functions-ranking-approvals/ranking/verified-dual-count-dashboards.mjs
+          node --test tests/verified-dual-count-dashboards.test.mjs
+          echo NO_DEPLOY_NO_LIVE_READ_NO_LIVE_WRITE
