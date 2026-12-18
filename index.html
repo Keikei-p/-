@@ -13588,6 +13588,20 @@ function renderPartnerCanonicalPeriodPanels(){
    partnerMainAppendRow(root,(privateNames.get(id)||"過去の専用商材")+"（社内のみ）",n+"件");
  }
 }
+function partnerCanonicalJointPeriodDate(kind,month,day){
+ if(kind==="month")return typeof month==="string"&&/^20\d\d-(0[1-9]|1[0-2])$/.test(month)?month+"-01":"";
+ if(kind!=="day"&&kind!=="week")return "";
+ return typeof day==="string"?day:"";
+}
+function invalidatePartnerCanonicalJointPeriod(){
+ if(NICO_SAME_APP_JOINT_HTTP_ENABLED!==true)return;
+ for(const [where,statusId,contentId] of [["partner","partnerSharedRankingsStatus","partnerSharedRankingContent"],["partnerDetail","partnerSharedDetailStatus","partnerSharedDetailTree"]]){
+  if(pInline("sharedCountPeriod"+where)?.value!=="month")continue;
+  sharedDailyRankingViewNonce.set(where,(sharedDailyRankingViewNonce.get(where)||0)+1);
+  pInline(contentId)?.replaceChildren();
+  const status=pInline(statusId);if(status)status.textContent="表示月を変更しました。件数を更新してください。";
+ }
+}
 function buildPartnerCanonicalMonthControls(dashboard){
  const select=dashboard.querySelector(":scope > .dashboard-select");
  const originalMonth=select?.querySelector("#dashboardMonth");
@@ -13613,7 +13627,7 @@ function buildPartnerCanonicalMonthControls(dashboard){
  }
  const status=document.createElement("div");status.id="pInlineMonthStatus";status.setAttribute("role","status");status.setAttribute("aria-live","polite");
  status.textContent="月間件数は未取得です。月を選択し、取得してください。";
- input.onchange=()=>invalidatePartnerCanonicalMonth();
+ input.onchange=()=>{invalidatePartnerCanonicalMonth();invalidatePartnerCanonicalJointPeriod();};
  refresh.onclick=()=>void refreshPartnerCanonicalMonth();
  return {toolbar,cards,status};
 }
@@ -14181,6 +14195,7 @@ function installSharedCountFilters(where,anchor,{allowDirect=true}={}){
    const option=document.createElement("option");option.value=value;option.textContent=name;
    select.append(option);
   }
+  if(key==="Period"&&(where==="partner"||where==="partnerDetail"))select.value="month";
   select.addEventListener("change",()=>void loadSharedDailyStandings(where));
   field.append(select);filters.append(field);
  }
@@ -14546,7 +14561,9 @@ async function tryLoadVerifiedSameAppJointCount({where,date,partner,detail,statu
   if(!sharedDailyRankingIsCurrent(where,epoch,seq)||
      partnerInlineIdentity()!==identity||
      (!codeIdentity&&auth.currentUser?.uid!==uid)||
-     date!==pInline("pInlineDate").value||
+     kind!==(pInline("sharedCountPeriod"+where)?.value||"day")||
+     scope!==(pInline("sharedCountScope"+where)?.value||"joint")||
+     date!==partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth")?.value,pInline("pInlineDate").value)||
      tab!==(detail?"detail":partnerSameAppSelectedPanel))return true;
   renderPublishedPartnerCountTab({
    document,root:content,status,payload:published,appendRankRow:appendVerifiedCountRankRow,
@@ -14598,7 +14615,10 @@ async function loadSharedDailyStandings(where,force=false){
   partner?"partnerSharedRankingsStatus":named?"ownerSharedStatus"+named:"ownerSharedRankingsStatus";
  const contentField=detail?(partner?"partnerSharedDetailTree":"ownerSharedDetailTree"):
   partner?"partnerSharedRankingContent":named?"ownerSharedContent"+named:"ownerSharedRankingContent";
- const date=pInline(dateField).value;
+ const kind=pInline("sharedCountPeriod"+where)?.value||"day";
+ const scope=pInline("sharedCountScope"+where)?.value||"joint";
+ const date=partner&&NICO_SAME_APP_JOINT_HTTP_ENABLED===true?
+  partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth")?.value,pInline(dateField).value):pInline(dateField).value;
  const status=pInline(statusField);
  const content=pInline(contentField);
  const uid=auth.currentUser?.uid,epoch=sharedDailyRankingGeneration;
@@ -14620,8 +14640,6 @@ async function loadSharedDailyStandings(where,force=false){
  }
  status.textContent="会社・班・個人・商材の件数を照合しています…";
  try{
-  const kind=pInline("sharedCountPeriod"+where)?.value||"day";
-  const scope=pInline("sharedCountScope"+where)?.value||"joint";
   if(await tryLoadVerifiedSameAppJointCount({
    where,date,partner,detail,status,content,uid,epoch,seq,kind,scope
   }))return;
