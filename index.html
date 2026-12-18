@@ -17325,6 +17325,8 @@ async function loadUserData(
       !userSnap.exists()
     ) {
 
+      // A removed profile is not a new registration during a retained login.
+      if (nicoResumeTicket) throw Error("retention_profile_missing");
       data =
         await createUserDocument(
           user
