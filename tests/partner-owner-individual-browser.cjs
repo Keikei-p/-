@@ -6,6 +6,7 @@ const {KEYS}=require('../functions-partner-workspace/service.cjs');
 const html=readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const section=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i+a.length);assert(i>=0&&j>i,a);return html.slice(i,j);};
 const source=section('let restoreSharedSalesSlots=null;','// Count-only counterpart')+
+ section('function renderPartnerCountAnalysisDrilldown(','function renderPartnerCountOnlyExtras(){')+
  section('let partnerSameAppSelectedPanel=','function partnerInlineStatus(')+
  section('function partnerUsesVerifiedOwnerCatalog(','function renderPartnerPrivateProductCatalog(')+
  section('const PARTNER_NURO_CB_TIERS=','function partnerInlineRender(){')+
@@ -47,7 +48,9 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
      ownerProductCounts:data.ownerProductCounts,ownerProductTotalCount:14}];
     return {data:{saved:true,date:partnerInlineData.date,staffId:'staff',version:2}};};
    let partnerInlineSessionEpoch=0;const partnerMainDate=()=> "2026-11-02";
-   const buildPartnerUnifiedCountTeamView=snap=>({date:snap.date,companyTotalCount:snap.records.reduce((n,r)=>n+r.totalCount,0),reportedCount:snap.records.length});
+   const partnerMainAppendRow=(root,label,value)=>{const row=document.createElement('div');row.textContent=label+' '+value;root.append(row);};
+   const projectPartnerDayDisplayCounts=snap=>snap;
+   const buildPartnerUnifiedCountTeamView=snap=>({date:snap.date,companyName:snap.companyName,activeInputCategories:snap.enabledCategories,companyTotalCount:snap.records.reduce((n,r)=>n+r.totalCount,0),reportedCount:snap.records.length,historicalUnassigned:[],teamDetails:[{id:'team',name:'検証班',active:true,unverified:false,members:snap.records.map(r=>({id:r.staffId,name:'架空担当',reported:true,count:r.totalCount,counts:Object.fromEntries(snap.enabledCategories.map(k=>[k,r.counts[k]]))}))}]});
    const partnerMainCountRead=async payload=>({data:payload.date==="2026-11-01"?{...structuredClone(partnerInlineData),date:payload.date}:payload.date==="2026-11-02"?{...structuredClone(partnerInlineData),date:payload.date,records:[]}:structuredClone(partnerInlineData)});
    if(typeof initializePartnerCanonicalRecordControls==="function")initializePartnerCanonicalRecordControls();
   `+source+`
@@ -93,6 +96,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    };
    pInline('pInlineStaff').replaceChildren(new Option('架空担当','staff'));pInline('pInlineStaff').value='staff';
    pInline('pInlineDate').value=partnerInlineData.date;partnerInlineRenderCounts();
+   window.__publishProducts=()=>{partnerPublishedTabIds=new Set(['products']);originalGrid.querySelector('[data-partner-panel="products"]').hidden=false;};
    window.__publishReport=()=>{
     partnerPublishedTabIds=new Set(['report']);
     originalGrid.querySelector('[data-partner-panel="report"]').hidden=false;
@@ -104,6 +108,16 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   await page.locator('#pInlineMonthRefresh').click();
   await page.waitForFunction(()=>document.getElementById('pInlineMonthCount').textContent==='121件');
   assert.equal(await page.locator('#pInlineMonthWorkDays').innerText(),'1日');
+  const products=page.locator('#dashboard button[data-partner-panel="products"]');
+  assert.equal(await products.isVisible(),false);
+  await page.evaluate(()=>window.__publishProducts());
+  await products.click();
+  assert.match(await page.locator('#pPartnerProductSummary').innerText(),/SB光・AIR 35件/);
+  assert.match(await page.locator('#pPartnerProductSummary').innerText(),/つばさ・HTB 86件/);
+  await page.locator('#partnerPeriodControls-products').getByRole('button',{name:'選択日',exact:true}).click();
+  assert.match(await page.locator('#partnerPeriodControls-products').innerText(),/2026-11-24/);
+  await page.locator('#partnerPeriodControls-products').getByRole('button',{name:'月間',exact:true}).click();
+  await products.click();
   assert.equal(await page.locator('#pInlineCountFields input[data-owner-product-id]').count(),4);
   assert.equal(await page.locator('#pInlineCountFields .product-input-group--compact .product-plan-grid .product-plan-cell input[data-owner-product-id]').count(),4);
   const text=await page.locator('#pInlineCountFields').innerText();
