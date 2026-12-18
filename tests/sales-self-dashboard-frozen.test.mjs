@@ -40,8 +40,27 @@ test("the original internal finance, dashboard and all ranking renderers are byt
   ["function renderDashboard() {","</script>"]
  ];
  for(const [start,end] of regions){
-  assert.equal(exactlyBetween(current,start,end),exactlyBetween(original,start,end),
-   "Original main app renderer/finance must remain unchanged: "+start);
+  // Exact new role-dispatch guards only; all internal renderer bodies remain frozen.
+  let guarded=exactlyBetween(current,start,end);
+  const headers=[
+   "function applyRevenueVisibility() {",
+   "function renderDashboard() {",
+   "function updateRecordMemberOptions() {",
+   "async function prepareRecordInputs() {",
+   "function prepareProductInputList(\n  existingResults = null\n) {",
+   "function showRecordCorrectionTeam(record) {",
+   "function updateRecordTotals() {",
+   "async function loadExistingRecordIntoForm() {",
+   "function startRealtimeListeners() {"
+  ];
+  for(const header of headers){
+   if(!guarded.includes(header))continue;
+   const exact=header+'\n  if(appScreen.dataset.partnerCountOnly==="true")return;';
+   assert.equal(guarded.split(exact).length,2,"Exact role guard required: "+header);
+   guarded=guarded.replace(exact,header);
+  }
+  assert.equal(guarded,exactlyBetween(original,start,end),
+   "Original internal renderer body changed beyond exact role guard: "+start);
  }
 });
 test("partners use a separate count-only backend under the SAME main app, not the internal finance writer",()=>{
@@ -58,12 +77,17 @@ test("partners use a separate count-only backend under the SAME main app, not th
   "company-code routing is only a read-only count UI bootstrap");
 });
 
-test("the partner adapter remounts the original form and dashboard without cloning the internal UI",()=>{
+test("partner presentation uses original live DOM and denies internal event handlers",()=>{
  const code=exactlyBetween(current,"function mountPartnerCanonicalNavigation(){","// Count-only counterpart");
- assert.match(code,/const form=pInline\("recordManagement"\), dashboard=pInline\("dashboard"\)/);
- assert.match(code,/form\.replaceChildren\(/);
- assert.match(code,/dashboard\.replaceChildren\(/);
- assert.match(code,/totals\.replaceChildren\(countGroup\)/);
+ assert.match(code,/const form=pInline\("recordManagement"\),dashboard=pInline\("dashboard"\)/);
+ assert.match(code,/canonical:pInline\(a\),adapter:pInline\(b\)/);
+ assert.match(code,/canonical\.id=b/);
+ assert.match(code,/financeCount\.remove\(\)/);
+ assert.match(code,/financeMonth\.remove\(\)/);
+ assert.match(code,/detailShell\.replaceChildren\(details\)/);
+ assert.match(code,/appScreen\.addEventListener\("click",capture,true\)/);
+ assert.match(code,/event\.stopImmediatePropagation\(\)/);
+ assert.match(code,/if\(legacyInternalPresentationEntered\)return false/);
  assert.match(code,/appScreen\.dataset\.sharedSalesMounted="true"/);
- assert.doesNotMatch(code,/cloneNode|innerHTML|recordTotalRevenue/);
+ assert.doesNotMatch(code,/cloneNode|innerHTML|createElement\("select"\)/);
 });

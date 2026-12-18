@@ -35,16 +35,20 @@ jobs:
       - name: Count-only historical invariants
         run: node --test tests/partner-unified-count-team-view.test.mjs
       - name: Compare original count save and self finance logic with main
-        if: github.head_ref != 'integration/sales-shared-screen-eight-tabs-20261119' && !(github.head_ref == 'fix/shared-count-catalog-no-owner-on' && github.base_ref == 'integration/sales-shared-screen-eight-tabs-20261119') && !(github.head_ref == 'fix/rr006-canonical-count-ui-20261218' && github.base_ref == 'fix/shared-count-catalog-no-owner-on')
+        if: github.head_ref != 'integration/sales-shared-screen-eight-tabs-20261119' && !(github.head_ref == 'fix/shared-count-catalog-no-owner-on' && github.base_ref == 'integration/sales-shared-screen-eight-tabs-20261119') && !(github.head_ref == 'fix/rr006-canonical-count-ui-20261218' && github.base_ref == 'fix/shared-count-catalog-no-owner-on') && !(github.head_ref == 'candidate/rr006-true-shared-ui-20261218' && github.base_ref == 'fix/rr006-canonical-count-ui-20261218')
         run: |
           git fetch --no-tags --depth=1 origin main
           node scripts/ci/verify-partner-unified-count-details.cjs
       - name: Exact published source preservation for RR006 UI-only successor
-        if: github.head_ref == 'fix/rr006-canonical-count-ui-20261218' && github.base_ref == 'fix/shared-count-catalog-no-owner-on'
+        if: (github.head_ref == 'fix/rr006-canonical-count-ui-20261218' && github.base_ref == 'fix/shared-count-catalog-no-owner-on') || (github.head_ref == 'candidate/rr006-true-shared-ui-20261218' && github.base_ref == 'fix/rr006-canonical-count-ui-20261218')
         env:
           PUBLISHED_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          test "$PUBLISHED_BASE" = 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72
+          if [ "${{ github.head_ref }}" = 'candidate/rr006-true-shared-ui-20261218' ]; then
+            test "$PUBLISHED_BASE" = f1f7d58425dd58cc5d11bf5c2e4783382ee60746
+          else
+            test "$PUBLISHED_BASE" = 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72
+          fi
           node --test tests/rr006-published-ui-delta.test.cjs
           node --test tests/sales-self-dashboard-frozen.test.mjs
       - name: Compare the stacked candidate with the previously verified input and readback

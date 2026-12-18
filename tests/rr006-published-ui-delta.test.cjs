@@ -9,7 +9,7 @@ const BASE="243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72";
 const BASE_INDEX="e1da88b1159338830150d7d2c94331f6c660d5a9";
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:8*1024*1024});
 function checkDelta(baseText,candidateText,changed) {
-  const allowed=new Set(["index.html","tests/partner-owner-individual-browser.cjs","tests/rr006-published-ui-delta.test.cjs",".github/workflows/nico-partner-unified-count-details-no-deploy.yml",".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"]);
+  const allowed=new Set(["index.html","tests/partner-owner-individual-browser.cjs","tests/rr006-published-ui-delta.test.cjs","tests/sales-self-dashboard-frozen.test.mjs",".github/workflows/nico-partner-unified-count-details-no-deploy.yml",".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"]);
   const section=(text,a,b)=>{const start=text.indexOf(a),end=text.indexOf(b,start+a.length);if(start<0||end<=start||text.indexOf(a,start+a.length)>=0)throw Error("Missing or ambiguous protected source anchor: "+a);return text.slice(start,end);};
   const protectedRanges=[
     ["partner submission and verified readback",'pInline("pInlineSave").onclick=()=>partnerInlineRun(async()=>{','// Hub Owner-only partner count correction.'],
@@ -101,13 +101,21 @@ test("joint month selection follows the canonical month and invalidates stale in
  assert.equal(ctx.partnerCanonicalJointPeriodDate("week","2026-11","2026-12-18"),"2026-12-18");
  assert.equal(ctx.partnerCanonicalJointPeriodDate("month","2026-13","2026-12-18"),"");
  assert.equal(ctx.partnerCanonicalJointPeriodDate("year","2026-11","2026-12-18"),"");
- ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);assert.equal(nonce.get("partnerDetail"),7);assert.equal(nodes.partnerSharedRankingContent.cleared,true);
+ ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);assert.equal(nonce.get("partnerDetail"),8);assert.equal(nodes.partnerSharedRankingContent.cleared,true);
  ctx.NICO_SAME_APP_JOINT_HTTP_ENABLED=false;ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);
  const i=html.indexOf("async function loadSharedDailyStandings("),j=html.indexOf('pInline("partnerSharedRankingsRefresh").onclick=',i);
  const loadSource=html.slice(i,j);let calls=[];
  const load=vm.runInNewContext("("+loadSource+")",{NICO_SAME_APP_JOINT_HTTP_ENABLED:true,pInline:id=>nodes[id],auth:{currentUser:{uid:"p"}},getTodayString:()=>"2026-12-18",partnerCanonicalJointPeriodDate:ctx.partnerCanonicalJointPeriodDate,sharedDailyRankingGeneration:0,sharedDailyRankingViewNonce:nonce,tryLoadVerifiedSameAppJointCount:async args=>{calls.push(args);return true;}});
  await load("partner");assert.equal(calls[0].date,"2026-11-01");assert.equal(calls[0].kind,"month");
- nodes.sharedCountPeriodpartner.value="day";await load("partner");assert.equal(calls[1].date,"2026-12-18");assert.equal(calls[1].kind,"day");
+ nodes.sharedCountPeriodpartner.value="day";nodes.sharedCountScopepartner={value:"partner"};
+ await load("partner");assert.equal(calls[1].date,"2026-11-01");assert.equal(calls[1].kind,"month");assert.equal(calls[1].scope,"joint");
+ nodes.pInlineDashboardMonth.value="2026-12";await load("partner");
+ assert.equal(calls[2].date,"2026-12-01");assert.equal(calls[2].kind,"month");
+ const reload=[];
+ nodes.partnerSameAppDashboardDetails={hidden:false};ctx.partnerSameAppSelectedPanel="individual";
+ ctx.partnerPublishedTabAllowed=()=>true;ctx.loadSharedDailyStandings=where=>reload.push(where);
+ ctx.NICO_SAME_APP_JOINT_HTTP_ENABLED=true;ctx.invalidatePartnerCanonicalJointPeriod();assert.deepEqual(reload,["partner"]);
+ ctx.partnerPublishedTabAllowed=()=>false;ctx.invalidatePartnerCanonicalJointPeriod();assert.deepEqual(reload,["partner"]);
 });
 
 // Materialize exactly the already-approved RR006 Hosting transforms; no network or deploy.
