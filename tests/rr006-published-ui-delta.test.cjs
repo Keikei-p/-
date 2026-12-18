@@ -105,7 +105,7 @@ test("joint month selection follows the canonical month and invalidates stale in
  ctx.NICO_SAME_APP_JOINT_HTTP_ENABLED=false;ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);
  const i=html.indexOf("async function loadSharedDailyStandings("),j=html.indexOf('pInline("partnerSharedRankingsRefresh").onclick=',i);
  const loadSource=html.slice(i,j);let calls=[];
- const load=vm.runInNewContext("("+loadSource+")",{NICO_SAME_APP_JOINT_HTTP_ENABLED:true,pInline:id=>nodes[id],auth:{currentUser:{uid:"p"}},getTodayString:()=>"2026-12-18",partnerCanonicalJointPeriodDate,sharedDailyRankingGeneration:0,sharedDailyRankingViewNonce:nonce,tryLoadVerifiedSameAppJointCount:async args=>{calls.push(args);return true;}});
+ const load=vm.runInNewContext("("+loadSource+")",{NICO_SAME_APP_JOINT_HTTP_ENABLED:true,pInline:id=>nodes[id],auth:{currentUser:{uid:"p"}},getTodayString:()=>"2026-12-18",partnerCanonicalJointPeriodDate:ctx.partnerCanonicalJointPeriodDate,sharedDailyRankingGeneration:0,sharedDailyRankingViewNonce:nonce,tryLoadVerifiedSameAppJointCount:async args=>{calls.push(args);return true;}});
  await load("partner");assert.equal(calls[0].date,"2026-11-01");assert.equal(calls[0].kind,"month");
  nodes.sharedCountPeriodpartner.value="day";await load("partner");assert.equal(calls[1].date,"2026-12-18");assert.equal(calls[1].kind,"day");
 });
