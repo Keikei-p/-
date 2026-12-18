@@ -7,6 +7,9 @@ const html=readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const section=(a,b)=>{const i=html.indexOf(a),j=html.indexOf(b,i+a.length);assert(i>=0&&j>i,a);return html.slice(i,j);};
 const source=section('let restoreSharedSalesSlots=null;','// Count-only counterpart')+
  section('function renderPartnerCountAnalysisDrilldown(','function renderPartnerCountOnlyExtras(){')+
+ section('function appendVerifiedCountRankRow(','function appendSharedRankingRows(')+
+ section('function renderPartnerCountTeamCard(','// Partner\'s ')+
+ section('function renderPartnerRankingOnlyPanel(){','\nlet partnerSameAppSelectedPanel=')+
  section('let partnerSameAppSelectedPanel=','function partnerInlineStatus(')+
  section('function partnerUsesVerifiedOwnerCatalog(','function renderPartnerPrivateProductCatalog(')+
  section('const PARTNER_NURO_CB_TIERS=','function partnerInlineRender(){')+
@@ -21,7 +24,8 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   await page.addScriptTag({content:`
    const pInline=id=>document.getElementById(id);
    const appScreen=pInline('appScreen');
-   const NICO_PARTNER_TAB_UI_ENABLED=true;
+   const NICO_PARTNER_TAB_UI_ENABLED=true,NICO_SAME_APP_JOINT_HTTP_ENABLED=false;
+   const partnerMainCodeActive=()=>false,loadSharedDailyStandings=async()=>{};
    let partnerPublishedTabIds=null,partnerInlineBusy=false;
    const partnerPublishedTabAllowed=name=>name==='record'||partnerPublishedTabIds?.has(name);
    const partnerOptionalPublicationProtectionActive=()=>true;
@@ -96,6 +100,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    };
    pInline('pInlineStaff').replaceChildren(new Option('架空担当','staff'));pInline('pInlineStaff').value='staff';
    pInline('pInlineDate').value=partnerInlineData.date;partnerInlineRenderCounts();
+   window.__publishRankDetail=()=>{partnerPublishedTabIds=new Set(['individual','product','team','detail']);for(const key of partnerPublishedTabIds)originalGrid.querySelector('[data-partner-panel="'+key+'"]').hidden=false;};
    window.__publishProducts=()=>{partnerPublishedTabIds=new Set(['products']);originalGrid.querySelector('[data-partner-panel="products"]').hidden=false;};
    window.__publishReport=()=>{
     partnerPublishedTabIds=new Set(['report']);
@@ -118,6 +123,18 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   assert.match(await page.locator('#partnerPeriodControls-products').innerText(),/2026-11-24/);
   await page.locator('#partnerPeriodControls-products').getByRole('button',{name:'月間',exact:true}).click();
   await products.click();
+  await page.evaluate(()=>window.__publishRankDetail());
+  for(const tab of ['individual','product','team']){
+   const button=page.locator('#dashboard button[data-partner-panel="'+tab+'"]');await button.click();
+   assert.match(await page.locator('#partnerMonth-rank').innerText(),tab==='product'?/86件/:/121件/);
+   assert.equal(await page.locator('#pInlineRanking').isVisible(),false);
+   await button.click();
+  }
+  const detail=page.locator('#dashboard button[data-partner-panel="detail"]');
+  await detail.click();assert.match(await page.locator('#partnerMonth-detail').innerText(),/121件/);
+  await page.locator('#partnerMonth-detail summary').click();
+  assert.match(await page.locator('#partnerMonth-detail').innerText(),/架空担当/);
+  await detail.click();
   assert.equal(await page.locator('#pInlineCountFields input[data-owner-product-id]').count(),4);
   assert.equal(await page.locator('#pInlineCountFields .product-input-group--compact .product-plan-grid .product-plan-cell input[data-owner-product-id]').count(),4);
   const text=await page.locator('#pInlineCountFields').innerText();
