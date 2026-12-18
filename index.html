@@ -5112,24 +5112,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
       <div id="pInlinePrivateProductList" class="p-inline-list"></div>
     </div>
   </section>
-  <div id="partnerRecordControls">
-    <label for="pInlineRecordDate">日付</label>
-    <input id="pInlineRecordDate" type="date">
-    <label for="pInlineStaff">担当者</label>
-    <select id="pInlineStaff"></select>
-    <div class="form-group"><label for="pInlineWorkingTeam">この日の稼働班</label>
-      <select id="pInlineWorkingTeam" aria-label="この日の稼働班"></select>
-      <small class="p-inline-muted">初回登録時のみ選択できます。過去の所属班・実績は変更しません。</small></div>
-    <div class="form-group"><label for="pInlineWorkLocation">現場場所</label>
-      <input id="pInlineWorkLocation" type="text" maxlength="100" autocomplete="off" placeholder="例：○○市 ○○店"></div>
-    <div id="pInlineCountFields" class="product-input-list" aria-label="商材ごとの件数入力・2列表示"></div>
-    <p id="pInlineEntryTotals" class="record-total-value" aria-live="polite">共有商材 0件｜協力店専用 0件</p>
-    <button id="pInlineSave" class="record-save-button" type="button">実績を一括登録</button>
-    <button id="pInlineZero" class="record-clear-button" type="button" style="margin-left:8px;">実績なし（0件報告）</button>
-    <button id="pInlineClear" class="record-clear-button" type="button">入力をクリア</button>
-    <span id="pInlineVersion" class="p-inline-muted"></span>
-    <p id="pInlineSaveStatus" class="p-inline-muted" role="status" aria-live="polite"></p>
-  </div>
+  <div id="partnerRecordControls"><div id="pInlineCountFields"></div></div>
   <section id="partnerPanelRankings" data-partner-view="ranking" hidden>
     <div class="p-inline-card"><h3 id="partnerRankingHeading">🏆 ランキング（件数のみ）</h3><div id="pInlineRanking" class="p-inline-list"></div></div>
     <div class="p-inline-card" id="partnerSharedRankingsSection">
@@ -13241,6 +13224,7 @@ copyInviteButton.onclick =
 // NICO partner: same Firebase email sign-in, same URL, isolated COUNT-ONLY API.
 // Never read products/records/revenueGoals in this branch. Server checks scope.
 const pInline=id=>document.getElementById(id);
+initializePartnerCanonicalRecordControls();
 let partnerInlineData=null,partnerInlineWorkspaceCompany="",partnerInlineNonce=0;
 // Incremented whenever a count-only identity/workspace is reset.
 let partnerInlineSessionEpoch=0;
@@ -13407,6 +13391,72 @@ function resetPartnerInline(){
  pInline("partnerInviteAtMain").hidden=true;
 }
 let restoreSharedSalesSlots=null;
+function initializePartnerCanonicalRecordControls(doc=document){
+ const root=doc.getElementById("partnerRecordControls");
+ const form=doc.getElementById("recordManagement");
+ if(!root||!form)throw Error("canonical_record_template_missing");
+ if(root.dataset.canonicalRecordControls==="true")return;
+ // Only the presentation of the static self form is shared. Never copy
+ // owner values, options, data attributes, financial fields or listeners.
+ const source=(id,tag)=>{
+  const node=doc.getElementById(id);
+  if(!node||!form.contains(node)||node.tagName!==tag.toUpperCase())
+   throw Error("canonical_record_control_missing:"+id);
+  return node;
+ };
+ const control=(selfId,partnerId,tag,attrs=[])=>{
+  const original=source(selfId,tag),node=doc.createElement(tag);
+  node.id=partnerId;node.className=original.className;
+  for(const name of attrs){
+   const value=original.getAttribute(name);
+   if(value!==null)node.setAttribute(name,value);
+  }
+  return node;
+ };
+ const field=(selfId,partnerId,tag,expected,attrs=[])=>{
+  const original=form.querySelector('label[for="'+selfId+'"]');
+  if(!original||original.textContent.trim()!==expected)
+   throw Error("canonical_record_label_missing:"+selfId);
+  const label=doc.createElement("label");
+  label.htmlFor=partnerId;label.textContent=expected;
+  const node=control(selfId,partnerId,tag,attrs);
+  if(tag==="select")node.replaceChildren();
+  return [label,node];
+ };
+ const button=(selfId,partnerId,expected)=>{
+  const original=source(selfId,"button");
+  if(original.textContent.trim()!==expected)
+   throw Error("canonical_record_button_missing:"+selfId);
+  const node=control(selfId,partnerId,"button");
+  node.type="button";node.textContent=expected;
+  if(selfId==="noResultButton")node.style.marginLeft="8px";
+  return node;
+ };
+ const date=field("recordDate","pInlineRecordDate","input","日付",["type"]);
+ const staff=field("recordMember","pInlineStaff","select","担当者");
+ const teamField=field("recordCorrectionTeam","pInlineWorkingTeam","select","この日の稼働班");
+ teamField[1].setAttribute("aria-label","この日の稼働班");
+ const team=doc.createElement("div");team.className="form-group";
+ const help=doc.createElement("small");help.className="p-inline-muted";
+ help.textContent="初回登録時のみ選択できます。過去の所属班・実績は変更しません。";
+ team.append(...teamField,help);
+ const locationField=field("recordLocation","pInlineWorkLocation","input","現場場所",
+  ["type","maxlength","autocomplete","placeholder"]);
+ const location=doc.createElement("div");location.className="form-group";location.append(...locationField);
+ const products=control("productInputList","pInlineCountFields","div");
+ products.setAttribute("aria-label","商材ごとの件数入力・2列表示");
+ const total=control("recordTotalCount","pInlineEntryTotals","div");
+ total.textContent="共有商材 0件｜協力店専用 0件";total.setAttribute("aria-live","polite");
+ const save=button("saveRecordButton","pInlineSave","実績を一括登録");
+ save.disabled=true;
+ const zero=button("noResultButton","pInlineZero","実績なし（0件報告）");
+ const clear=button("clearRecordButton","pInlineClear","入力をクリア");
+ const version=doc.createElement("span");version.id="pInlineVersion";version.className="p-inline-muted";
+ const status=control("recordSaveStatus","pInlineSaveStatus","div");
+ status.className="p-inline-muted";status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+ root.replaceChildren(...date,...staff,team,location,products,total,save,zero,clear,version,status);
+ root.dataset.canonicalRecordControls="true";
+}
 function restoreSharedSalesPresentation(){
  if(!restoreSharedSalesSlots)return;
  delete appScreen.dataset.sharedSalesMounted;
