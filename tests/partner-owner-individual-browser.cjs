@@ -47,6 +47,7 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
      ownerProductCounts:data.ownerProductCounts,ownerProductTotalCount:14}];
     return {data:{saved:true,date:partnerInlineData.date,staffId:'staff',version:2}};};
    const partnerMainCountRead=async()=>({data:structuredClone(partnerInlineData)});
+   if(typeof initializePartnerCanonicalRecordControls==="function")initializePartnerCanonicalRecordControls();
   `+source+`
    document.querySelectorAll('body > *').forEach(n=>n.style.display='none');
    for(let node=appScreen;node&&node!==document.body;node=node.parentElement)node.style.display='block';
@@ -67,6 +68,12 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
    if(pInline('recordTotalRevenue')||pInline('salesAnalysisToggle')||pInline('productInputList')||
       pInline('dashboardDetailArea')||pInline('saveRecordButton'))throw Error('Owner-only content connected');
    if(!pInline('pInlineCountFields').closest('#recordManagement'))throw Error('duplicate input layout');
+   if(typeof initializePartnerCanonicalRecordControls==="function"){
+    if(pInline('pInlineCountFields').tagName!=='DIV'||pInline('pInlineEntryTotals').tagName!=='DIV'||pInline('pInlineSaveStatus').tagName!=='DIV')throw Error('record template mismatch');
+    if(pInline('pInlineWorkLocation').getAttribute('maxlength')!=='100'||pInline('pInlineWorkLocation').type!=='text')throw Error('record location template mismatch');
+    if(pInline('pInlineSave').className!=='record-save-button'||pInline('pInlineZero').className!=='record-clear-button'||pInline('pInlineClear').className!=='record-clear-button')throw Error('record button template mismatch');
+    if(pInline('partnerRecordControls').querySelector('input,select,button'))throw Error('separate partner input form remains');
+   }
    const partnerCards=[...originalGrid.querySelectorAll(":scope > .dashboard-app-button")];
    if(JSON.stringify(partnerCards.map(b=>b.dataset.partnerPanel))!==JSON.stringify(canonicalOrder.map(id=>expectedPanels[id])))throw Error('canonical dashboard order mismatch');
    if(partnerCards.some(b=>b.id||b.children.length!==3||b.querySelector('.dashboard-app-meta').textContent.includes('売上')))throw Error('unsafe dashboard card');
