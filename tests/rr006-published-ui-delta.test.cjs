@@ -109,3 +109,49 @@ test("joint month selection follows the canonical month and invalidates stale in
  await load("partner");assert.equal(calls[0].date,"2026-11-01");assert.equal(calls[0].kind,"month");
  nodes.sharedCountPeriodpartner.value="day";await load("partner");assert.equal(calls[1].date,"2026-12-18");assert.equal(calls[1].kind,"day");
 });
+
+// Materialize exactly the already-approved RR006 Hosting transforms; no network or deploy.
+test("release materialization changes only index.html of the 25 reviewed overlay assets",()=>{
+ const {createHash}=require("node:crypto");
+ const {spawnSync}=require("node:child_process");
+ const release="75d3abc783a44224af51af80abe921a35377f5f0";
+ const lock=JSON.parse(git("show",release+":tools/hosting/nico-release-003-lock.json"));
+ const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
+ assert.equal(lock.candidate,BASE);
+ assert.equal(lock.baselineVersion,"sites/nico-factory/versions/5bcb1cbd823f82c3");
+ assert.equal(Object.keys(lock.sourceAssets).length,25);
+ assert.equal(Object.keys(lock.originalFiles).length,33);
+ assert.equal(lock.sourceAssets["/index.html"],"64c15396954165938df81c8fa390cd1b8c4452b37dacac922ce16182d2f51f11");
+ const flags=["NICO_SAME_APP_JOINT_HTTP_ENABLED","NICO_PARTNER_TAB_UI_ENABLED","NICO_PARTNER_TAB_SERVER_GUARD_VERIFIED"];
+ const direct="https://asia-northeast1-sales-management-cc116.cloudfunctions.net/getVerifiedJointCountRanking",sameOrigin="https://nico-factory.web.app/v1/owner-visible-counts";
+ const once=(text,from,to)=>{assert.equal(text.split(from).length,2,from);return text.replace(from,to);};
+ const materialize=(name,bytes)=>{
+  if(name==="/index.html"){
+   let html=bytes.toString("utf8");
+   for(const flag of flags)html=once(html,"const "+flag+" = false;","const "+flag+" = true;");
+   return Buffer.from(once(html,'endpoint:"'+direct+'"','endpoint:"'+sameOrigin+'"'));
+  }
+  if(name==="/ranking/published-partner-tab-client.mjs")return Buffer.from(once(bytes.toString("utf8"),'const API="'+direct+'";','const API="'+sameOrigin+'";'));
+  return bytes;
+ };
+ const changes=[];
+ for(const [name,hash] of Object.entries(lock.sourceAssets)){
+  const path=name.slice(1);
+  const old=execFileSync("git",["show",BASE+":"+path],{maxBuffer:8*1024*1024});
+  const next=execFileSync("git",["show","HEAD:"+path],{maxBuffer:8*1024*1024});
+  assert.equal(sha(old),hash,"pinned published source "+name);
+  const previous=materialize(name,old),candidate=materialize(name,next);
+  if(!previous.equals(candidate))changes.push({path:name,previousSha256:sha(previous),candidateSha256:sha(candidate),bytes:candidate.length});
+  if(name==="/index.html"){
+   const html=candidate.toString("utf8");
+   for(const flag of flags)assert(html.includes("const "+flag+" = true;"));
+   assert(html.includes('endpoint:"'+sameOrigin+'"'));
+   const module=html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+   assert(module);
+   const check=spawnSync(process.execPath,["--input-type=module","--check"],{input:module,encoding:"utf8",maxBuffer:8*1024*1024});
+   assert.equal(check.status,0,check.stderr);
+  }
+ }
+ assert.deepEqual(changes.map(x=>x.path),["/index.html"]);
+ console.log(JSON.stringify({expectedLiveVersion:"sites/nico-factory/versions/33f6d773642293d3",candidate:git("rev-parse","HEAD").trim(),overlayAssets:25,changedPublicAssets:changes,liveManifestVerified:false,releaseApproved:false,deploy:false}));
+});
