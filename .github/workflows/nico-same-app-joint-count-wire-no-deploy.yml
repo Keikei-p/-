@@ -227,6 +227,10 @@ jobs:
                    process.env.GITHUB_BASE_REF==="fix/shared-count-catalog-no-owner-on"){
            assert.equal(ref,"243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72");
            assert.equal(next,prev,"UI-only successor must not modify ranking Functions");
+          }else if(process.env.GITHUB_HEAD_REF==="candidate/rr006-true-shared-ui-20261218"&&
+                   process.env.GITHUB_BASE_REF==="fix/rr006-canonical-count-ui-20261218"){
+           assert.equal(ref,"f1f7d58425dd58cc5d11bf5c2e4783382ee60746");
+           assert.equal(next,prev,"Shared-DOM UI successor must preserve ranking Functions exactly");
           }else assert.equal(strip(same),strip(prev));
           const source=[
            "ranking/same-app-joint-count-projection.mjs",
