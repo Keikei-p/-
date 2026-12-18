@@ -64,7 +64,7 @@ test("monthly dashboard aggregates only verified day snapshots; no partial resul
 // Reuse the verified DAY projection, not the raw editable ledger.
 test("monthly detail preserves historical attribution and rejects incomplete day projections",async()=>{
  const vm=require("node:vm"),html=fs.readFileSync("index.html","utf8");
- const a=html.indexOf("function buildPartnerCanonicalMonthDisplay("),b=html.indexOf("function renderPartnerCanonicalPeriodPanels(",a);
+ const a=html.indexOf("function buildPartnerCanonicalMonthDisplay("),b=html.indexOf("function buildPartnerCanonicalMonthTeamGroups(",a);
  assert(a>=0&&b>a);const build=vm.runInNewContext("("+html.slice(a,b).trim()+")");
  const {buildPartnerUnifiedCountTeamView}=await import("../ranking/partner-unified-count-team-view.mjs");
  const {KEYS}=require("../functions-partner-workspace/service.cjs");
@@ -77,4 +77,13 @@ test("monthly detail preserves historical attribution and rejects incomplete day
  assert.throws(()=>build({...args,totalCount:9}));assert.throws(()=>build({...args,days:[days[0],days[0]]}));
  assert.throws(()=>build({...args,days:[days[0],{...days[1],activeInputCategories:["wrong"]}]}));
  assert.throws(()=>build({...args,days:[days[0],{...days[1],companyName:"other"}]}));
+});
+
+test("monthly team groups preserve distinct member IDs, saved team, zero and unknown attribution",()=>{
+ const html=fs.readFileSync("index.html","utf8"),vm=require("node:vm");
+ const a=html.indexOf("function buildPartnerCanonicalMonthTeamGroups("),b=html.indexOf("function renderPartnerCanonicalMonthTeamDetails(",a);
+ assert(a>=0&&b>a);const build=vm.runInNewContext("("+html.slice(a,b).trim()+")");
+ const row=(staffId,teamIdSnapshot,n)=>({staffId,teamIdSnapshot,totalCount:n,counts:{A:n}});
+ const groups=JSON.parse(JSON.stringify(build({categories:["A"],staff:[{id:"s",name:"担当"},{id:"s2",name:"担当"}],teams:[{id:"t",name:"旧班",active:false}],records:[row("s","t",3),row("s","t",2),row("s2","t",0),row("s",null,4)]})));
+ assert.equal(groups.length,2);assert.equal(groups[0].totalCount,5);assert.equal(groups[0].members.length,2);assert.equal(groups[0].members[0].totalCount,5);assert.equal(groups[0].members[1].totalCount,0);assert.equal(groups[1].id,null);assert.equal(groups[1].totalCount,4);
 });
