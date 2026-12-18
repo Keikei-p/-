@@ -90,7 +90,16 @@ jobs:
             assert.ok(!path.split('/').includes('..'));
             assert.equal(Object.hasOwn(files,path),path==='/index.html');
             const resource=path.slice(1).split('/').map(encodeURIComponent).join('/');
-            let asset=gh(['api','-H','Accept: application/vnd.github.raw+json',prefix+'contents/'+resource+'?ref='+old]);
+            const entry=JSON.parse(gh(['api',prefix+'contents/'+resource+'?ref='+old]));
+            assert.equal(entry.type,'file');
+            assert.equal(entry.path,path.slice(1));
+            assert.match(entry.sha,/^[a-f0-9]{40}$/);
+            const assetBlob=JSON.parse(gh(['api',prefix+'git/blobs/'+entry.sha]));
+            assert.equal(assetBlob.sha,entry.sha);
+            assert.equal(assetBlob.encoding,'base64');
+            let asset=Buffer.from(assetBlob.content,'base64');
+            assert.equal(asset.length,entry.size);
+            assert.equal(createHash('sha1').update(Buffer.from('blob '+asset.length+'\0')).update(asset).digest('hex'),entry.sha,'GIT_BLOB_HASH_MISMATCH '+path);
             assert.equal(sha(asset),expected,'PINNED_SOURCE_MISMATCH '+path);
             if(path==='/index.html'){
               let s=asset.toString('utf8');
