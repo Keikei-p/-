@@ -46,7 +46,7 @@ test("published UI baseline and protected source are unchanged",()=>{
 test("monthly dashboard aggregates only verified day snapshots; no partial results",async()=>{
  const vm=require("node:vm");
  const html=fs.readFileSync("index.html","utf8");
- const start=html.indexOf("async function collectPartnerCanonicalMonth("),end=html.indexOf("function buildPartnerCanonicalMonthControls(",start);
+ const start=html.indexOf("async function collectPartnerCanonicalMonth("),end=html.indexOf("function buildPartnerCanonicalMonthDisplay(",start);
  assert(start>=0&&end>start);
  const collect=vm.runInNewContext("("+html.slice(start,end).trim()+")");
  const {buildPartnerUnifiedCountTeamView}=await import("../ranking/partner-unified-count-team-view.mjs");
@@ -59,4 +59,22 @@ test("monthly dashboard aggregates only verified day snapshots; no partial resul
  assert.deepEqual(JSON.parse(JSON.stringify(result)),{month:"2026-12",totalCount:3,workDays:2,checkedDays:3});
  assert.deepEqual(days,["2026-12-01","2026-12-02","2026-12-03"]);
  for(const patch of [{month:"2026-13"},{month:"2027-01"},{month:"2024-12"},{today:"2026-02-30"},{isCurrent:()=>false},{readDay:async()=>{throw Error("offline");}},{readDay:async date=>({...day(date),date:"2026-12-09"})},{readDay:async date=>({...day(date),companyName:"other"})},{projectDay:x=>({date:x.date,companyTotalCount:-1,reportedCount:1})},{projectDay:x=>({date:x.date,companyTotalCount:1,reportedCount:0})}])await assert.rejects(()=>collect({...args,...patch}));
+});
+
+// Reuse the verified DAY projection, not the raw editable ledger.
+test("monthly detail preserves historical attribution and rejects incomplete day projections",async()=>{
+ const vm=require("node:vm"),html=fs.readFileSync("index.html","utf8");
+ const a=html.indexOf("function buildPartnerCanonicalMonthDisplay("),b=html.indexOf("function renderPartnerCanonicalPeriodPanels(",a);
+ assert(a>=0&&b>a);const build=vm.runInNewContext("("+html.slice(a,b).trim()+")");
+ const {buildPartnerUnifiedCountTeamView}=await import("../ranking/partner-unified-count-team-view.mjs");
+ const {KEYS}=require("../functions-partner-workspace/service.cjs");
+ const scope={role:"owner",companyName:"QA",teamId:null};
+ const raw=(date,team,count)=>({...scope,date,categories:KEYS,teams:[{id:"team",name:"検証班",active:true}],staff:[{id:"staff",name:"検証担当",teamId:"team",active:true}],records:[{staffId:"staff",version:1,teamIdSnapshot:team,counts:Object.fromEntries(KEYS.map((k,i)=>[k,i===0?count:0])),totalCount:count}]});
+ const days=[buildPartnerUnifiedCountTeamView(raw("2026-12-01","team",3)),buildPartnerUnifiedCountTeamView(raw("2026-12-02",null,5))];
+ const args={month:"2026-12",scope,days,totalCount:8},out=build(args);
+ assert.equal(out.records.length,2);assert.equal(out.records[0].teamIdSnapshot,"team");assert.equal(out.records[1].teamIdSnapshot,null);assert.equal(out.records.reduce((n,r)=>n+r.totalCount,0),8);
+ assert(!JSON.stringify(out).includes("workLocation"));assert(!JSON.stringify(out).includes("privateCounts"));
+ assert.throws(()=>build({...args,totalCount:9}));assert.throws(()=>build({...args,days:[days[0],days[0]]}));
+ assert.throws(()=>build({...args,days:[days[0],{...days[1],activeInputCategories:["wrong"]}]}));
+ assert.throws(()=>build({...args,days:[days[0],{...days[1],companyName:"other"}]}));
 });
