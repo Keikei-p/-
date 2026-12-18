@@ -142,7 +142,7 @@ function evidenceFixture(){
     review:{...common('review'),reviewer:'Muse',independentOfImplementation:true,blockingFindings:[],checks:pass(['releaseCore','hostingScope','journalCAS','evidenceValidation','recovery','noUnauthorizedWrite'])},
     accountQA:{...common('accountQA'),realAccounts:true,candidateRawSha256:PIN.newIndexRawSha256,environment:'ISOLATED_CANDIDATE_REAL_AUTH',productionBusinessWrites:0,checks:pass(['ownerLogin','partnerLogin','distinctAccounts','sharedDashboard','sharedEntry','partnerCountRead','financeBoundary','roleBoundary','existingHistoryPreserved'])},
     cost:{...common('cost'),billingVerified:true,recurringCostAdded:false,validUntil:expires,incurredJpy:100,remainingWithRollbackJpy:200,billingEvidenceSha256:sha('fixture-billing')},
-    functionsRules:{...common('functionsRules'),liveReadOnlyVerified:true,functionsUnchanged:true,rulesUnchanged:true,baselineRelease:PIN.baselineRelease,completedFunctionStages:11,liveInventorySha256:sha('fixture-inventory'),rulesEvidenceSha256:sha('fixture-rules')}
+    functionsRules:{...common('functionsRules'),liveReadOnlyVerified:true,previousOperatorsStopped:true,functionsUnchanged:true,rulesUnchanged:true,baselineRelease:PIN.baselineRelease,completedFunctionStages:11,liveInventorySha256:sha('fixture-inventory'),rulesEvidenceSha256:sha('fixture-rules')}
   };
   const approval={schema:'nico-ui-successor-owner-approval-v1',candidate:PIN.candidate,planSha256:PLAN_SHA,runnerHead,approvedForRelease:true,recurringCostAdded:false,approvedCeilingJpy:300,approvedAt:approved,expiresAt:expires};
   function make({changeApproval=x=>x,changeComment=x=>x,changeBytes=x=>x,now=()=>Date.parse('2026-12-18T05:20:00Z')}={}){
@@ -164,3 +164,55 @@ test('approval rejects prior preflight audit as final release review',async()=>{
 test('approval rejects cost exceeding ceiling or stale billing',async()=>{const f=evidenceFixture();f.docs.cost.remainingWithRollbackJpy=201;await assert.rejects(f.make()(),/COST_EVIDENCE_INVALID/);f.docs.cost.remainingWithRollbackJpy=200;f.docs.cost.validUntil='2026-12-18T05:15:00Z';await assert.rejects(f.make()(),/COST_EVIDENCE_INVALID/)});
 test('approval rejects changed live functions or rules',async()=>{const f=evidenceFixture();f.docs.functionsRules.rulesUnchanged=false;await assert.rejects(f.make()(),/FUNCTIONS_RULES_EVIDENCE_INVALID/)});
 test('approval rejects future or mismatched evidence even with matching byte hash',async()=>{const f=evidenceFixture();f.docs.accountQA.observedAt='2026-12-18T05:11:00Z';await assert.rejects(f.make()(),/EVIDENCE_BINDING_MISMATCH accountQA/);f.docs.accountQA.observedAt='2026-12-18T05:00:00Z';f.docs.accountQA.runnerHead='b'.repeat(40);await assert.rejects(f.make()(),/EVIDENCE_BINDING_MISMATCH accountQA/)});
+
+import {validateManualContext,validateLegacyJournal,createScopedReaders,materializeCandidate,runIntegratedSuccessor} from './nico-ui-successor-integrated-runner.mjs';
+const manual=()=>({event:'workflow_dispatch',ref:'refs/heads/main',actor:'Keikei-p',triggeringActor:'Keikei-p',repository:'Keikei-p/-',mainSha:'b'.repeat(40),checkedOutSha:'b'.repeat(40),runnerHead:'a'.repeat(40),confirmation:'VERIFY_NICO_UI_SUCCESSOR '+PLAN_SHA,mode:'verify',ownerCommentId:123,ownerBodySha256:'c'.repeat(64)});
+const legacy=()=>({schema:'nico-rr006-working-journal-v1',phase:'idle',claim:null,binding:'a'.repeat(64),hostingDispatch:{status:'claimed'},journal:{attemptBindingSha256:'a'.repeat(64),rules:{state:'RULES_VERIFIED'},done:Array(11).fill({}),hosting:{released:PIN.rollbackVersion,planHash:'ba36eb04e1ce6accbb3e885a0ef0f088062a7b3ae18cc7deb0e77995869fd29e'}}});
+test('integrated manual guard rejects wrong branch, actor, event, checkout, mode and confirmation',()=>{
+  assert.doesNotThrow(()=>validateManualContext(manual()));
+  for(const v of [{ref:'refs/heads/other'},{event:'push'},{actor:'other'},{triggeringActor:'other'},{checkedOutSha:'c'.repeat(40)},{mode:'publish'},{confirmation:'wrong'},{ownerCommentId:0}])assert.throws(()=>validateManualContext({...manual(),...v}));
+  assert.doesNotThrow(()=>validateManualContext({...manual(),mode:'publish',confirmation:'PUBLISH_NICO_UI_SUCCESSOR '+PLAN_SHA}));
+});
+test('integrated context rejects invalid invocation before credential or network access',async()=>{let calls=0;const unexpected=async()=>{calls++;throw Error('unexpected')};await assert.rejects(runIntegratedSuccessor({context:{...manual(),event:'push'},fetchImpl:unexpected,getGithubToken:unexpected,getCloudToken:unexpected}),/TRUSTED_MANUAL_MAIN_REQUIRED/);assert.equal(calls,0)});
+test('integrated legacy guard refuses active claim, unfinished stages or old release drift',()=>{
+  assert.doesNotThrow(()=>validateLegacyJournal(legacy()));
+  const s=legacy();s.phase='running';assert.throws(()=>validateLegacyJournal(s),/LEGACY_OPERATION_ACTIVE_OR_INVALID/);
+  const t=legacy();t.journal.done.pop();assert.throws(()=>validateLegacyJournal(t),/LEGACY_RELEASE_NOT_SETTLED/);
+  const u=legacy();u.hostingDispatch.status='reserved';assert.throws(()=>validateLegacyJournal(u),/LEGACY_DISPATCH_NOT_SETTLED/);
+  const v=legacy();v.journal.hosting.released='other';assert.throws(()=>validateLegacyJournal(v),/LEGACY_RELEASE_NOT_SETTLED/);
+});
+test('integrated candidate rejects wrong git blob even when declared hash matches',()=>{
+  assert.throws(()=>materializeCandidate({sha:'other',encoding:'base64',content:'YQ=='}),/CANDIDATE_BLOB_INVALID/);
+  assert.throws(()=>materializeCandidate({sha:'5288053bcb26b93768ba3130c00d2bb2118eabf5',encoding:'base64',content:'YQ=='}),/CANDIDATE_GIT_HASH_MISMATCH/);
+});
+function readerFixture(){
+  const calls=[],ctx=manual(),bucket='gcf-v2-sources-904932511564-asia-northeast1',old='nico-release-control/rr006-20261210.json';
+  let drift=false,wrongMain=false,wrongBytes=false;
+  const object='nico-release-control/ui-successor/evidence/'+PLAN_SHA+'/review.json',bytes=Buffer.from('{"fixture":true}');
+  const fetchImpl=async(url,o)=>{
+    calls.push({url,method:o.method,headers:o.headers});assert.equal(o.method,'GET');assert.equal(o.redirect,'error');
+    const response=x=>new Response(JSON.stringify(x));
+    if(url.startsWith('https://api.github.com/')){
+      assert.equal(o.headers.Authorization,'Bearer github-fixture-token-not-a-secret');
+      if(url.endsWith('/pulls/864'))return response({merged:true,head:{sha:ctx.runnerHead},merge_commit_sha:ctx.mainSha,base:{ref:'main'}});
+      if(url.endsWith('/git/ref/heads/main'))return response({object:{sha:wrongMain?'d'.repeat(40):ctx.mainSha}});
+      if(url.endsWith('/pulls/862'))return response({head:{sha:PIN.candidate}});
+      if(url.endsWith('/issues/comments/123'))return response({id:123});
+      throw Error('unexpected github fixture');
+    }
+    assert.equal(o.headers.Authorization,'Bearer cloud-fixture-token-not-a-secret');assert.equal(o.headers['x-goog-user-project'],PIN.project);
+    const u=new URL(url),name=decodeURIComponent(u.pathname.split('/o/')[1]);assert.equal(u.origin,'https://storage.googleapis.com');
+    if(name===old){
+      if(u.searchParams.get('alt')==='media')return response(legacy());
+      return response({bucket,name,generation:drift&&calls.filter(c=>c.url===url).length>1?'101':'100'});
+    }
+    assert.equal(name,object);
+    if(u.searchParams.get('alt')==='media')return new Response(wrongBytes?Buffer.from('altered'):bytes);
+    return response({bucket,name,generation:'100',size:String(bytes.length)});
+  };
+  return {ctx,calls,ref:{object,generation:'100',sha256:sha(bytes)},bytes,drift:()=>{drift=true},wrongMain:()=>{wrongMain=true},wrongBytes:()=>{wrongBytes=true},readers:createScopedReaders({fetchImpl,getGithubToken:async()=> 'github-fixture-token-not-a-secret',getCloudToken:async()=> 'cloud-fixture-token-not-a-secret'})};
+}
+test('integrated readers verify merged runner, candidate and scoped approval GET',async()=>{const f=readerFixture();await f.readers.verifyMergedRunner(f.ctx);assert.equal((await f.readers.readOwnerComment(123)).id,123);assert.ok(f.calls.every(c=>c.method==='GET'));f.wrongMain();await assert.rejects(f.readers.verifyMergedRunner(f.ctx),/RUNNER_OR_CANDIDATE_CHANGED/)});
+test('integrated private evidence reader binds exact generation and hash',async()=>{const f=readerFixture();assert.deepEqual(await f.readers.readPrivateEvidence(f.ref),f.bytes);await assert.rejects(f.readers.readPrivateEvidence({...f.ref,object:'wrong'}),/PRIVATE_EVIDENCE_SCOPE/);f.wrongBytes();await assert.rejects(f.readers.readPrivateEvidence(f.ref),/PRIVATE_EVIDENCE_READBACK_MISMATCH/)});
+test('integrated legacy reader stops on generation drift',async()=>{const f=readerFixture();assert.equal(await f.readers.readLegacy(),'100');f.drift();await assert.rejects(f.readers.readLegacy(),/LEGACY_GENERATION_CHANGED/)});
+test('approval requires stopped external operator evidence',async()=>{const f=evidenceFixture();f.docs.functionsRules.previousOperatorsStopped=false;await assert.rejects(f.make()(),/FUNCTIONS_RULES_EVIDENCE_INVALID/)});
