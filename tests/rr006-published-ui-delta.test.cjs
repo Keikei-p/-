@@ -9,7 +9,7 @@ const BASE="243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72";
 const BASE_INDEX="e1da88b1159338830150d7d2c94331f6c660d5a9";
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:8*1024*1024});
 function checkDelta(baseText,candidateText,changed) {
-  const allowed=new Set(["index.html","tests/partner-owner-individual-browser.cjs","tests/rr006-published-ui-delta.test.cjs"]);
+  const allowed=new Set(["index.html","tests/partner-owner-individual-browser.cjs","tests/rr006-published-ui-delta.test.cjs",".github/workflows/nico-partner-unified-count-details-no-deploy.yml",".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"]);
   const section=(text,a,b)=>{const start=text.indexOf(a),end=text.indexOf(b,start+a.length);if(start<0||end<=start||text.indexOf(a,start+a.length)>=0)throw Error("Missing or ambiguous protected source anchor: "+a);return text.slice(start,end);};
   const protectedRanges=[
     ["partner submission and verified readback",'pInline("pInlineSave").onclick=()=>partnerInlineRun(async()=>{','// Hub Owner-only partner count correction.'],
@@ -32,10 +32,31 @@ test("published UI baseline and protected source are unchanged",()=>{
   assert.equal(candidate,git("show","HEAD:index.html"),"Worktree bytes differ from candidate");
   const checked=checkDelta(original,candidate,changed);
   assert.equal(checked.length,6);
+  const syntax= require("node:child_process").spawnSync(process.execPath,["--input-type=module","--check"],{input:candidate.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1],encoding:"utf8",maxBuffer:8*1024*1024});
+  assert.equal(syntax.status,0,syntax.stderr||"invalid main module");
   console.log(JSON.stringify({baseline:BASE,head:git("rev-parse","HEAD").trim(),protectedRanges:checked,changed,releaseApproved:false,deploy:false}));
   for(const file of ["firestore.rules","firebase.json","functions/index.js"])
     assert.throws(()=>checkDelta(original,candidate,[...changed,file]),/Unexpected UI change scope/);
   assert.throws(()=>checkDelta(original,candidate,["tests/partner-owner-individual-browser.cjs"]),/Unexpected UI change scope/);
   for(const anchor of ['pInline("pInlineSave").onclick=()=>partnerInlineRun(async()=>{','const PARTNER_NURO_CB_TIERS=','const goalProgress =\n    buildTeamGoalProgress(','async function loadProducts(','id="recordManagement"','id="dashboard"\n    class="dashboard-card"'])
-    assert.throws(()=>checkDelta(original,candidate,candidate===original?[]:changed).length===6&&checkDelta(original,candidate.replace(anchor,anchor+"\n/* intentional mutation */"),changed));
+    assert.throws(()=>checkDelta(original,candidate.replace(anchor,anchor+"\n/* intentional mutation */"),changed),/Protected source changed/);
+});
+
+// Exercise the exact helper extracted from the candidate, with actual count projection.
+test("monthly dashboard aggregates only verified day snapshots; no partial results",async()=>{
+ const vm=require("node:vm");
+ const html=fs.readFileSync("index.html","utf8");
+ const start=html.indexOf("async function collectPartnerCanonicalMonth("),end=html.indexOf("function buildPartnerCanonicalMonthControls(",start);
+ assert(start>=0&&end>start);
+ const collect=vm.runInNewContext("("+html.slice(start,end).trim()+")");
+ const {buildPartnerUnifiedCountTeamView}=await import("../ranking/partner-unified-count-team-view.mjs");
+ const {KEYS}=require("../functions-partner-workspace/service.cjs");
+ const scope={role:"owner",companyName:"QA",teamId:null};
+ const days=[];
+ const day=date=>({date,...scope,categories:KEYS,teams:[{id:"team",name:"検証班",active:true}],staff:[{id:"staff",name:"検証担当",teamId:"team",active:true}],records:date.endsWith("03")?[]:[{staffId:"staff",version:1,teamIdSnapshot:"team",counts:Object.fromEntries(KEYS.map((k,i)=>[k,i===0&&date.endsWith("01")?3:0])),totalCount:date.endsWith("01")?3:0}]});
+ const args={month:"2026-12",today:"2026-12-03",scope,isCurrent:()=>true,readDay:async date=>{days.push(date);return day(date);},projectDay:buildPartnerUnifiedCountTeamView};
+ const result=await collect(args);
+ assert.deepEqual(JSON.parse(JSON.stringify(result)),{month:"2026-12",totalCount:3,workDays:2,checkedDays:3});
+ assert.deepEqual(days,["2026-12-01","2026-12-02","2026-12-03"]);
+ for(const patch of [{month:"2026-13"},{month:"2027-01"},{month:"2024-12"},{today:"2026-02-30"},{isCurrent:()=>false},{readDay:async()=>{throw Error("offline");}},{readDay:async date=>({...day(date),date:"2026-12-09"})},{readDay:async date=>({...day(date),companyName:"other"})},{projectDay:x=>({date:x.date,companyTotalCount:-1,reportedCount:1})},{projectDay:x=>({date:x.date,companyTotalCount:1,reportedCount:0})}])await assert.rejects(()=>collect({...args,...patch}));
 });
