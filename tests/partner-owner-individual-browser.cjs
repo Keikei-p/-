@@ -161,11 +161,15 @@ const source=section('let restoreSharedSalesSlots=null;','// Count-only counterp
   if(published){
    assert.equal(await page.locator('#pInlineTeamDetails').isVisible(),false);
    assert.equal(await page.locator('#partnerMonth-detail').count(),0);
+   assert.equal(await page.locator('#partnerSharedDetailTree').isVisible(),true);
+   assert.equal(await page.locator('#partnerPanelDetail > .p-inline-card').first().isVisible(),false);
    assert.match(await page.locator('#partnerSharedDetailTree').innerText(),/121件/);
    const calls=await page.evaluate(()=>window.__publishedCalls);assert.deepEqual(calls.at(-1),{where:'partnerDetail',tab:'detail',kind:'month',date:'2026-11-01'});
    await page.locator('#partnerSharedDetailTree .partner-count-team-card summary').click();
    assert.match(await page.locator('#partnerSharedDetailTree').innerText(),/架空担当/);
   }else{
+   assert.equal(await page.locator('#partnerMonth-detail').isVisible(),true);
+   assert.equal(await page.locator('#partnerSharedDetailTree').isVisible(),false);
    assert.match(await page.locator('#partnerMonth-detail').innerText(),/121件/);
    await page.locator('#partnerMonth-detail summary').click();
    assert.match(await page.locator('#partnerMonth-detail').innerText(),/架空担当/);
