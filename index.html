@@ -14877,7 +14877,6 @@ function partnerSameAppSelectPanel(name){
   });
  }
  partnerSameAppPositionPanel(name);
- renderPartnerCanonicalPeriodPanels();
  if(partnerInlineData&&partnerOptionalPublicationProtectionActive()&&
     ["report","daily","history","goal"].includes(name))
   void loadPartnerPublishedOptionalPanel(name);
@@ -14905,8 +14904,9 @@ function partnerSameAppSelectPanel(name){
    }
    oldDetail.hidden=true;
    void loadSharedDailyStandings("partnerDetail",true);
-  }else oldDetail.hidden=partnerCanonicalPeriodMode==="month";
+  }else oldDetail.hidden=false;
  }
+ renderPartnerCanonicalPeriodPanels();
  if(partnerInlineData&&name==="history"&&
     !partnerOptionalPublicationProtectionActive())
   void loadPartnerRevisionHistory();
