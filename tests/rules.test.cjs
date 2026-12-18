@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 const {initializeTestEnvironment,assertSucceeds,assertFails}=require('@firebase/rules-unit-testing');
-const {doc,setDoc,getDoc,getDocsFromServer,collection,query,where,updateDoc,deleteDoc,serverTimestamp,runTransaction}=require('firebase/firestore');
+const {doc,setDoc,getDoc,getDocsFromServer,collection,query,where,updateDoc,deleteDoc,serverTimestamp,runTransaction,writeBatch}=require('firebase/firestore');
 if(!process.env.FIRESTORE_EMULATOR_HOST) throw Error('Emulator required: refusing any production connection');
 let env;
 const projectId='demo-sales-support';
@@ -919,4 +919,19 @@ test('RR006 workdays: active secondary partner cannot read/list/create/update fi
  await env.withSecurityRulesDisabled(async ctx=>updateDoc(doc(ctx.firestore(),'partnerWorkspaceContexts','owner'),{active:false}));
  const restored=(await assertSucceeds(getDoc(ref))).data();
  assert.equal(restored.plannedWorkDays,20);assert.equal(restored.elapsedWorkDays,10);
+});
+
+test('RR006 atomic goal save: authorized count and revenue commit together; invalid revenue leaves both originals intact',async()=>{
+ const db=dbFor('owner'),count=doc(db,'goals','atomic-count'),revenue=doc(db,'revenueGoals','atomic-revenue');
+ const batch=writeBatch(db);
+ batch.set(count,{companyId:company,teamId:'a',month:'2026-10',targets:{A:10},createdAt:serverTimestamp(),updatedAt:serverTimestamp()},{merge:true});
+ batch.set(revenue,{...revenueGoalPayload(),plannedWorkDays:20,elapsedWorkDays:10},{merge:true});
+ await assertSucceeds(batch.commit());
+ const beforeCount=(await getDoc(count)).data(),beforeRevenue=(await getDoc(revenue)).data();
+ const bad=writeBatch(db);bad.set(count,{targets:{A:20},updatedAt:serverTimestamp()},{merge:true});bad.set(revenue,workdayPatch(20,21),{merge:true});
+ await assertFails(bad.commit());
+ assert.deepEqual((await getDoc(count)).data(),beforeCount);assert.deepEqual((await getDoc(revenue)).data(),beforeRevenue);
+ const good=writeBatch(db);good.set(count,{targets:{A:20},updatedAt:serverTimestamp()},{merge:true});good.set(revenue,{targetRevenue:2200000,...workdayPatch(20,12)},{merge:true});
+ await assertSucceeds(good.commit());
+ assert.equal((await getDoc(count)).data().targets.A,20);assert.equal((await getDoc(revenue)).data().elapsedWorkDays,12);
 });
