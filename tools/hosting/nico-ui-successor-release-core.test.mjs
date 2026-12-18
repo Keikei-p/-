@@ -94,3 +94,41 @@ test('adapter exact mock write sequence, upload and publish once',async()=>{cons
 test('adapter rejects noncandidate upload and early publish',async()=>{const f=transportFixture();const a=f.adapter;await a.createVersion({config:f.expected.config,labels:labels(f)});await a.populateFiles(f.name,f.expected.files);await assert.rejects(a.uploadIndex(f.name,f.pin.newIndexGzipSha256,Buffer.from('wrong')),/UPLOAD_SCOPE/);await assert.rejects(a.publishVersion(f.name),/PUBLISH_SCOPE/);assert.ok(!f.calls.some(c=>c.url.includes('upload-firebasehosting')))});
 test('adapter blocks stale release before publish',async()=>{const f=transportFixture();const a=f.adapter;await a.createVersion({config:f.expected.config,labels:labels(f)});await a.populateFiles(f.name,f.expected.files);await a.uploadIndex(f.name,f.pin.newIndexGzipSha256,f.expected.gzip);await a.finalizeVersion(f.name);f.drift();await assert.rejects(a.publishVersion(f.name),/PUBLISH_BASELINE_CHANGED/);assert.ok(!f.calls.some(c=>c.method==='POST'&&c.url.includes('/releases?versionName=')))});
 test('public check sends no ADC token and fails wrong content',async()=>{const f=transportFixture();await assert.rejects(f.adapter.verifyPublicBefore(f.pin),/PUBLIC_BYTES_MISMATCH/);assert.equal(f.tokenReads(),0)});
+
+import {createJournalAdapter,classifyRecovery} from './nico-ui-successor-journal-adapter.mjs';
+function journalFixture(){
+  const f=fixture();let current=null,serial=100,failRead=false,failAfterWrite=false;
+  const versions=new Map(),calls=[];
+  const bucket='gcf-v2-sources-904932511564-asia-northeast1',object='nico-release-control/ui-successor/'+f.planSha+'.json';
+  const fetchImpl=async(url,o)=>{
+    const u=new URL(url);calls.push({method:o.method,url});
+    assert.equal(o.redirect,'error');assert.equal(u.origin,'https://storage.googleapis.com');
+    const response=(v,status=200)=>new Response(JSON.stringify(v),{status});
+    if(o.method==='POST'){
+      assert.equal(u.searchParams.get('name'),object);
+      const expected=u.searchParams.get('ifGenerationMatch');
+      if(expected!==(current??'0'))return response({},412);
+      current=String(++serial);versions.set(current,Buffer.from(o.body));
+      if(failAfterWrite){failAfterWrite=false;throw Error('ambiguous journal response')}
+      return response({bucket,name:object,generation:current});
+    }
+    assert.equal(decodeURIComponent(u.pathname.split('/o/')[1]),object);
+    if(u.searchParams.get('alt')==='media'){
+      if(failRead)return response({},500);
+      const bytes=versions.get(u.searchParams.get('generation'));
+      return bytes?new Response(bytes):response({},404);
+    }
+    return current?response({bucket,name:object,generation:current}):response({},404);
+  };
+  const make=(writeEnabled=true)=>createJournalAdapter({pin:f.pin,planSha:f.planSha,writeEnabled,fetchImpl,getToken:async()=> 'mock-token-for-tests-only-not-credential-0123456',newId:()=> '12345678-1234-1234-1234-123456789abc'});
+  const event=(phase,version=null)=>({planSha:f.planSha,phase,version,rollbackVersion:f.pin.rollbackVersion});
+  return {...f,make,event,calls,failRead:()=>{failRead=true},failAfterWrite:()=>{failAfterWrite=true},externalChange:()=>{current=String(++serial)}};
+}
+test('journal readonly mode rejects writes before network',async()=>{const f=journalFixture();const j=f.make(false);assert.equal(await j.observe(),null);const before=f.calls.length;await assert.rejects(j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),/JOURNAL_WRITE_DISABLED/);assert.equal(f.calls.length,before)});
+test('journal create-only claim survives adapter restart and rejects second operator',async()=>{const f=journalFixture(),a=f.make(),b=f.make();assert.equal(await a.claimOnce(f.planSha,f.proof.ownerApprovalSha256),true);assert.equal(await b.claimOnce(f.planSha,f.proof.ownerApprovalSha256),false);const r=await b.observe();assert.equal(r.state.phase,'CLAIMED');assert.equal(classifyRecovery(r,f.snap.release,f.pin),'BASELINE_LIVE_HOLD_CLAIM_NO_RETRY')});
+test('journal checkpoints durable in order with generation CAS',async()=>{const f=journalFixture(),j=f.make();await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256);for(const [phase,v] of [['BEFORE_CREATE',null],['CREATED',f.name],['FINALIZED_NOT_LIVE',f.name],['BEFORE_PUBLISH',f.name],['PUBLISH_RESPONSE_RECEIVED',f.name],['VERIFIED_LIVE',f.name]])assert.equal(await j.checkpoint(f.event(phase,v)),true);const r=await f.make(false).observe();assert.equal(r.state.sequence,6);assert.equal(classifyRecovery(r,{version:{name:f.name}},f.pin),'ALREADY_VERIFIED');assert.equal(f.calls.filter(c=>c.method==='POST').length,7)});
+test('journal rejects invalid phase and version changes',async()=>{const f=journalFixture(),j=f.make();await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256);await assert.rejects(j.checkpoint(f.event('CREATED',f.name)),/CHECKPOINT_SEQUENCE/);await j.checkpoint(f.event('BEFORE_CREATE'));await j.checkpoint(f.event('CREATED',f.name));await assert.rejects(j.checkpoint(f.event('FINALIZED_NOT_LIVE','sites/nico-factory/versions/bbbbbbbbbbbbbbbb')),/CHECKPOINT_VERSION_CHANGED/)});
+test('journal CAS conflict prevents further mutation',async()=>{const f=journalFixture(),j=f.make();await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256);f.externalChange();assert.equal(await j.checkpoint(f.event('BEFORE_CREATE')),false);await assert.rejects(j.checkpoint(f.event('BEFORE_CREATE')),/CHECKPOINT_SEQUENCE/)});
+test('journal ambiguous create never retries or adopts claim',async()=>{const f=journalFixture(),j=f.make();f.failAfterWrite();await assert.rejects(j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),/ambiguous/);assert.equal(await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),false);assert.equal(await f.make().claimOnce(f.planSha,f.proof.ownerApprovalSha256),false)});
+test('journal readback failure holds claim',async()=>{const f=journalFixture(),j=f.make();f.failRead();await assert.rejects(j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),/JOURNAL_READ_500/);assert.equal(await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),false)});
+test('core with durable journal never repeats ambiguous publish',async()=>{const f=journalFixture();f.deps.journal=f.make();f.deps.hosting.publishVersion=async()=>{f.calls.push('PUBLISH');throw Error('ambiguous')};await assert.rejects(f.run(),/ambiguous/);const record=await f.make(false).observe();assert.equal(record.state.phase,'BEFORE_PUBLISH');assert.equal(classifyRecovery(record,{version:{name:f.name}},f.pin),'LIVE_CANDIDATE_REQUIRES_POSTCHECK');f.deps.journal=f.make();await assert.rejects(f.run(),/CLAIM_UNAVAILABLE/);assert.equal(f.calls.filter(x=>x==='PUBLISH').length,1)});
