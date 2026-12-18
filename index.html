@@ -13357,8 +13357,8 @@ function partnerMainPendingInvite(){
  return null;
 }
 function resetPartnerInline(){
- invalidatePartnerCanonicalMonth();
  ++partnerInlineSessionEpoch;
+ invalidatePartnerCanonicalMonth();
  ++partnerInlineNonce;++ownerPartnerTeamsNonce;++partnerAuditNonce;
  // Clear company-specific count snapshots and invalidate in-flight ranking reads
  // before another user or company can sign in on the same browser session.
