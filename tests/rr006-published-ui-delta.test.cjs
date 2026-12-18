@@ -9,7 +9,7 @@ const BASE="243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72";
 const BASE_INDEX="e1da88b1159338830150d7d2c94331f6c660d5a9";
 const git=(...args)=>execFileSync("git",args,{encoding:"utf8",maxBuffer:8*1024*1024});
 function checkDelta(baseText,candidateText,changed) {
-  const allowed=new Set(["index.html","tests/partner-owner-individual-browser.cjs","tests/rr006-published-ui-delta.test.cjs",".github/workflows/nico-partner-unified-count-details-no-deploy.yml",".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"]);
+  const allowed=new Set(["index.html","tests/partner-owner-individual-browser.cjs","tests/rr006-published-ui-delta.test.cjs","tests/sales-self-dashboard-frozen.test.mjs",".github/workflows/nico-partner-unified-count-details-no-deploy.yml",".github/workflows/nico-same-app-joint-count-wire-no-deploy.yml"]);
   const section=(text,a,b)=>{const start=text.indexOf(a),end=text.indexOf(b,start+a.length);if(start<0||end<=start||text.indexOf(a,start+a.length)>=0)throw Error("Missing or ambiguous protected source anchor: "+a);return text.slice(start,end);};
   const protectedRanges=[
     ["partner submission and verified readback",'pInline("pInlineSave").onclick=()=>partnerInlineRun(async()=>{','// Hub Owner-only partner count correction.'],
