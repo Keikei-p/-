@@ -6,6 +6,7 @@ on:
       - index.html
       - ranking/partner-unified-count-team-view.mjs
       - tests/partner-unified-count-team-view.test.mjs
+      - tests/rr006-published-ui-delta.test.cjs
       - scripts/ci/verify-partner-unified-count-details.cjs
       - .github/workflows/nico-partner-unified-count-details-no-deploy.yml
   workflow_dispatch:
@@ -34,10 +35,18 @@ jobs:
       - name: Count-only historical invariants
         run: node --test tests/partner-unified-count-team-view.test.mjs
       - name: Compare original count save and self finance logic with main
-        if: github.head_ref != 'integration/sales-shared-screen-eight-tabs-20261119' && !(github.head_ref == 'fix/shared-count-catalog-no-owner-on' && github.base_ref == 'integration/sales-shared-screen-eight-tabs-20261119')
+        if: github.head_ref != 'integration/sales-shared-screen-eight-tabs-20261119' && !(github.head_ref == 'fix/shared-count-catalog-no-owner-on' && github.base_ref == 'integration/sales-shared-screen-eight-tabs-20261119') && !(github.head_ref == 'fix/rr006-canonical-count-ui-20261218' && github.base_ref == 'fix/shared-count-catalog-no-owner-on')
         run: |
           git fetch --no-tags --depth=1 origin main
           node scripts/ci/verify-partner-unified-count-details.cjs
+      - name: Exact published source preservation for RR006 UI-only successor
+        if: github.head_ref == 'fix/rr006-canonical-count-ui-20261218' && github.base_ref == 'fix/shared-count-catalog-no-owner-on'
+        env:
+          PUBLISHED_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$PUBLISHED_BASE" = 243bf9cb9f27a8fef9c2c21c928e185e5b4c9b72
+          node --test tests/rr006-published-ui-delta.test.cjs
+          node --test tests/sales-self-dashboard-frozen.test.mjs
       - name: Compare the stacked candidate with the previously verified input and readback
         if: github.head_ref == 'fix/shared-count-catalog-no-owner-on' && github.base_ref == 'integration/sales-shared-screen-eight-tabs-20261119'
         run: node scripts/ci/verify-partner-unified-count-details.cjs --stacked-candidate

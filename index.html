@@ -4437,8 +4437,10 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] #partnerManagementTabs{display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerSameAppNavigation>[data-partner-panel="members"]{display:none!important}
 #appScreen[data-partner-count-only="true"] #partnerPanelRankings>.p-inline-card:first-child{display:none!important}
-#appScreen[data-partner-count-only="true"] #partnerPanelDetail>.p-inline-card:first-child{display:block!important}
-#appScreen[data-partner-count-only="true"] #partnerPanelDetail>.p-inline-card:nth-child(2){display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail:not([data-published-detail="true"])>.p-inline-card:first-child{display:block!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail:not([data-published-detail="true"])>.p-inline-card:nth-child(2){display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail[data-published-detail="true"]>.p-inline-card:first-child{display:none!important}
+#appScreen[data-partner-count-only="true"] #partnerPanelDetail[data-published-detail="true"]>.p-inline-card:nth-child(2):not([hidden]){display:block!important}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree>section{margin:10px 0 16px}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree>section>h4{font-size:15px;margin:10px 2px}
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree details>div.p-inline-row{margin:7px 2px;padding:10px}
@@ -5019,7 +5021,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
     自社アカウントの画面に戻る
   </button>
   <div id="partnerGlobalDateToolbar" class="p-inline-grid">
-    <label class="p-inline-field">ダッシュボードの表示日<input id="pInlineDate" type="date"></label>
+    <label class="p-inline-field">詳細・実績入力の表示日<input id="pInlineDate" type="date"></label>
     <div class="p-inline-field"><label for="pInlineRefresh">最新データ</label><button id="pInlineRefresh" type="button">更新</button></div>
   </div>
   <p id="pInlineStatus" role="status" aria-live="polite"></p>
@@ -5028,21 +5030,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
     <div class="summary-card"><div class="summary-label">報告した担当者</div><div id="pPartnerStaffCount" class="summary-value">-</div></div>
     <div class="summary-card"><div class="summary-label">班数</div><div id="pPartnerTeamCount" class="summary-value">-</div></div>
   </div>
-  <div id="partnerDashboardControls">
-    <button class="dashboard-app-button" type="button" data-partner-panel="record"><span class="dashboard-app-icon">✏️</span><span class="dashboard-app-title">実績入力</span><span class="dashboard-app-meta">登録・訂正</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="analysis"><span class="dashboard-app-icon">📈</span><span class="dashboard-app-title">件数分析</span><span class="dashboard-app-meta">全体・班・商材</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="individual"><span class="dashboard-app-icon">🏆</span><span class="dashboard-app-title">個人ランキング</span><span class="dashboard-app-meta">件数順</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="product"><span class="dashboard-app-icon">📦</span><span class="dashboard-app-title">商材別ランキング</span><span class="dashboard-app-meta">件数順</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="team"><span class="dashboard-app-icon">👥</span><span class="dashboard-app-title">班ランキング</span><span class="dashboard-app-meta">件数順</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="chart"><span class="dashboard-app-icon">📊</span><span class="dashboard-app-title">件数グラフ</span><span class="dashboard-app-meta">班別の推移</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="detail"><span class="dashboard-app-icon">📋</span><span class="dashboard-app-title">班別詳細</span><span class="dashboard-app-meta">班・担当者</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="products"><span class="dashboard-app-icon">📦</span><span class="dashboard-app-title">商材別</span><span class="dashboard-app-meta">件数集計</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="report"><span class="dashboard-app-icon">📣</span><span class="dashboard-app-title">報告文</span><span class="dashboard-app-meta">自動作成・コピー</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="goal"><span class="dashboard-app-icon">🎯</span><span class="dashboard-app-title">目標日割り計算</span><span class="dashboard-app-meta">必要件数</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="daily"><span class="dashboard-app-icon">📅</span><span class="dashboard-app-title">日別</span><span class="dashboard-app-meta">日付別件数</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="history"><span class="dashboard-app-icon">📝</span><span class="dashboard-app-title">登録履歴</span><span class="dashboard-app-meta">登録・訂正内容</span></button>
-    <button class="dashboard-app-button" type="button" data-partner-panel="members"><span class="dashboard-app-icon">👤</span><span class="dashboard-app-title">班・メンバー</span><span class="dashboard-app-meta">班編成・招待</span></button>
-  </div>
+  <div id="partnerDashboardControls" hidden></div>
   <div id="partnerManagementTabs" class="partner-management-tabs" role="group" aria-label="自社と同じ管理タブ">
     <button type="button" class="quick-menu-button" data-partner-panel="invite" aria-controls="partnerPanelInvite"><span class="quick-menu-icon">✉️</span>招待リンク</button>
     <button type="button" class="quick-menu-button" data-partner-panel="teams" aria-controls="partnerPanelTeams"><span class="quick-menu-icon">👥</span>班管理</button>
@@ -5126,24 +5114,7 @@ body:has(#authScreen:not([style*="display: none"]))>.app>header .subtitle{font-s
       <div id="pInlinePrivateProductList" class="p-inline-list"></div>
     </div>
   </section>
-  <div id="partnerRecordControls">
-    <label for="pInlineRecordDate">日付</label>
-    <input id="pInlineRecordDate" type="date">
-    <label for="pInlineStaff">担当者</label>
-    <select id="pInlineStaff"></select>
-    <div class="form-group"><label for="pInlineWorkingTeam">この日の稼働班</label>
-      <select id="pInlineWorkingTeam" aria-label="この日の稼働班"></select>
-      <small class="p-inline-muted">初回登録時のみ選択できます。過去の所属班・実績は変更しません。</small></div>
-    <div class="form-group"><label for="pInlineWorkLocation">現場場所</label>
-      <input id="pInlineWorkLocation" type="text" maxlength="100" autocomplete="off" placeholder="例：○○市 ○○店"></div>
-    <div id="pInlineCountFields" class="product-input-list" aria-label="商材ごとの件数入力・2列表示"></div>
-    <p id="pInlineEntryTotals" class="record-total-value" aria-live="polite">共有商材 0件｜協力店専用 0件</p>
-    <button id="pInlineSave" class="record-save-button" type="button">実績を一括登録</button>
-    <button id="pInlineZero" class="record-clear-button" type="button" style="margin-left:8px;">実績なし（0件報告）</button>
-    <button id="pInlineClear" class="record-clear-button" type="button">入力をクリア</button>
-    <span id="pInlineVersion" class="p-inline-muted"></span>
-    <p id="pInlineSaveStatus" class="p-inline-muted" role="status" aria-live="polite"></p>
-  </div>
+  <div id="partnerRecordControls"><div id="pInlineCountFields"></div></div>
   <section id="partnerPanelRankings" data-partner-view="ranking" hidden>
     <div class="p-inline-card"><h3 id="partnerRankingHeading">🏆 ランキング（件数のみ）</h3><div id="pInlineRanking" class="p-inline-list"></div></div>
     <div class="p-inline-card" id="partnerSharedRankingsSection">
@@ -13255,6 +13226,7 @@ copyInviteButton.onclick =
 // NICO partner: same Firebase email sign-in, same URL, isolated COUNT-ONLY API.
 // Never read products/records/revenueGoals in this branch. Server checks scope.
 const pInline=id=>document.getElementById(id);
+initializePartnerCanonicalRecordControls();
 let partnerInlineData=null,partnerInlineWorkspaceCompany="",partnerInlineNonce=0;
 // Incremented whenever a count-only identity/workspace is reset.
 let partnerInlineSessionEpoch=0;
@@ -13388,6 +13360,8 @@ function partnerMainPendingInvite(){
 }
 function resetPartnerInline(){
  ++partnerInlineSessionEpoch;
+ partnerCanonicalPeriodMode="month";
+ invalidatePartnerCanonicalMonth();
  ++partnerInlineNonce;++ownerPartnerTeamsNonce;++partnerAuditNonce;
  // Clear company-specific count snapshots and invalidate in-flight ranking reads
  // before another user or company can sign in on the same browser session.
@@ -13401,9 +13375,12 @@ function resetPartnerInline(){
  pInline("partnerSameAppDashboardDetails").hidden=true;
  for(const id of ["pInlineCountFields","pInlineRanking","pInlineTeams",
    "pInlinePeople","pInlineHistory","partnerSharedDetailTree",
-   "pPartnerProductSummary","pPartnerDaily","pInlinePrivateProductList"]){
+   "pPartnerProductSummary","pPartnerAnalysis","pPartnerChart","pPartnerDaily","pInlinePrivateProductList"]){
   const el=pInline(id);if(el?.replaceChildren)el.replaceChildren();
  }
+ for(const name of ["analysis","chart","products","rank","detail"])pInline("partnerPeriodControls-"+name)?.remove();
+ for(const name of ["rank","detail"])pInline("partnerMonth-"+name)?.remove();
+ for(const id of ["pInlineRanking","pInlineTeamDetails"]){const node=pInline(id);node.replaceChildren();node.hidden=false;}
  pInline("pPartnerReportText").value="";
  pInline("pPartnerGoalResult").textContent="";
  pInline("pInlineSave").disabled=true;
@@ -13421,11 +13398,389 @@ function resetPartnerInline(){
  pInline("partnerInviteAtMain").hidden=true;
 }
 let restoreSharedSalesSlots=null;
+let partnerCanonicalMonthGeneration=0;
+let partnerCanonicalMonthDisplay=null,partnerCanonicalPeriodMode="month";
+async function collectPartnerCanonicalMonth({month,today,scope,readDay,projectDay,isCurrent,onVerifiedDay}){
+ const fail=()=>{throw Error("partner_month_unverified");};
+ const validDate=date=>typeof date==="string"&&/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)&&
+  Number.isFinite(Date.parse(date+"T00:00:00Z"))&&new Date(date+"T00:00:00Z").toISOString().slice(0,10)===date;
+ if(!validDate(today)||typeof month!=="string")fail();
+ if(!/^20\d\d-(0[1-9]|1[0-2])$/.test(month)||month>today.slice(0,7)||
+    !scope||!["owner","leader","member"].includes(scope.role)||typeof scope.companyName!=="string"||!scope.companyName||
+    typeof readDay!=="function"||typeof projectDay!=="function"||typeof isCurrent!=="function")fail();
+ const first=new Date(month+"-01T00:00:00Z");
+ if(first.getTime()<Date.parse(today+"T00:00:00Z")-366*86400000)fail();
+ const end=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,1));
+ const dates=[];
+ for(let date=new Date(first);date<end&&date.toISOString().slice(0,10)<=today;date.setUTCDate(date.getUTCDate()+1))
+  dates.push(date.toISOString().slice(0,10));
+ if(!dates.length||dates.length>31)fail();
+ let totalCount=0,workDays=0;
+ // One request at a time, only on explicit refresh. No persistent cache,
+ // no partial totals, no requests for future days or another workspace.
+ for(const date of dates){
+  if(!isCurrent())fail();
+  const snapshot=await readDay(date);
+  if(!isCurrent()||!snapshot||snapshot.date!==date||
+     snapshot.role!==scope.role||snapshot.companyName!==scope.companyName||
+     (snapshot.teamId??null)!==(scope.teamId??null))fail();
+  const view=projectDay(snapshot);
+  if(!view||view.date!==date||!Number.isSafeInteger(view.companyTotalCount)||
+     view.companyTotalCount<0||!Number.isSafeInteger(view.reportedCount)||
+     view.reportedCount<0||(view.reportedCount===0&&view.companyTotalCount!==0))fail();
+  totalCount+=view.companyTotalCount;
+  if(view.reportedCount>0)workDays++;
+  if(!Number.isSafeInteger(totalCount))fail();
+  if(typeof onVerifiedDay==="function")onVerifiedDay(view,snapshot);
+ }
+ if(!isCurrent())fail();
+ return {month,totalCount,workDays,checkedDays:dates.length};
+}
+function buildPartnerCanonicalMonthDisplay({month,scope,days,totalCount}){
+ const fail=()=>{throw Error("partner_month_detail_unverified");};
+ if(!Array.isArray(days)||!days.length||days.length>31||!Number.isSafeInteger(totalCount)||totalCount<0)fail();
+ const categories=days[0].activeInputCategories;
+ if(!Array.isArray(categories)||new Set(categories).size!==categories.length)fail();
+ const teams=new Map(),staff=new Map(),records=[],seenDates=new Set();
+ let total=0;
+ for(const day of days){
+  if(!day||!day.date.startsWith(month+"-")||seenDates.has(day.date)||
+     day.companyName!==scope.companyName||JSON.stringify(day.activeInputCategories)!==JSON.stringify(categories)||
+     !Array.isArray(day.teamDetails)||!Array.isArray(day.historicalUnassigned))fail();
+  seenDates.add(day.date);
+  const seenStaff=new Set();let daily=0;
+  for(const group of [...day.teamDetails,...day.historicalUnassigned]){
+   const historical=group.unverified===true;
+   if(historical?group.id!==null:typeof group.id!=="string"||!group.id)fail();
+   if(!historical)teams.set(group.id,{id:group.id,name:group.name,active:group.active});
+   if(!Array.isArray(group.members))fail();
+   for(const row of group.members){
+    if(row.reported!==true)continue;
+    if(typeof row.id!=="string"||!row.id||seenStaff.has(row.id)||!Number.isSafeInteger(row.count)||row.count<0||
+       !row.counts||Object.keys(row.counts).length!==categories.length||
+       categories.some(k=>!Object.hasOwn(row.counts,k)||!Number.isSafeInteger(row.counts[k])||row.counts[k]<0)||
+       categories.reduce((sum,k)=>sum+row.counts[k],0)!==row.count)fail();
+    seenStaff.add(row.id);daily+=row.count;
+    staff.set(row.id,{id:row.id,name:row.name,active:false});
+    records.push({staffId:row.id,teamIdSnapshot:historical?null:group.id,
+     counts:Object.fromEntries(categories.map(k=>[k,row.counts[k]])),totalCount:row.count});
+   }
+  }
+  if(daily!==day.companyTotalCount||seenStaff.size!==day.reportedCount)fail();
+  total+=daily;
+ }
+ if(total!==totalCount)fail();
+ return {role:scope.role,companyName:scope.companyName,date:month,periodMonth:true,
+  categories:[...categories],enabledCategories:[...categories],records,
+  teams:[...teams.values()],staff:[...staff.values()]};
+}
+function buildPartnerCanonicalMonthTeamGroups(snap){
+ const keys=snap.categories,staff=new Map(snap.staff.map(p=>[p.id,p.name])),teams=new Map(snap.teams.map(t=>[t.id,t]));
+ const groups=new Map();
+ const emptyCounts=()=>Object.fromEntries(keys.map(k=>[k,0]));
+ const add=(dst,row)=>{dst.totalCount+=row.totalCount;for(const k of keys)dst.counts[k]+=row.counts[k];};
+ for(const row of snap.records){
+  const id=teams.has(row.teamIdSnapshot)?row.teamIdSnapshot:null;
+  const group=groups.get(id)||{id,name:id===null?"当時の班未確認":teams.get(id).name+(teams.get(id).active?"":"（過去の班）"),totalCount:0,counts:emptyCounts(),people:new Map()};
+  const person=group.people.get(row.staffId)||{name:staff.get(row.staffId)||"担当者未確認",reported:true,totalCount:0,counts:emptyCounts()};
+  add(person,row);add(group,row);group.people.set(row.staffId,person);groups.set(id,group);
+ }
+ const result=[...groups.values()].map(({people,...group})=>({...group,members:[...people.values()]}));
+ if(result.reduce((n,t)=>n+t.totalCount,0)!==snap.records.reduce((n,r)=>n+r.totalCount,0))throw Error("month_team_total_mismatch");
+ return result;
+}
+function renderPartnerCanonicalMonthTeamDetails(root,snap){
+ const heading=document.createElement("h4");heading.textContent=snap.companyName+"｜"+snap.date+" 班・担当者別件数";
+ root.append(heading);
+ const grid=document.createElement("section");grid.className="p-inline-company-teams partner-count-team-grid";root.append(grid);
+ const groups=buildPartnerCanonicalMonthTeamGroups(snap);
+ for(const group of groups)grid.append(renderPartnerCountTeamCard(group.name,group.totalCount,group.counts,null,group.members,snap.categories,{verified:true}));
+ if(!groups.length)partnerMainAppendRow(grid,"この月の登録はありません","未報告を0件と判定しません");
+ partnerCompactWireTeamSelection(grid);
+}
+function renderPartnerCanonicalRankingPeriodPanel(name){
+ const detail=name==="detail",dayRoot=pInline(detail?"pInlineTeamDetails":"pInlineRanking");
+ if(!dayRoot||NICO_SAME_APP_JOINT_HTTP_ENABLED===true)return;
+ // Do not substitute local aggregates for the published joint endpoint.
+ const id=detail?"detail":"rank";
+ let root=pInline("partnerMonth-"+id),toolbar=pInline("partnerPeriodControls-"+id);
+ if(!root){
+  toolbar=document.createElement("div");toolbar.id="partnerPeriodControls-"+id;toolbar.className="revenue-chart-toolbar";
+  toolbar.setAttribute("aria-label","協力店内の集計期間");
+  root=document.createElement("div");root.id="partnerMonth-"+id;root.className=dayRoot.className;
+  dayRoot.before(toolbar,root);
+ }
+ toolbar.replaceChildren();
+ for(const [value,label] of [["month","月間"],["day","選択日"]]){
+  const button=document.createElement("button");button.type="button";button.className="revenue-chart-mode";
+  button.textContent=label;button.setAttribute("aria-pressed",String(partnerCanonicalPeriodMode===value));
+  button.onclick=()=>{partnerCanonicalPeriodMode=value;renderPartnerCanonicalPeriodPanels();};
+  toolbar.append(button);
+ }
+ const monthly=partnerCanonicalPeriodMode==="month";
+ const label=document.createElement("span");label.className="p-inline-muted";
+ label.textContent=(monthly?pInline("pInlineDashboardMonth")?.value:pInline("pInlineDate")?.value)+"｜協力店内のみ";
+ toolbar.append(label);
+ dayRoot.hidden=monthly;root.hidden=!monthly;root.replaceChildren();
+ if(!monthly){if(!detail)renderPartnerRankingOnlyPanel();return;}
+ const snap=partnerCanonicalMonthDisplay;
+ if(!snap){partnerMainAppendRow(root,"月間件数は未取得です","上の「月間件数を取得」を押してください");return;}
+ if(detail)renderPartnerCanonicalMonthTeamDetails(root,snap);
+ else renderPartnerRankingOnlyPanel(snap,root);
+}
+function renderPartnerCanonicalPeriodPanels(){
+ const name=partnerSameAppSelectedPanel;
+ if(["individual","product","team","detail"].includes(name)){
+  if(partnerPublishedTabAllowed(name)&&appScreen.dataset.partnerCountOnly==="true")renderPartnerCanonicalRankingPeriodPanel(name);
+  return;
+ }
+ const ids={analysis:"pPartnerAnalysis",chart:"pPartnerChart",products:"pPartnerProductSummary"};
+ if(!Object.hasOwn(ids,name)||!partnerPublishedTabAllowed(name)||
+    appScreen.dataset.partnerCountOnly!=="true")return;
+ const root=pInline(ids[name]);if(!root)return;
+ const toolbarId="partnerPeriodControls-"+name;
+ let toolbar=pInline(toolbarId);
+ if(!toolbar){
+  toolbar=document.createElement("div");toolbar.id=toolbarId;toolbar.className="revenue-chart-toolbar";
+  toolbar.setAttribute("aria-label","集計期間");
+  root.before(toolbar);
+ }
+ toolbar.replaceChildren();
+ for(const [value,label] of [["month","月間"],["day","選択日"]]){
+  const button=document.createElement("button");button.type="button";button.className="revenue-chart-mode";
+  button.textContent=label;button.setAttribute("aria-pressed",String(partnerCanonicalPeriodMode===value));
+  button.onclick=()=>{partnerCanonicalPeriodMode=value;renderPartnerCanonicalPeriodPanels();};
+  toolbar.append(button);
+ }
+ const monthly=partnerCanonicalPeriodMode==="month";
+ const snap=monthly?partnerCanonicalMonthDisplay:partnerInlineData;
+ const caption=document.createElement("span");caption.className="p-inline-muted";
+ caption.textContent=monthly?
+  (pInline("pInlineDashboardMonth")?.value||"")+"｜公開対象商材の保存済み件数":
+  (snap?.date||"")+"｜選択日の保存済み件数";
+ toolbar.append(caption);
+ root.replaceChildren();
+ if(!snap){
+  partnerMainAppendRow(root,monthly?"月間件数は未取得です":"選択日の件数は未取得です",
+   monthly?"上の「月間件数を取得」を押してください":"最新データを更新してください");
+  return;
+ }
+ const display=snap.ownerProducts===undefined?snap:projectPartnerDayDisplayCounts(snap);
+ const keys=display.enabledCategories??display.categories;
+ if(name==="analysis"){renderPartnerCountAnalysisDrilldown(snap);return;}
+ const byProduct=new Map(keys.map(k=>[k,0])),byTeam=new Map();
+ for(const row of display.records){
+  const team=row.teamIdSnapshot||"unverified";
+  byTeam.set(team,(byTeam.get(team)||0)+row.totalCount);
+  for(const key of keys)byProduct.set(key,byProduct.get(key)+(row.counts?.[key]||0));
+ }
+ if(name==="chart"){
+  renderPartnerCountChart(byTeam,byProduct,new Map(snap.teams.map(t=>[t.id,t])),snap.date);
+  return;
+ }
+ for(const [key,n] of [...byProduct].sort((a,b)=>b[1]-a[1]))
+  partnerMainAppendRow(root,key,n+"件");
+ // Private products are not included in the shared monthly projection.
+ // The original day-only private detail is still available without alteration.
+ if(!monthly){
+  const privateNames=new Map((snap.privateProducts||[]).map(p=>[p.id,p.name])),totals=new Map();
+  for(const row of display.records)for(const [id,n] of Object.entries(row.privateCounts||{}))
+   totals.set(id,(totals.get(id)||0)+n);
+  for(const [id,n] of [...totals].sort((a,b)=>b[1]-a[1]))if(n)
+   partnerMainAppendRow(root,(privateNames.get(id)||"過去の専用商材")+"（社内のみ）",n+"件");
+ }
+}
+function partnerCanonicalJointPeriodDate(kind,month,day){
+ if(kind==="month")return typeof month==="string"&&/^20\d\d-(0[1-9]|1[0-2])$/.test(month)?month+"-01":"";
+ if(kind!=="day"&&kind!=="week")return "";
+ return typeof day==="string"?day:"";
+}
+function invalidatePartnerCanonicalJointPeriod(){
+ if(NICO_SAME_APP_JOINT_HTTP_ENABLED!==true)return;
+ for(const [where,statusId,contentId] of [["partner","partnerSharedRankingsStatus","partnerSharedRankingContent"],["partnerDetail","partnerSharedDetailStatus","partnerSharedDetailTree"]]){
+  if(pInline("sharedCountPeriod"+where)?.value!=="month")continue;
+  sharedDailyRankingViewNonce.set(where,(sharedDailyRankingViewNonce.get(where)||0)+1);
+  pInline(contentId)?.replaceChildren();
+  const status=pInline(statusId);if(status)status.textContent="表示月を変更しました。件数を更新してください。";
+ }
+}
+function buildPartnerCanonicalMonthControls(dashboard){
+ const select=dashboard.querySelector(":scope > .dashboard-select");
+ const originalMonth=select?.querySelector("#dashboardMonth");
+ const originalSummary=dashboard.querySelector(":scope > .dashboard-summary");
+ const originalStatus=dashboard.querySelector(":scope > #monthlyRecordsStatus");
+ if(!originalMonth||originalMonth.type!=="month"||!originalSummary||!originalStatus)return null;
+ const toolbar=document.createElement("div");toolbar.className=select.className;
+ const input=document.createElement("input");input.type="month";input.id="pInlineDashboardMonth";
+ input.required=true;input.setAttribute("aria-label",originalMonth.getAttribute("aria-label")||"実績表示月");
+ input.value=pInline("pInlineDate").value.slice(0,7);
+ const refresh=document.createElement("button");refresh.type="button";refresh.className="team-action-button";
+ refresh.id="pInlineMonthRefresh";refresh.textContent="月間件数を取得";
+ toolbar.append(input,refresh);
+ const cards=[];
+ for(const [selfId,id,expected] of [["monthlyCount","pInlineMonthCount","月間件数"],["monthlyWorkDays","pInlineMonthWorkDays","稼働日数"]]){
+  const original=originalSummary.querySelector("#"+selfId);
+  const sourceCard=original?.parentElement,sourceLabel=sourceCard?.querySelector(".summary-label");
+  if(!sourceLabel||sourceLabel.textContent.trim()!==expected)return null;
+  const card=document.createElement("div");card.className=sourceCard.className;
+  const label=document.createElement("div");label.className=sourceLabel.className;label.textContent=expected;
+  const value=document.createElement("div");value.id=id;value.className=original.className;value.textContent="—";
+  card.append(label,value);cards.push(card);
+ }
+ const status=document.createElement("div");status.id="pInlineMonthStatus";status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+ status.textContent="月間件数は未取得です。月を選択し、取得してください。";
+ input.onchange=()=>{invalidatePartnerCanonicalMonth();invalidatePartnerCanonicalJointPeriod();};
+ refresh.onclick=()=>void refreshPartnerCanonicalMonth();
+ return {toolbar,cards,status};
+}
+function invalidatePartnerCanonicalMonth(){
+ const status=pInline("pInlineMonthStatus");
+ ++partnerCanonicalMonthGeneration;
+ partnerCanonicalMonthDisplay=null;
+ if(!status)return;
+ pInline("pInlineMonthCount").textContent="—";
+ pInline("pInlineMonthWorkDays").textContent="—";
+ pInline("pInlineMonthRefresh").disabled=false;
+ status.textContent="月間件数は未取得です。月を選択し、取得してください。";
+ renderPartnerCanonicalPeriodPanels();
+}
+async function refreshPartnerCanonicalMonth(){
+ const input=pInline("pInlineDashboardMonth"),button=pInline("pInlineMonthRefresh");
+ if(!input||!button||button.disabled||partnerInlineBusy||!partnerInlineData||
+    appScreen.dataset.partnerCountOnly!=="true")return;
+ const identity=partnerInlineIdentity(),workspace=partnerInlineWorkspaceCompany,epoch=partnerInlineSessionEpoch;
+ if(!identity)return;
+ const month=input.value,scope={role:partnerInlineData.role,companyName:partnerInlineData.companyName,teamId:partnerInlineData.teamId};
+ invalidatePartnerCanonicalMonth();
+ const generation=partnerCanonicalMonthGeneration;
+ const current=()=>generation===partnerCanonicalMonthGeneration&&identity===partnerInlineIdentity()&&
+  workspace===partnerInlineWorkspaceCompany&&epoch===partnerInlineSessionEpoch&&
+  input.isConnected&&input.value===month&&appScreen.dataset.partnerCountOnly==="true";
+ button.disabled=true;pInline("pInlineMonthStatus").textContent="月間の保存済み件数を照合中…";
+ try{
+  const days=[];let catalogKey;
+  const result=await collectPartnerCanonicalMonth({month,today:partnerMainDate(),scope,isCurrent:current,
+   readDay:async date=>(await partnerMainCountRead({date,...(workspace?{workspaceCompanyId:workspace}:{})})).data,
+   projectDay:buildPartnerUnifiedCountTeamView,
+   onVerifiedDay:(view,snapshot)=>{
+    const key=JSON.stringify([snapshot.categories,snapshot.enabledCategories??null,snapshot.ownerProducts??null]);
+    if(catalogKey!==undefined&&catalogKey!==key)throw Error("partner_month_catalog_changed");
+    catalogKey=key;days.push(view);
+   }});
+  if(!current())return;
+  partnerCanonicalMonthDisplay=buildPartnerCanonicalMonthDisplay({month,scope,days,totalCount:result.totalCount});
+  pInline("pInlineMonthCount").textContent=result.totalCount+"件";
+  pInline("pInlineMonthWorkDays").textContent=result.workDays+"日";
+  pInline("pInlineMonthStatus").textContent=result.checkedDays+"日分の保存済み公開対象商材を照合しました（協力店専用商材は別集計）。";
+  renderPartnerCanonicalPeriodPanels();
+ }catch{
+  if(current())pInline("pInlineMonthStatus").textContent="月間件数を確認できませんでした。未取得分を0件扱いせず、再取得してください。";
+ }finally{if(current())button.disabled=false;}
+}
+function initializePartnerCanonicalRecordControls(doc=document){
+ const root=doc.getElementById("partnerRecordControls");
+ const form=doc.getElementById("recordManagement");
+ if(!root||!form)throw Error("canonical_record_template_missing");
+ if(root.dataset.canonicalRecordControls==="true")return;
+ // Only the presentation of the static self form is shared. Never copy
+ // owner values, options, data attributes, financial fields or listeners.
+ const source=(id,tag)=>{
+  const node=doc.getElementById(id);
+  if(!node||!form.contains(node)||node.tagName!==tag.toUpperCase())
+   throw Error("canonical_record_control_missing:"+id);
+  return node;
+ };
+ const control=(selfId,partnerId,tag,attrs=[])=>{
+  const original=source(selfId,tag),node=doc.createElement(tag);
+  node.id=partnerId;node.className=original.className;
+  for(const name of attrs){
+   const value=original.getAttribute(name);
+   if(value!==null)node.setAttribute(name,value);
+  }
+  return node;
+ };
+ const field=(selfId,partnerId,tag,expected,attrs=[])=>{
+  const original=form.querySelector('label[for="'+selfId+'"]');
+  if(!original||original.textContent.trim()!==expected)
+   throw Error("canonical_record_label_missing:"+selfId);
+  const label=doc.createElement("label");
+  label.htmlFor=partnerId;label.textContent=expected;
+  const node=control(selfId,partnerId,tag,attrs);
+  if(tag==="select")node.replaceChildren();
+  return [label,node];
+ };
+ const button=(selfId,partnerId,expected)=>{
+  const original=source(selfId,"button");
+  if(original.textContent.trim()!==expected)
+   throw Error("canonical_record_button_missing:"+selfId);
+  const node=control(selfId,partnerId,"button");
+  node.type="button";node.textContent=expected;
+  if(selfId==="noResultButton")node.style.marginLeft="8px";
+  return node;
+ };
+ const date=field("recordDate","pInlineRecordDate","input","日付",["type"]);
+ const staff=field("recordMember","pInlineStaff","select","担当者");
+ const teamField=field("recordCorrectionTeam","pInlineWorkingTeam","select","この日の稼働班");
+ teamField[1].setAttribute("aria-label","この日の稼働班");
+ const team=doc.createElement("div");team.className="form-group";
+ const help=doc.createElement("small");help.className="p-inline-muted";
+ help.textContent="初回登録時のみ選択できます。過去の所属班・実績は変更しません。";
+ team.append(...teamField,help);
+ const locationField=field("recordLocation","pInlineWorkLocation","input","現場場所",
+  ["type","maxlength","autocomplete","placeholder"]);
+ const location=doc.createElement("div");location.className="form-group";location.append(...locationField);
+ const products=control("productInputList","pInlineCountFields","div");
+ products.setAttribute("aria-label","商材ごとの件数入力・2列表示");
+ const total=control("recordTotalCount","pInlineEntryTotals","div");
+ total.textContent="共有商材 0件｜協力店専用 0件";total.setAttribute("aria-live","polite");
+ const save=button("saveRecordButton","pInlineSave","実績を一括登録");
+ save.disabled=true;
+ const zero=button("noResultButton","pInlineZero","実績なし（0件報告）");
+ const clear=button("clearRecordButton","pInlineClear","入力をクリア");
+ const version=doc.createElement("span");version.id="pInlineVersion";version.className="p-inline-muted";
+ const status=control("recordSaveStatus","pInlineSaveStatus","div");
+ status.className="p-inline-muted";status.setAttribute("role","status");status.setAttribute("aria-live","polite");
+ root.replaceChildren(...date,...staff,team,location,products,total,save,zero,clear,version,status);
+ root.dataset.canonicalRecordControls="true";
+}
 function restoreSharedSalesPresentation(){
  if(!restoreSharedSalesSlots)return;
  delete appScreen.dataset.sharedSalesMounted;
  restoreSharedSalesSlots();
  restoreSharedSalesSlots=null;
+}
+// Use the self dashboard's ordered static controls as the layout authority.
+// Never copy owner data, IDs, inline styles, or finance event listeners.
+function buildPartnerCanonicalDashboardCards(grid){
+ const spec={
+  salesAnalysisToggle:["analysis","💰","売上分析","📈","件数分析","全体・班・商材"],
+  individualRankingToggle:["individual","🏆","個人ランキング","🏆","個人ランキング","件数順"],
+  productRankingToggle:["product","📦","商材別ランキング","📦","商材別ランキング","件数順"],
+  teamRankingToggle:["team","👥","班ランキング","👥","班ランキング","件数順"],
+  revenueChartToggle:["chart","📊","収益グラフ","📊","件数グラフ","班別の推移"],
+  allTeamsOverviewToggle:["detail","📋","班別詳細","📋","班別詳細","班・担当者"],
+  productSummaryToggle:["products","📦","商材別","📦","商材別","件数集計"],
+  reportBuilderToggle:["report","📣","報告文","📣","報告文","自動作成・コピー"],
+  dailyGoalCalculatorToggle:["goal","🎯","目標日割り計算","🎯","目標日割り計算","班・商材別の必要件数"],
+  dailySummaryToggle:["daily","📅","日別","📅","日別","日付別件数"],
+  recordHistoryToggle:["history","📝","登録履歴","📝","登録履歴","登録・訂正内容"]
+ };
+ const source=[...grid.children].filter(node=>node.classList.contains("dashboard-app-button"));
+ if(source.length!==Object.keys(spec).length||new Set(source.map(n=>n.id)).size!==source.length)return null;
+ const cards=[];
+ for(const node of source){
+  if(!Object.hasOwn(spec,node.id))return null;
+  const [panel,oldIcon,oldTitle,icon,title,meta]=spec[node.id];
+  if(node.querySelector(".dashboard-app-icon")?.textContent.trim()!==oldIcon||
+     node.querySelector(".dashboard-app-title")?.textContent.trim()!==oldTitle)return null;
+  const button=document.createElement("button");
+  button.type="button";button.className="dashboard-app-button";button.dataset.partnerPanel=panel;
+  for(const [className,value] of [["dashboard-app-icon",icon],["dashboard-app-title",title],["dashboard-app-meta",meta]]){
+   const span=document.createElement("span");span.className=className;span.textContent=value;button.append(span);
+  }
+  cards.push(button);
+ }
+ return cards;
 }
 function mountPartnerCanonicalNavigation(){
  if(restoreSharedSalesSlots)return true;
@@ -13448,7 +13803,9 @@ function mountPartnerCanonicalNavigation(){
  const staff=field("pInlineStaff");
  const location=field("pInlineWorkLocation");
  const team=pInline("pInlineWorkingTeam").parentElement;
- const cards=[...dashboardControls.children];
+ const cards=buildPartnerCanonicalDashboardCards(dashGrid);
+ const monthly=buildPartnerCanonicalMonthControls(dashboard);
+ if(!cards||!monthly)return false;
  const panels={record:"recordManagement",individual:"partnerPanelRankings",
   product:"partnerPanelRankings",team:"partnerPanelRankings",detail:"partnerPanelDetail",
   products:"partnerPanelProductSummary",report:"partnerPanelReport",goal:"partnerPanelGoal",
@@ -13479,8 +13836,9 @@ function mountPartnerCanonicalNavigation(){
  countGroup.replaceChildren(countGroup.querySelector(".record-total-label"),pInline("pInlineEntryTotals"));
  totals.replaceChildren(countGroup);
 
- dashTitle.replaceChildren(pInline("pInlineTitle"));
- dashSummary.replaceChildren(...partnerSummary.children);
+ // Reuse the original monthly title and summary grid. The selected-day
+ // counters remain in the hidden workspace for existing day-only panels.
+ dashSummary.replaceChildren(...monthly.cards);
  dashGrid.id="partnerSameAppNavigation";
  dashGrid.setAttribute("role","group");
  dashGrid.setAttribute("aria-label","営業実績管理メニュー");
@@ -13494,9 +13852,9 @@ function mountPartnerCanonicalNavigation(){
  }
  partnerPublishedTabIds=null;
  dashGrid.replaceChildren(...cards,details);
- dashboard.replaceChildren(dashTitle,pInline("pInlineReturnToOwnCompany"),
-  pInline("partnerGlobalDateToolbar"),pInline("pInlineStatus"),dashSummary,
-  dashGrid,pInline("partnerManagementTabs"));
+ dashboard.replaceChildren(dashTitle,monthly.toolbar,monthly.status,dashSummary,
+  pInline("pInlineReturnToOwnCompany"),pInline("partnerGlobalDateToolbar"),
+  pInline("pInlineStatus"),dashGrid,pInline("partnerManagementTabs"));
  const ownerMonthlyPending=dashboard.classList.contains("monthly-records-pending");
  dashboard.classList.remove("monthly-records-pending");
 
@@ -13574,7 +13932,7 @@ function renderPartnerCountAnalysisDrilldown(snap){
    person.count+=r.totalCount;person.records.push(r);people.set(r.staffId,person);
   }
   // Never infer a report from today's roster; preserve "未報告" vs 0.
-  if(["owner","leader"].includes(snap.role))for(const person of snap.staff){
+  if(!snap.periodMonth&&["owner","leader"].includes(snap.role))for(const person of snap.staff){
    if(person.active!==true||people.has(person.id)||
       (scope.id!=="all"&&person.teamId!==scope.id))continue;
    people.set(person.id,{id:person.id,name:person.name,reported:false,count:0,records:[]});
@@ -13623,7 +13981,7 @@ function renderPartnerCountChart(byTeam,byProduct,teamById,date){
   toolbar.append(button);
  }
  const caption=document.createElement("p");caption.className="p-inline-muted";
- caption.textContent="選択日 "+date+"｜保存済み件数だけを表示";
+ caption.textContent=(date.length===7?"月間 ":"選択日 ")+date+"｜保存済み件数だけを表示";
  chart.append(toolbar,caption,body);
  const data=partnerCountChartMode==="team"?
   [...byTeam].map(([id,count])=>({name:teamById.get(id)?.name||"当時の班未確認",count})):
@@ -13641,7 +13999,7 @@ function renderPartnerCountChart(byTeam,byProduct,teamById,date){
    Math.max(0,item.count/max*100)+"%";
   rail.append(bar);row.append(label,rail);body.append(row);
  }
- if(!data.length)partnerMainAppendRow(body,"この日の報告はありません","未報告を0件と判定しません");
+ if(!data.length)partnerMainAppendRow(body,date.length===7?"この月の報告はありません":"この日の報告はありません","未報告を0件と判定しません");
 }
 function renderPartnerCountOnlyExtras(){
  const snap=partnerInlineData;
@@ -13673,6 +14031,7 @@ function renderPartnerCountOnlyExtras(){
   privateTotals.set(id,(privateTotals.get(id)||0)+n);
  for(const [id,n] of [...privateTotals].sort((a,b)=>b[1]-a[1]))
   if(n)partnerMainAppendRow(products,(privateProductById.get(id)||"過去の専用商材")+"（社内のみ）",n+"件");
+ renderPartnerCanonicalPeriodPanels();
  if(partnerOptionalPublicationProtectionActive()){
   // Do not pre-render optional report/goal data from the mandatory editable
   // count-entry payload before Owner publication and tab API verification.
@@ -13838,6 +14197,7 @@ function installSharedCountFilters(where,anchor,{allowDirect=true}={}){
    const option=document.createElement("option");option.value=value;option.textContent=name;
    select.append(option);
   }
+  if(key==="Period"&&(where==="partner"||where==="partnerDetail"))select.value="month";
   select.addEventListener("change",()=>void loadSharedDailyStandings(where));
   field.append(select);filters.append(field);
  }
@@ -14203,7 +14563,9 @@ async function tryLoadVerifiedSameAppJointCount({where,date,partner,detail,statu
   if(!sharedDailyRankingIsCurrent(where,epoch,seq)||
      partnerInlineIdentity()!==identity||
      (!codeIdentity&&auth.currentUser?.uid!==uid)||
-     date!==pInline("pInlineDate").value||
+     kind!==(pInline("sharedCountPeriod"+where)?.value||"day")||
+     scope!==(pInline("sharedCountScope"+where)?.value||"joint")||
+     date!==partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth")?.value,pInline("pInlineDate").value)||
      tab!==(detail?"detail":partnerSameAppSelectedPanel))return true;
   renderPublishedPartnerCountTab({
    document,root:content,status,payload:published,appendRankRow:appendVerifiedCountRankRow,
@@ -14255,7 +14617,10 @@ async function loadSharedDailyStandings(where,force=false){
   partner?"partnerSharedRankingsStatus":named?"ownerSharedStatus"+named:"ownerSharedRankingsStatus";
  const contentField=detail?(partner?"partnerSharedDetailTree":"ownerSharedDetailTree"):
   partner?"partnerSharedRankingContent":named?"ownerSharedContent"+named:"ownerSharedRankingContent";
- const date=pInline(dateField).value;
+ const kind=pInline("sharedCountPeriod"+where)?.value||"day";
+ const scope=pInline("sharedCountScope"+where)?.value||"joint";
+ const date=partner&&NICO_SAME_APP_JOINT_HTTP_ENABLED===true?
+  partnerCanonicalJointPeriodDate(kind,pInline("pInlineDashboardMonth")?.value,pInline(dateField).value):pInline(dateField).value;
  const status=pInline(statusField);
  const content=pInline(contentField);
  const uid=auth.currentUser?.uid,epoch=sharedDailyRankingGeneration;
@@ -14277,8 +14642,6 @@ async function loadSharedDailyStandings(where,force=false){
  }
  status.textContent="会社・班・個人・商材の件数を照合しています…";
  try{
-  const kind=pInline("sharedCountPeriod"+where)?.value||"day";
-  const scope=pInline("sharedCountScope"+where)?.value||"joint";
   if(await tryLoadVerifiedSameAppJointCount({
    where,date,partner,detail,status,content,uid,epoch,seq,kind,scope
   }))return;
@@ -14395,9 +14758,9 @@ installSharedCountFilters("ownerDetail",pInline("ownerSharedDetailRefresh"));
 
 // Partner sees original dashboard-style menu, not the finance DOM.
 function renderPartnerRankingOnlyPanel(){
- const snap=partnerInlineData;
+ const snap=arguments[0]??partnerInlineData;
  if(!snap||snap.role==="hub")return;
- const rankings=pInline("pInlineRanking");rankings.replaceChildren();
+ const rankings=arguments[1]??pInline("pInlineRanking");rankings.replaceChildren();
  // When the verified published joint endpoint is selected, NEVER display
  // old partner-only scores next to the new shared standings. This is a
  // presentation-only guard; existing count save/history remains unchanged.
@@ -14466,7 +14829,7 @@ function renderPartnerRankingOnlyPanel(){
  for(const name of notReportedTeams)
   partnerMainAppendRow(rankings,name,"未報告（順位なし）");
  if(!rows.length&&!notReportedTeams.length)
-  partnerMainAppendRow(rankings,"まだ実績がありません","選択日の実績を確認してください");
+  partnerMainAppendRow(rankings,"まだ実績がありません",snap.periodMonth?"選択月の実績を確認してください":"選択日の実績を確認してください");
 }
 
 let partnerSameAppSelectedPanel="record";
@@ -14554,8 +14917,10 @@ function partnerSameAppSelectPanel(name){
   if(NICO_SAME_APP_JOINT_HTTP_ENABLED===true){
    const oldCard=oldDetail.closest(".p-inline-card");
    if(oldCard)oldCard.hidden=true;
+   pInline("partnerPanelDetail").dataset.publishedDetail="true";
    const published=pInline("partnerSharedDetailTree").closest(".p-inline-card");
    if(published){
+    published.hidden=false;
     const heading=published.querySelector("h3");
     if(heading)heading.textContent="公開済み協力店の班詳細（件数のみ）";
    }
@@ -14563,6 +14928,7 @@ function partnerSameAppSelectPanel(name){
    void loadSharedDailyStandings("partnerDetail",true);
   }else oldDetail.hidden=false;
  }
+ renderPartnerCanonicalPeriodPanels();
  if(partnerInlineData&&name==="history"&&
     !partnerOptionalPublicationProtectionActive())
   void loadPartnerRevisionHistory();
@@ -14760,6 +15126,19 @@ function renderPartnerEntryTotals(){
  if(partnerInlineHasUnsavedCounts())
   pInline("pInlineSaveStatus").textContent="未保存の件数があります。「一括登録」を押すまで反映されません。";
 }
+// Use the self record form's product-card structure and CSS, with only
+// count inputs; preserve each input's exact key and save/readback contract.
+function appendPartnerCanonicalCountField(grid,name,input){
+ const label=document.createElement("label");
+ label.className="product-input-group product-input-group--compact";
+ const title=document.createElement("div");title.className="product-input-group-title";
+ const text=document.createElement("span");text.className="product-input-name";text.textContent=name;title.append(text);
+ const plans=document.createElement("div");plans.className="product-plan-grid";
+ const cell=document.createElement("div");cell.className="product-plan-cell";
+ const unit=document.createElement("span");unit.className="product-plan-unit";unit.textContent="件数";
+ input.setAttribute("aria-label",name+" 件数");
+ cell.append(unit,input);plans.append(cell);label.append(title,plans);grid.append(label);
+}
 function partnerInlineRenderCounts(){
  const snap=partnerInlineData;
  if(!snap||snap.role==="hub")return;
@@ -14796,30 +15175,20 @@ function partnerInlineRenderCounts(){
  pInline("pInlineSaveStatus").textContent="";
  delete pInline("pInlineSaveStatus").dataset.result;
  if(individualProducts===null)for(const key of enabledKeys){
-  const label=document.createElement("label");
-  label.className="p-inline-field product-input-group product-input-group--compact";
-  const title=document.createElement("div");title.className="product-input-group-title";
-  const name=document.createElement("span");name.className="product-input-name";
-  name.textContent=key;title.append(name);label.append(title);
   const input=document.createElement("input");input.type="number";input.min="0";input.max="9999";
   input.step="1";input.inputMode="numeric";input.className="product-plan-input";input.dataset.countKey=key;
   input.value=String(entry?.counts?.[key]??0);
   input.addEventListener("input",renderPartnerEntryTotals);
-  label.append(input);grid.append(label);
+  appendPartnerCanonicalCountField(grid,key,input);
  }
  if(individualProducts!==null){
   for(const product of individualProducts){
-   const label=document.createElement("label");
-   label.className="p-inline-field product-input-group product-input-group--compact";
-   const title=document.createElement("div");title.className="product-input-group-title";
-   const name=document.createElement("span");name.className="product-input-name";
-   name.textContent=product.name;title.append(name);label.append(title);
    const input=document.createElement("input");input.type="number";input.min="0";
    input.max="9999";input.step="1";input.inputMode="numeric";input.className="product-plan-input";
    input.dataset.ownerProductId=product.id;
    input.value=String(entry?.ownerProductCounts?.[product.id]??0);
    input.addEventListener("input",renderPartnerEntryTotals);
-   label.append(input);grid.append(label);
+   appendPartnerCanonicalCountField(grid,product.name,input);
   }
   for(const key of enabledKeys){
    const prior=entry?.counts?.[key]??0;
@@ -14847,18 +15216,12 @@ function partnerInlineRenderCounts(){
    continue;
   }
   if(!product.active&&prior===0)continue;
-  const label=document.createElement("label");
-  label.className="p-inline-field product-input-group product-input-group--compact";
-  const title=document.createElement("div");title.className="product-input-group-title";
-  const name=document.createElement("span");name.className="product-input-name";
-  name.textContent=product.name+"（協力店専用）";
-  title.append(name);label.append(title);
   const input=document.createElement("input");input.type="number";input.min="0";
   input.max="9999";input.step="1";input.inputMode="numeric";input.className="product-plan-input";
   input.dataset.privateCountId=product.id;input.value=String(prior);
   if(!product.active)input.readOnly=true;
   input.addEventListener("input",renderPartnerEntryTotals);
-  label.append(input);grid.append(label);
+  appendPartnerCanonicalCountField(grid,product.name+"（協力店専用）",input);
  }
  pInline("pInlineSave").disabled=!staffId||partnerInlineBusy||
   (individualProducts!==null?individualProducts.length===0:snap.enabledCategories?.length===0)||(!entry&&
@@ -15026,6 +15389,7 @@ function partnerInlineRender(){
  if(!partnerOptionalPublicationProtectionActive()&&!snap.records.length)
   partnerMainAppendRow(history,"この日の登録はありません",
    "未報告は0件とは扱いません");
+ renderPartnerCanonicalPeriodPanels();
 }
 
 
@@ -15275,6 +15639,7 @@ async function loadPartnerRevisionHistory(){
 async function partnerInlineFetch(){
  const identity=partnerInlineIdentity();
  if(!identity)return false;
+ invalidatePartnerCanonicalMonth();
  const seq=++partnerInlineNonce;
  partnerInlineStatus("件数を読み込み中...");
  try{
