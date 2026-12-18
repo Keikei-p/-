@@ -39,3 +39,14 @@ for(const mode of ['revoked','changed','blocked'])test('fail closed '+mode,async
 for(const how of ['timer','hidden'])test('stale async route stays masked: '+how,async()=>{const h=harness();await h.hide();h.mode('pending');const opening=h.show();await tick();if(how==='timer')h.expire();else await h.hide();await tick();h.release();await opening;assert.equal(h.stats().logout,1);assert.equal(h.appScreen.style.opacity,'0');assert.equal(h.appScreen.inert,true)});
 test('manual logout clears retention',async()=>{const h=harness();await h.hide();h.auth.currentUser=null;await h.authCallback(null);assert.equal(h.appScreen.style.opacity,'1')});
 test('original startup stays memory-only; existing permission gate retained',()=>{assert.match(html,/await setPersistence\(auth, inMemoryPersistence\)/);assert.match(html,/if \(auth\.currentUser\) await signOut\(auth\)/);assert.equal((html.match(/document\.addEventListener\("visibilitychange"/g)||[]).length,1);assert.match(html,/canCurrentUserViewRevenueForTeam\(\s*team\.id\s*\)\s*\)\s*\{\s*const revenueGoalProgress/);});
+
+test('missing profile on resume must never create a new user document; fresh startup retains registration',async()=>{
+ const source=section('async function loadUserData(','const defaultThemeSettings');
+ for(const resume of [true,false]){
+  let creations=0,setup=0;
+  const ctx={nicoResumeTicket:resume?{}:null,db:{},doc:()=>({}),getDocFromServer:async()=>({exists:()=>false}),createUserDocument:async()=>{creations++;return {}},currentUserData:null,databaseStatus:{textContent:''},showCompanySetupScreen:async()=>{setup++},console:{error:()=>{}}};
+  const load=vm.runInNewContext(source+'\nloadUserData',ctx);
+  if(resume){await assert.rejects(load({uid:'synthetic'}),/retention_profile_missing/);assert.equal(creations,0);assert.equal(setup,0)}
+  else{assert.equal(await load({uid:'synthetic'}),false);assert.equal(creations,1);assert.equal(setup,1)}
+ }
+});
