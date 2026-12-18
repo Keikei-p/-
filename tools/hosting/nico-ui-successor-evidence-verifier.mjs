@@ -41,7 +41,7 @@ export function createEvidenceVerifier({runnerHead,ownerCommentId,ownerBodySha25
     need(q.realAccounts===true&&q.candidateRawSha256===pin.newIndexRawSha256&&q.environment==='ISOLATED_CANDIDATE_REAL_AUTH'&&q.productionBusinessWrites===0&&pass(q.checks,qaChecks),'REAL_CANDIDATE_QA_REQUIRED');
     const bt=time(b.validUntil);
     need(b.billingVerified===true&&b.recurringCostAdded===false&&Number.isFinite(bt)&&time(b.observedAt)<bt&&t<bt&&money(b.incurredJpy)&&money(b.remainingWithRollbackJpy)&&Number.isSafeInteger(b.incurredJpy+b.remainingWithRollbackJpy)&&b.incurredJpy+b.remainingWithRollbackJpy<=a.approvedCeilingJpy&&hex(b.billingEvidenceSha256),'COST_EVIDENCE_INVALID');
-    need(f.liveReadOnlyVerified===true&&f.functionsUnchanged===true&&f.rulesUnchanged===true&&f.baselineRelease===pin.baselineRelease&&f.completedFunctionStages===11&&hex(f.liveInventorySha256)&&hex(f.rulesEvidenceSha256),'FUNCTIONS_RULES_EVIDENCE_INVALID');
+    need(f.liveReadOnlyVerified===true&&f.previousOperatorsStopped===true&&f.functionsUnchanged===true&&f.rulesUnchanged===true&&f.baselineRelease===pin.baselineRelease&&f.completedFunctionStages===11&&hex(f.liveInventorySha256)&&hex(f.rulesEvidenceSha256),'FUNCTIONS_RULES_EVIDENCE_INVALID');
     const proof={candidate:pin.candidate,planSha256:planSha,ownerVerified:true,approvedForRelease:true,recurringCostAdded:false,independentReviewVerified:true,realCandidateAccountQAVerified:true,budgetVerified:true,functionsAndRulesVerified:true,ownerApprovalSha256:ownerBodySha256,reviewSha256:a.evidence.review.sha256,accountQASha256:a.evidence.accountQA.sha256,costSha256:a.evidence.cost.sha256,functionsRulesSha256:a.evidence.functionsRules.sha256};
     assertEvidence(pin,planSha,proof);return proof;
   };
