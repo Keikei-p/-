@@ -20519,13 +20519,9 @@ saveTeamGoalModal.onclick =
       }
 
 
-      await setDoc(
-        goalRef,
-        data,
-        {
-          merge: true
-        }
-      );
+      // Count and revenue goals must commit together or neither may change.
+      const goalBatch = writeBatch(db);
+      goalBatch.set(goalRef, data, {merge: true});
 
 
       if (
@@ -20572,21 +20568,16 @@ saveTeamGoalModal.onclick =
         }
 
 
-        await setDoc(
-          doc(
-            db,
-            "revenueGoals",
-            revenueGoalId
-          ),
+        goalBatch.set(
+          doc(db, "revenueGoals", revenueGoalId),
           revenueGoalData,
-          {
-            merge: true
-          }
+          {merge: true}
         );
 
       }
 
 
+      await goalBatch.commit();
       closeTeamGoalModal();
 
       showSuccess(
