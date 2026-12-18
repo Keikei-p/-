@@ -187,7 +187,7 @@ test('integrated candidate rejects wrong git blob even when declared hash matche
 });
 function readerFixture(){
   const calls=[],ctx=manual(),bucket='gcf-v2-sources-904932511564-asia-northeast1',old='nico-release-control/rr006-20261210.json';
-  let drift=false,wrongMain=false,wrongBytes=false;
+  let drift=false,wrongMain=false,wrongBytes=false,metaReadsAfterDrift=0;
   const object='nico-release-control/ui-successor/evidence/'+PLAN_SHA+'/review.json',bytes=Buffer.from('{"fixture":true}');
   const fetchImpl=async(url,o)=>{
     calls.push({url,method:o.method,headers:o.headers});assert.equal(o.method,'GET');assert.equal(o.redirect,'error');
@@ -204,7 +204,7 @@ function readerFixture(){
     const u=new URL(url),name=decodeURIComponent(u.pathname.split('/o/')[1]);assert.equal(u.origin,'https://storage.googleapis.com');
     if(name===old){
       if(u.searchParams.get('alt')==='media')return response(legacy());
-      return response({bucket,name,generation:drift&&calls.filter(c=>c.url===url).length>1?'101':'100'});
+      return response({bucket,name,generation:drift&&++metaReadsAfterDrift>1?'101':'100'});
     }
     assert.equal(name,object);
     if(u.searchParams.get('alt')==='media')return new Response(wrongBytes?Buffer.from('altered'):bytes);
