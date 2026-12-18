@@ -31,6 +31,12 @@ const cases=[
 ['round up',()=>assert.deepEqual(plan(100,99,3,1),{planned:3,elapsed:1,days:2,initial:34,remaining:1,required:1})],
 ['single permitted finance renderer',()=>{const anchor='if (\n    canCurrentUserViewRevenueForTeam(\n      team.id\n    )\n  ) {\n\n    const revenueGoalProgress';assert(html.includes(anchor));assert.equal(html.split('dailyRevenueSummary.textContent').length,2);assert(html.indexOf('dailyRevenueSummary.textContent')>html.indexOf(anchor));}],
 ['rules optional pair and existing gates',()=>{const a=rules.slice(rules.indexOf('match /revenueGoals/{goalId}'));assert(a.includes("!data.keys().hasAny(['plannedWorkDays', 'elapsedWorkDays'])"));assert(a.includes('data.elapsedWorkDays <= data.plannedWorkDays'));assert.equal(a.split('&& validRevenueWorkDays(request.resource.data)').length,3);assert.equal(a.split('!activeSecondaryPartnerContext()').length,4);assert(a.includes('allow delete: if false'));}],
-['existing login remains untouched',()=>assert(html.includes('void signOut(auth).catch(() => location.reload());'))]
+['original login markup, password flow and startup remain exact; approved resume is separately tested',()=>{
+ const hash=s=>{let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619)>>>0;return h.toString(16).padStart(8,'0')};
+ for(const [a,b,expected] of [["<main id=\"authScreen\">","</main>","f686aa50"],["async function login()","authButton.onclick","9d04c3ad"],["const auth =\n  getAuth(app);","auth.languageCode =","197427c7"]]){const i=html.indexOf(a),j=html.indexOf(b,i+a.length);assert(i>=0&&j>i);assert.equal(hash(html.slice(i,j)),expected);}
+ assert(html.includes('await ticket.user.getIdToken(true);'));
+ assert(html.includes('nicoResumeScope()!==ticket.scope'));
+ assert(html.includes('now-ticket.start<300000'));
+}]
 ];
 for(const [name,run] of cases)test(name,run);
