@@ -52,3 +52,45 @@ test('postcheck failure does not claim success or retry',async()=>{const f=fixtu
 test('journal checkpoint failure stops before create',async()=>{const f=fixture();f.deps.journal.checkpoint=async()=>false;await assert.rejects(f.run(),/DURABLE_CHECKPOINT_FAILED/);assert.deepEqual(f.calls,[])});
 
 test('changed evidence after claim cannot publish',async()=>{const f=fixture();let n=0;f.deps.verifyEvidence=async()=>({...f.proof,ownerApprovalSha256: n++ ? sha('changed') : f.proof.ownerApprovalSha256});await assert.rejects(f.run(),/APPROVAL_EVIDENCE_CHANGED/);assert.ok(!f.calls.includes('PUBLISH'))});
+
+import {createHostingAdapter} from './nico-ui-successor-hosting-adapter.mjs';
+function transportFixture({writeEnabled=true}={}){
+  const f=fixture(), calls=[];
+  let tokenReads=0, live=f.pin.rollbackVersion, release=f.pin.baselineRelease, phase='INITIAL', stored;
+  const expected=validateSnapshot(f.pin,f.snap,f.deps.raw);
+  const name=f.name, endpoint='https://firebasehosting.googleapis.com/v1beta1/';
+  const base='sites/nico-factory';
+  const token='test-fixture-token-not-a-real-credential-0000';
+  const response=(v,status=200)=>new Response(JSON.stringify(v),{status});
+  const fetchImpl=async(url,o)=>{
+    calls.push({url,method:o.method,redirect:o.redirect});
+    assert.equal(o.redirect,'error');
+    if(url.startsWith(endpoint)||url.startsWith('https://upload-firebasehosting.googleapis.com/')){
+      assert.equal(o.headers.Authorization,'Bearer '+token);assert.equal(o.headers['x-goog-user-project'],f.pin.project);
+    }else{assert.equal(o.headers.Authorization,undefined);return response({},401)}
+    if(url===endpoint+base+'/releases?pageSize=1')return response({releases:[{name:release,version:{name:live}}]});
+    if(url===endpoint+f.pin.rollbackVersion)return response(f.snap.version);
+    if(url===endpoint+name)return response({name,status:phase==='FINALIZED'?'FINALIZED':'CREATED',config:expected.config});
+    if(url===endpoint+f.pin.rollbackVersion+'/files?pageSize=1000'||url===endpoint+name+'/files?pageSize=1000'){
+      const files=url.includes(name+'/files')?stored:f.snap.files;
+      return response({files:Object.entries(files).map(([path,hash])=>({path,hash,status:'ACTIVE'}))});
+    }
+    if(url===endpoint+base+'/versions'&&o.method==='POST'){phase='CREATED';assert.deepEqual(JSON.parse(o.body).config,expected.config);return response({name,status:'CREATED'})}
+    if(url===endpoint+name+':populateFiles'&&o.method==='POST'){stored=JSON.parse(o.body).files;return response({uploadRequiredHashes:[f.pin.newIndexGzipSha256],uploadUrl:'https://upload-firebasehosting.googleapis.com/upload/'+name+'/files'})}
+    if(url==='https://upload-firebasehosting.googleapis.com/upload/'+name+'/files/'+f.pin.newIndexGzipSha256){assert.equal(sha(o.body),f.pin.newIndexGzipSha256);return response({})}
+    if(url===endpoint+name+'?updateMask=status'&&o.method==='PATCH'){phase='FINALIZED';return response({name,status:'FINALIZED'})}
+    if(url===endpoint+base+'/releases?versionName='+encodeURIComponent(name)&&o.method==='POST'){live=name;release=base+'/releases/1234';return response({version:{name}})}
+    throw Error('UNEXPECTED_FIXTURE_REQUEST');
+  };
+  const adapter=createHostingAdapter({pin:f.pin,planSha:f.planSha,writeEnabled,fetchImpl,getToken:async()=>{tokenReads++;return token}});
+  return {...f,adapter,expected,calls,tokenReads:()=>tokenReads,drift:()=>{release=base+'/releases/9999'}};
+}
+const labels=f=>({nico_ui_plan:f.planSha.slice(0,63)});
+test('adapter defaults to no writes or token reads on rejected write',async()=>{const f=transportFixture({writeEnabled:false});await assert.rejects(f.adapter.createVersion({config:f.expected.config,labels:labels(f)}),/WRITE_DISABLED/);assert.equal(f.tokenReads(),0);assert.deepEqual(f.calls,[])});
+test('adapter reads exact 57 files without writes',async()=>{const f=transportFixture();const snap=await f.adapter.readSnapshot();assert.equal(fingerprint(snap.files),f.pin.originalManifestSha256);assert.ok(f.calls.every(c=>c.method==='GET'))});
+test('adapter refuses other version before network',async()=>{const f=transportFixture();await assert.rejects(f.adapter.readVersion('sites/other/versions/aaaaaaaaaaaaaaaa'),/VERSION_SCOPE/);assert.deepEqual(f.calls,[])});
+test('adapter refuses changed config and labels',async()=>{const f=transportFixture();await assert.rejects(f.adapter.createVersion({config:{},labels:labels(f)}),/CREATE_SCOPE/);await assert.rejects(f.adapter.createVersion({config:f.expected.config,labels:{}}),/CREATE_SCOPE/);assert.deepEqual(f.calls,[])});
+test('adapter exact mock write sequence, upload and publish once',async()=>{const f=transportFixture();const a=f.adapter;await a.createVersion({config:f.expected.config,labels:labels(f)});await a.populateFiles(f.name,f.expected.files);await a.uploadIndex(f.name,f.pin.newIndexGzipSha256,f.expected.gzip);await a.finalizeVersion(f.name);assert.equal((await a.publishVersion(f.name)).version.name,f.name);await assert.rejects(a.publishVersion(f.name),/PUBLISH_SCOPE/);assert.equal(f.calls.filter(c=>c.method==='POST'&&c.url.includes('/releases?versionName=')).length,1)});
+test('adapter rejects noncandidate upload and early publish',async()=>{const f=transportFixture();const a=f.adapter;await a.createVersion({config:f.expected.config,labels:labels(f)});await a.populateFiles(f.name,f.expected.files);await assert.rejects(a.uploadIndex(f.name,f.pin.newIndexGzipSha256,Buffer.from('wrong')),/UPLOAD_SCOPE/);await assert.rejects(a.publishVersion(f.name),/PUBLISH_SCOPE/);assert.ok(!f.calls.some(c=>c.url.includes('upload-firebasehosting')))});
+test('adapter blocks stale release before publish',async()=>{const f=transportFixture();const a=f.adapter;await a.createVersion({config:f.expected.config,labels:labels(f)});await a.populateFiles(f.name,f.expected.files);await a.uploadIndex(f.name,f.pin.newIndexGzipSha256,f.expected.gzip);await a.finalizeVersion(f.name);f.drift();await assert.rejects(a.publishVersion(f.name),/PUBLISH_BASELINE_CHANGED/);assert.ok(!f.calls.some(c=>c.method==='POST'&&c.url.includes('/releases?versionName=')))});
+test('public check sends no ADC token and fails wrong content',async()=>{const f=transportFixture();await assert.rejects(f.adapter.verifyPublicBefore(f.pin),/PUBLIC_BYTES_MISMATCH/);assert.equal(f.tokenReads(),0)});
