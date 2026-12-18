@@ -4446,7 +4446,10 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] #partnerSharedDetailTree details>div.p-inline-row{margin:7px 2px;padding:10px}
 
 #appScreen[data-partner-count-only="true"] > :not(.user-bar){display:none!important}
-#appScreen[data-partner-count-only="true"][data-shared-sales-mounted="true"] > :is(#recordManagement,#dashboard){display:block!important}
+#appScreen[data-partner-count-only="true"][data-shared-sales-mounted="true"] > :is(#recordManagement,#dashboard,.status-card){display:block!important}
+#appScreen[data-partner-count-only="true"] #dashboardDetailArea:has(>#partnerSameAppDashboardDetails[hidden]){display:none!important}
+#appScreen[data-partner-count-only="true"] #pInlineSaveStatus:empty{display:none!important}
+#appScreen[data-partner-count-only="true"] #pInlineStatus:empty{display:none!important}
 #partnerInlineWorkspace[hidden]{display:none!important}
 #appScreen[data-partner-count-only="true"] .user-bar .management-tab-shell{display:none!important}
 #appScreen:not([data-partner-count-only="true"]) .partner-safe-menu{display:none!important}
@@ -4499,7 +4502,6 @@ body.product-reordering .product-list {
 @media(max-width:360px){.partner-count-team-member-products>.partner-count-team-cb-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
 
 
-#appScreen[data-partner-count-only="true"] .dashboard-app-grid .dashboard-app-button{font:inherit}
 #authScreen[data-partner-invite="true"] .auth-wrapper{display:none!important}
 #appScreen[data-partner-count-only="true"] .p-inline-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:12px 0}
 #appScreen[data-partner-count-only="true"] #partnerGlobalDateToolbar[hidden]{display:none!important}
@@ -4516,7 +4518,6 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] #pInlineStatus{min-height:24px;font-weight:700}
 #partnerInviteAtMain{max-width:600px;margin:24px auto;padding:20px;border:1px solid var(--border);border-radius:14px;background:var(--card,#fff)}
 #partnerInviteAtMain button{min-height:46px}
-#appScreen[data-partner-count-only="true"] #pInlineCountFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 #appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field{min-width:0;padding:10px 8px;border:1px solid var(--border);border-radius:10px}
 #appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field input{width:100%;min-width:0;box-sizing:border-box;text-align:center;font-size:18px;font-weight:700}
 #appScreen[data-partner-count-only="true"] #pInlineCountFields .product-input-name{white-space:normal;overflow-wrap:anywhere}
@@ -4567,7 +4568,7 @@ body.product-reordering .product-list {
 #appScreen[data-partner-count-only="true"] #partnerPanelMembers .p-inline-field{margin-bottom:10px}
 @media(max-width:350px){#appScreen[data-partner-count-only="true"] #pInlinePeople{grid-template-columns:1fr}}
 
-@media(max-width:430px){#appScreen[data-partner-count-only="true"] #pInlineCountFields{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field{padding:8px 5px;font-size:12px}}
+@media(max-width:430px){#appScreen[data-partner-count-only="true"] #pInlineCountFields .p-inline-field{padding:8px 5px;font-size:12px}}
 </style>
 
 
@@ -13773,100 +13774,172 @@ function buildPartnerCanonicalDashboardCards(grid){
   const [panel,oldIcon,oldTitle,icon,title,meta]=spec[node.id];
   if(node.querySelector(".dashboard-app-icon")?.textContent.trim()!==oldIcon||
      node.querySelector(".dashboard-app-title")?.textContent.trim()!==oldTitle)return null;
-  const button=document.createElement("button");
-  button.type="button";button.className="dashboard-app-button";button.dataset.partnerPanel=panel;
-  for(const [className,value] of [["dashboard-app-icon",icon],["dashboard-app-title",title],["dashboard-app-meta",meta]]){
-   const span=document.createElement("span");span.className=className;span.textContent=value;button.append(span);
-  }
-  cards.push(button);
+  cards.push({node,panel,icon,title,meta});
  }
  return cards;
 }
 function mountPartnerCanonicalNavigation(){
  if(restoreSharedSalesSlots)return true;
-
- const form=pInline("recordManagement"), dashboard=pInline("dashboard");
- const workspace=pInline("partnerInlineWorkspace");
- const formControls=pInline("partnerRecordControls");
- const dashboardControls=pInline("partnerDashboardControls");
- const formGrid=form.querySelector(":scope > .record-grid");
- const [dateGroup,staffGroup]=formGrid.children;
- const totals=form.querySelector(".record-total-grid");
- const countGroup=pInline("recordTotalCount").parentElement;
- const dashTitle=dashboard.querySelector(":scope > .dashboard-title");
- const dashSummary=dashboard.querySelector(":scope > .dashboard-summary");
- const dashGrid=dashboard.querySelector(":scope > .dashboard-app-grid");
- const partnerSummary=workspace.querySelector(".dashboard-summary");
- const details=pInline("partnerSameAppDashboardDetails");
- const field=id=>[formControls.querySelector('label[for="'+id+'"]'),pInline(id)];
- const date=field("pInlineRecordDate");
- const staff=field("pInlineStaff");
- const location=field("pInlineWorkLocation");
- const team=pInline("pInlineWorkingTeam").parentElement;
- const cards=buildPartnerCanonicalDashboardCards(dashGrid);
- const monthly=buildPartnerCanonicalMonthControls(dashboard);
- if(!cards||!monthly)return false;
- const panels={record:"recordManagement",individual:"partnerPanelRankings",
-  product:"partnerPanelRankings",team:"partnerPanelRankings",detail:"partnerPanelDetail",
-  products:"partnerPanelProductSummary",report:"partnerPanelReport",goal:"partnerPanelGoal",
-  daily:"partnerPanelDaily",history:"partnerPanelHistory",analysis:"partnerPanelAnalysis",
-  chart:"partnerPanelChart",members:"partnerPanelMembers"};
- const snapshot=new Map([
-  workspace,formControls,dashboardControls,partnerSummary,location[0].parentElement,
-  details.parentElement,form,dashboard,dateGroup,staffGroup,totals,countGroup,
-  dashTitle,dashSummary,dashGrid
- ].map(node=>[node,[...node.childNodes]]));
-
- // Swap the content of the original form, summary and grid. The original
- // role-specific controls and values are detached with their listeners.
- form.replaceChildren(
-  form.querySelector(":scope > .record-title"),
-  form.querySelector(":scope > .record-description"),
-  formGrid,
-  form.querySelector(":scope > .section-title"),
-  pInline("pInlineCountFields"),
-  totals.parentElement,
-  pInline("pInlineSave"),pInline("pInlineZero"),pInline("pInlineClear"),
-  pInline("pInlineVersion"),pInline("pInlineSaveStatus")
- );
- team.style.marginTop="14px";
- location[0].style.marginTop="14px";
- dateGroup.replaceChildren(...date,team);
- staffGroup.replaceChildren(...staff,...location);
- countGroup.replaceChildren(countGroup.querySelector(".record-total-label"),pInline("pInlineEntryTotals"));
- totals.replaceChildren(countGroup);
-
- // Reuse the original monthly title and summary grid. The selected-day
- // counters remain in the hidden workspace for existing day-only panels.
- dashSummary.replaceChildren(...monthly.cards);
- dashGrid.id="partnerSameAppNavigation";
- dashGrid.setAttribute("role","group");
- dashGrid.setAttribute("aria-label","営業実績管理メニュー");
- for(const button of cards){
-  const name=button.dataset.partnerPanel;
-  button.hidden=NICO_PARTNER_TAB_UI_ENABLED===true&&name!=="record";
-  button.removeAttribute("aria-hidden");
-  button.setAttribute("aria-pressed","false");
-  button.setAttribute("aria-expanded","false");
-  button.setAttribute("aria-controls",panels[name]);
- }
- partnerPublishedTabIds=null;
- dashGrid.replaceChildren(...cards,details);
- dashboard.replaceChildren(dashTitle,monthly.toolbar,monthly.status,dashSummary,
-  pInline("pInlineReturnToOwnCompany"),pInline("partnerGlobalDateToolbar"),
-  pInline("pInlineStatus"),dashGrid,pInline("partnerManagementTabs"));
- const ownerMonthlyPending=dashboard.classList.contains("monthly-records-pending");
- dashboard.classList.remove("monthly-records-pending");
-
- restoreSharedSalesSlots=()=>{
-  for(const [node,children] of snapshot)node.replaceChildren(...children);
-  dashGrid.removeAttribute("id");
-  dashGrid.removeAttribute("role");
-  dashGrid.removeAttribute("aria-label");
-  dashboard.classList.toggle("monthly-records-pending",ownerMonthlyPending);
+ const form=pInline("recordManagement"),dashboard=pInline("dashboard"),workspace=pInline("partnerInlineWorkspace");
+ const formControls=pInline("partnerRecordControls"),details=pInline("partnerSameAppDashboardDetails");
+ const grid=dashboard?.querySelector(":scope > .dashboard-app-grid");
+ const cards=grid&&buildPartnerCanonicalDashboardCards(grid);
+ const monthToolbar=dashboard?.querySelector(":scope > .dashboard-select");
+ const monthSummary=dashboard?.querySelector(":scope > .dashboard-summary");
+ const detailShell=pInline("dashboardDetailArea");
+ const teamGroup=pInline("recordCorrectionTeamGroup"),support=pInline("recordSupportMembersLabel");
+ const financeCount=pInline("recordTotalRevenue")?.parentElement;
+ const financeMonth=pInline("monthlyRevenue")?.parentElement;
+ const monthStatus=pInline("monthlyRecordsStatus");
+ const dateToolbar=pInline("partnerGlobalDateToolbar"),status=pInline("pInlineStatus");
+ const returnButton=pInline("pInlineReturnToOwnCompany"),management=pInline("partnerManagementTabs");
+ if(!form||!dashboard||!workspace||!formControls||!details||!cards||!monthToolbar||!monthSummary||!detailShell||
+    !teamGroup||!support||!financeCount||!financeMonth||!monthStatus||!dateToolbar||!status||!returnButton||!management)return false;
+ // The Owner nodes themselves are the presentation authority. Partner nodes
+ // created at startup are inert event adapters; they must not remain visible.
+ // Preserve original node identities, attributes, child lists and form state.
+ const aliases=[
+  ["recordDate","pInlineRecordDate"],["recordMember","pInlineStaff"],
+  ["recordCorrectionTeam","pInlineWorkingTeam"],["recordLocation","pInlineWorkLocation"],
+  ["productInputList","pInlineCountFields"],["recordTotalCount","pInlineEntryTotals"],
+  ["saveRecordButton","pInlineSave"],["noResultButton","pInlineZero"],
+  ["clearRecordButton","pInlineClear"],["recordSaveStatus","pInlineSaveStatus"]
+ ];
+ const pairs=aliases.map(([a,b])=>({a,b,canonical:pInline(a),adapter:pInline(b)}));
+ if(pairs.some(x=>!x.canonical||!x.adapter||!form.contains(x.canonical)||!formControls.contains(x.adapter)))return false;
+ const monthly=[["dashboardMonth","pInlineDashboardMonth"],["monthlyCount","pInlineMonthCount"],
+  ["monthlyWorkDays","pInlineMonthWorkDays"],["monthlyRecordsStatus","pInlineMonthStatus"]]
+  .map(([a,b])=>({a,b,node:pInline(a)}));
+ if(monthly.some(x=>!x.node||!dashboard.contains(x.node)))return false;
+ const saved=new Map();
+ const remember=node=>{
+  if(!node||saved.has(node))return;
+  saved.set(node,{children:[...node.childNodes],attrs:[...node.attributes].map(a=>[a.name,a.value]),
+   value:["INPUT","SELECT","TEXTAREA"].includes(node.tagName)?node.value:undefined,
+   checked:node.tagName==="INPUT"?node.checked:undefined});
  };
- appScreen.dataset.sharedSalesMounted="true";
- return true;
+ for(const node of [workspace,formControls,form,dashboard,grid,detailShell,details,monthToolbar,monthSummary,
+    financeCount.parentElement,teamGroup,support,support.nextElementSibling,status,dateToolbar,returnButton,management])remember(node);
+ for(const {a,canonical} of pairs){
+  remember(canonical);
+  remember(form.querySelector('label[for="'+a+'"]'));
+ }
+ for(const {node} of monthly)remember(node);
+ for(const {node} of cards){remember(node);for(const child of node.children)remember(child);}
+ const version=pInline("pInlineVersion");
+ if(!version)return false;
+ remember(version);
+ const routes=new Map();
+ const capture=event=>{
+  if(appScreen.dataset.partnerCountOnly!=="true")return;
+  const target=event.target;
+  const card=target.closest?.("button[data-partner-panel]");
+  if(event.type==="click"&&card&&grid.contains(card)){
+   event.stopImmediatePropagation();event.preventDefault();
+   if(!card.hidden&&!card.disabled)partnerSameAppTogglePanel(card.dataset.partnerPanel);
+   return;
+  }
+  const adapter=routes.get(target);
+  if(!adapter)return;
+  // Original Owner click/change listeners never run for the count principal.
+  // Preserve the same event semantics through the existing count-only adapter.
+  event.stopImmediatePropagation();
+  const fn=adapter["on"+event.type];
+  if(typeof fn==="function")fn.call(target,event);
+ };
+ const restore=()=>{
+  appScreen.removeEventListener("click",capture,true);
+  appScreen.removeEventListener("change",capture,true);
+  for(const [node,old] of saved){
+   node.replaceChildren(...old.children);
+   for(const a of [...node.attributes])node.removeAttribute(a.name);
+   for(const [name,value] of old.attrs)node.setAttribute(name,value);
+  }
+  for(const [node,old] of saved){
+   if(old.value!==undefined)node.value=old.value;
+   if(old.checked!==undefined)node.checked=old.checked;
+  }
+ };
+ // Mount is synchronous and fail-closed. If a required element is missing
+ // or any step throws, restore the original structure before returning.
+ try{
+  formControls.replaceChildren();
+  for(const {a,b,canonical,adapter} of pairs){
+   const label=form.querySelector('label[for="'+a+'"]');
+   if(label)label.htmlFor=b;
+   canonical.id=b;
+   if(["SELECT","DIV"].includes(canonical.tagName))canonical.replaceChildren();
+   if(canonical.tagName==="INPUT")canonical.value="";
+   if(canonical.tagName==="BUTTON")canonical.disabled=b==="pInlineSave";
+   routes.set(canonical,adapter);
+  }
+  pInline("pInlineRecordDate").value=pInline("pInlineDate").value;
+  pInline("pInlineCountFields").setAttribute("aria-label","商材ごとの件数入力");
+  pInline("pInlineEntryTotals").textContent="0件";
+  pInline("pInlineSaveStatus").style.display="block";
+  teamGroup.style.display="block";
+  const help=teamGroup.querySelector("div");
+  if(help){remember(help);help.textContent="初回登録時のみ選択できます。過去の所属班・実績は変更しません。";}
+  support.style.display="none";
+  if(support.nextElementSibling?.tagName==="DIV")support.nextElementSibling.style.display="none";
+  financeCount.remove();
+  pInline("pInlineSaveStatus").before(version);
+
+  // Reuse the original month input, count and work-day cards and status.
+  // Financial card is physically disconnected, not merely visually masked.
+  for(const {b,node} of monthly)node.id=b;
+  const month=pInline("pInlineDashboardMonth");
+  month.value=pInline("pInlineDate").value.slice(0,7);
+  pInline("pInlineMonthCount").textContent="—";
+  pInline("pInlineMonthWorkDays").textContent="—";
+  monthStatus.style.display="block";
+  monthStatus.textContent="月間件数は未取得です。月を選択し、取得してください。";
+  financeMonth.remove();
+  const refresh=document.createElement("button");refresh.type="button";refresh.className="team-action-button";
+  refresh.id="pInlineMonthRefresh";refresh.textContent="月間件数を取得";
+  refresh.onclick=()=>void refreshPartnerCanonicalMonth();monthToolbar.append(refresh);
+  routes.set(month,{onchange:()=>{invalidatePartnerCanonicalMonth();invalidatePartnerCanonicalJointPeriod();}});
+
+  const panels={individual:"partnerPanelRankings",product:"partnerPanelRankings",team:"partnerPanelRankings",
+   detail:"partnerPanelDetail",products:"partnerPanelProductSummary",report:"partnerPanelReport",goal:"partnerPanelGoal",
+   daily:"partnerPanelDaily",history:"partnerPanelHistory",analysis:"partnerPanelAnalysis",chart:"partnerPanelChart"};
+  grid.id="partnerSameAppNavigation";grid.setAttribute("role","group");
+  grid.setAttribute("aria-label","営業実績管理メニュー");
+  for(const {node,panel,icon,title,meta} of cards){
+   node.removeAttribute("id");node.style.removeProperty("display");
+   node.dataset.partnerPanel=panel;node.hidden=NICO_PARTNER_TAB_UI_ENABLED===true;
+   node.removeAttribute("aria-hidden");node.setAttribute("aria-pressed","false");
+   node.setAttribute("aria-expanded","false");node.setAttribute("aria-controls",panels[panel]);
+   node.querySelector(".dashboard-app-icon").textContent=icon;
+   node.querySelector(".dashboard-app-title").textContent=title;
+   const m=node.querySelector(".dashboard-app-meta");m.removeAttribute("id");m.textContent=meta;
+  }
+  // Reuse the original dashboard detail frame. Detach every Owner-only panel
+  // before displaying the authenticated count panel. No financial renderer runs.
+  detailShell.replaceChildren(details);
+  detailShell.hidden=false;
+  details.classList.remove("dashboard-detail-area");
+  details.classList.add("dashboard-app-content");
+  details.hidden=true;
+  grid.append(detailShell);
+  partnerPublishedTabIds=null;
+  monthToolbar.after(returnButton);
+  // Keep date and refresh functionality, but avoid a separate dashboard toolbar.
+  // The record date is the primary date; the secondary date toolbar appears in
+  // the detail frame. Status remains visible for fail-closed API errors.
+  details.prepend(dateToolbar);
+  dateToolbar.hidden=true;
+  monthStatus.after(status);
+  dashboard.append(management);
+  dashboard.classList.remove("monthly-records-pending");
+  appScreen.addEventListener("click",capture,true);
+  appScreen.addEventListener("change",capture,true);
+  restoreSharedSalesSlots=restore;
+  appScreen.dataset.sharedSalesMounted="true";
+  return true;
+ }catch{
+  restore();delete appScreen.dataset.sharedSalesMounted;return false;
+ }
 }
 // Count-only counterpart of the self dashboard's analysis scope/actions.
 // Only the authenticated getPartnerWorkspace snapshot is read; no writes.
@@ -14837,18 +14910,20 @@ function partnerSameAppPositionPanel(name){
  const grid=pInline("partnerSameAppNavigation");
  const management=pInline("partnerManagementTabs");
  const detail=pInline("partnerSameAppDashboardDetails");
+ const frame=pInline("dashboardDetailArea");
+ const displayFrame=frame?.contains(detail)?frame:detail;
  const canonical=[...grid.querySelectorAll("[data-partner-panel]")];
  const manageButtons=typeof management?.querySelectorAll==="function"
   ?[...management.querySelectorAll("[data-partner-panel]")]:[];
  const button=[...canonical,...manageButtons].find(b=>b.dataset.partnerPanel===name&&!b.hidden);
- if(!button){grid.before(detail);return;}
+ if(!button){grid.before(displayFrame);return;}
  // Hidden management shortcuts must still open the content area from the
  // visible safe hamburger; never append a panel inside a display:none menu.
- if(manageButtons.includes(button)){management.after(detail);return;}
+ if(manageButtons.includes(button)){management.after(displayFrame);return;}
  // Keep the opened panel directly below the button's row, also on mobile.
  const siblings=canonical.includes(button)?canonical:manageButtons.filter(b=>!b.hidden);
  const row=siblings.filter(b=>b.offsetTop===button.offsetTop);
- (row[row.length-1]||button).after(detail);
+ (row[row.length-1]||button).after(displayFrame);
 }
 function partnerSameAppSelectPanel(name){
  if(!partnerPublishedTabAllowed(name)){
