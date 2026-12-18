@@ -87,3 +87,25 @@ test("monthly team groups preserve distinct member IDs, saved team, zero and unk
  const groups=JSON.parse(JSON.stringify(build({categories:["A"],staff:[{id:"s",name:"担当"},{id:"s2",name:"担当"}],teams:[{id:"t",name:"旧班",active:false}],records:[row("s","t",3),row("s","t",2),row("s2","t",0),row("s",null,4)]})));
  assert.equal(groups.length,2);assert.equal(groups[0].totalCount,5);assert.equal(groups[0].members.length,2);assert.equal(groups[0].members[0].totalCount,5);assert.equal(groups[0].members[1].totalCount,0);assert.equal(groups[1].id,null);assert.equal(groups[1].totalCount,4);
 });
+
+test("joint month selection follows the canonical month and invalidates stale in-flight partner views",async()=>{
+ const vm=require("node:vm"),html=fs.readFileSync("index.html","utf8");
+ const a=html.indexOf("function partnerCanonicalJointPeriodDate("),b=html.indexOf("function buildPartnerCanonicalMonthControls(",a);
+ assert(a>=0&&b>a);
+ const nodes={pInlineDashboardMonth:{value:"2026-11"},pInlineDate:{value:"2026-12-18"},sharedCountPeriodpartner:{value:"month"},sharedCountPeriodpartnerDetail:{value:"day"},partnerSharedRankingsStatus:{textContent:"old"},partnerSharedRankingContent:{replaceChildren(){this.cleared=true;}}};
+ const nonce=new Map([["partner",2],["partnerDetail",7]]);
+ const ctx=vm.createContext({NICO_SAME_APP_JOINT_HTTP_ENABLED:true,pInline:id=>nodes[id],sharedDailyRankingViewNonce:nonce});
+ vm.runInContext(html.slice(a,b),ctx);
+ assert.equal(ctx.partnerCanonicalJointPeriodDate("month","2026-11","2026-12-18"),"2026-11-01");
+ assert.equal(ctx.partnerCanonicalJointPeriodDate("day","2026-11","2026-12-18"),"2026-12-18");
+ assert.equal(ctx.partnerCanonicalJointPeriodDate("week","2026-11","2026-12-18"),"2026-12-18");
+ assert.equal(ctx.partnerCanonicalJointPeriodDate("month","2026-13","2026-12-18"),"");
+ assert.equal(ctx.partnerCanonicalJointPeriodDate("year","2026-11","2026-12-18"),"");
+ ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);assert.equal(nonce.get("partnerDetail"),7);assert.equal(nodes.partnerSharedRankingContent.cleared,true);
+ ctx.NICO_SAME_APP_JOINT_HTTP_ENABLED=false;ctx.invalidatePartnerCanonicalJointPeriod();assert.equal(nonce.get("partner"),3);
+ const i=html.indexOf("async function loadSharedDailyStandings("),j=html.indexOf('pInline("partnerSharedRankingsRefresh").onclick=',i);
+ const loadSource=html.slice(i,j);let calls=[];
+ const load=vm.runInNewContext("("+loadSource+")",{NICO_SAME_APP_JOINT_HTTP_ENABLED:true,pInline:id=>nodes[id],auth:{currentUser:{uid:"p"}},getTodayString:()=>"2026-12-18",partnerCanonicalJointPeriodDate,sharedDailyRankingGeneration:0,sharedDailyRankingViewNonce:nonce,tryLoadVerifiedSameAppJointCount:async args=>{calls.push(args);return true;}});
+ await load("partner");assert.equal(calls[0].date,"2026-11-01");assert.equal(calls[0].kind,"month");
+ nodes.sharedCountPeriodpartner.value="day";await load("partner");assert.equal(calls[1].date,"2026-12-18");assert.equal(calls[1].kind,"day");
+});
