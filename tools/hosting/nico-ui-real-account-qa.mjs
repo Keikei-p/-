@@ -103,7 +103,10 @@ async function run(){
  const pr=execFileSync('gh',['api','repos/'+REPO+'/pulls/862','--jq','.head.sha'],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
  need(pr===HEAD,'CANDIDATE_HEAD_CHANGED');
  const {chromium}=await import('playwright');
- const browser=await chromium.launch({headless:false});
+ const channel=process.env.NICO_QA_BROWSER_CHANNEL??'';
+ need(['','msedge','chrome'].includes(channel),'UNAPPROVED_BROWSER_CHANNEL');
+ const browser=await chromium.launch({headless:false,...(channel?{channel}:{})});
+ console.log('QA_BROWSER='+ (channel||'bundled-chromium')+'; ISOLATED_CONTEXT_REQUIRED');
  const rl=createInterface({input:process.stdin,output:process.stdout});
  try{
   for(const role of ['OWNER','PARTNER']){
