@@ -1,0 +1,71 @@
+name: NICO UI successor read-only preflight
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Exact confirmation for read-only production metadata checks (not release)
+        required: true
+        type: string
+      candidate:
+        description: Exact reviewed UI candidate SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: nico-factory-hosting
+  cancel-in-progress: false
+
+jobs:
+  read-only:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      inputs.confirmation == 'CONFIRM_NICO_UI_READONLY_PREFLIGHT' &&
+      inputs.candidate == 'f1f7d58425dd58cc5d11bf5c2e4783382ee60746'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify immutable preflight before credential access
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          command -v gh >/dev/null
+          command -v gcloud >/dev/null
+          file="$RUNNER_TEMP/nico-ui-preflight.mjs"
+          gh api 'repos/Keikei-p/-/issues/comments/7828543401' --jq .body |
+            sed -n '/^NICO_PREFLIGHT_BASE64_BEGIN$/,/^NICO_PREFLIGHT_BASE64_END$/p' |
+            sed '1d;$d' | base64 -d > "$file"
+          test "$(wc -c < "$file")" -eq 8907
+          printf '%s  %s\n' 0596316e55a4b9c7d640a6fc7ba0e5a0bcc4ee66cb06fca02cfa0823ad14b4d4 "$file" | sha256sum -c -
+          node --check "$file"
+          echo IMMUTABLE_PREFLIGHT=PASS
+      - name: Read-only live Hosting comparison using existing ADC
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          file="$RUNNER_TEMP/nico-ui-preflight.mjs"
+          test "$(wc -c < "$file")" -eq 8907
+          printf '%s  %s\n' 0596316e55a4b9c7d640a6fc7ba0e5a0bcc4ee66cb06fca02cfa0823ad14b4d4 "$file" | sha256sum -c -
+          test -n "$FIREBASE_SERVICE_ACCOUNT_JSON" || { echo EXISTING_ADC_UNAVAILABLE; exit 1; }
+          secrets_dir="$(mktemp -d "$RUNNER_TEMP/nico-ui-adc.XXXXXX")"
+          trap 'rm -f -- "$secrets_dir/adc.json" "$file"; rmdir -- "$secrets_dir"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$secrets_dir/adc.json"
+          unset FIREBASE_SERVICE_ACCOUNT_JSON
+          export GOOGLE_APPLICATION_CREDENTIALS="$secrets_dir/adc.json"
+          gcloud auth application-default print-access-token --quiet >/dev/null 2>&1 || { echo EXISTING_ADC_FAILED; exit 1; }
+          echo EXISTING_ADC=PASS
+          node "$file"
+          echo 'CLOUD_PREFLIGHT=PASS; NO_DEPLOY; NO_PRODUCTION_WRITE'
