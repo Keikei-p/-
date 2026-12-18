@@ -132,3 +132,35 @@ test('journal CAS conflict prevents further mutation',async()=>{const f=journalF
 test('journal ambiguous create never retries or adopts claim',async()=>{const f=journalFixture(),j=f.make();f.failAfterWrite();await assert.rejects(j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),/ambiguous/);assert.equal(await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),false);assert.equal(await f.make().claimOnce(f.planSha,f.proof.ownerApprovalSha256),false)});
 test('journal readback failure holds claim',async()=>{const f=journalFixture(),j=f.make();f.failRead();await assert.rejects(j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),/JOURNAL_READ_500/);assert.equal(await j.claimOnce(f.planSha,f.proof.ownerApprovalSha256),false)});
 test('core with durable journal never repeats ambiguous publish',async()=>{const f=journalFixture();f.deps.journal=f.make();f.deps.hosting.publishVersion=async()=>{f.calls.push('PUBLISH');throw Error('ambiguous')};await assert.rejects(f.run(),/ambiguous/);const record=await f.make(false).observe();assert.equal(record.state.phase,'BEFORE_PUBLISH');assert.equal(classifyRecovery(record,{version:{name:f.name}},f.pin),'LIVE_CANDIDATE_REQUIRES_POSTCHECK');f.deps.journal=f.make();await assert.rejects(f.run(),/CLAIM_UNAVAILABLE/);assert.equal(f.calls.filter(x=>x==='PUBLISH').length,1)});
+
+import {createEvidenceVerifier} from './nico-ui-successor-evidence-verifier.mjs';
+function evidenceFixture(){
+  const runnerHead='a'.repeat(40),ownerId=123,stamp='2026-12-18T05:00:00Z',approved='2026-12-18T05:10:00Z',expires='2026-12-18T06:00:00Z';
+  const pass=keys=>Object.fromEntries(keys.map(k=>[k,'PASS']));
+  const common=kind=>({schema:'nico-ui-successor-'+kind+'-v1',candidate:PIN.candidate,planSha256:PLAN_SHA,runnerHead,observedAt:stamp,result:'PASS'});
+  const docs={
+    review:{...common('review'),reviewer:'Muse',independentOfImplementation:true,blockingFindings:[],checks:pass(['releaseCore','hostingScope','journalCAS','evidenceValidation','recovery','noUnauthorizedWrite'])},
+    accountQA:{...common('accountQA'),realAccounts:true,candidateRawSha256:PIN.newIndexRawSha256,environment:'ISOLATED_CANDIDATE_REAL_AUTH',productionBusinessWrites:0,checks:pass(['ownerLogin','partnerLogin','distinctAccounts','sharedDashboard','sharedEntry','partnerCountRead','financeBoundary','roleBoundary','existingHistoryPreserved'])},
+    cost:{...common('cost'),billingVerified:true,recurringCostAdded:false,validUntil:expires,incurredJpy:100,remainingWithRollbackJpy:200,billingEvidenceSha256:sha('fixture-billing')},
+    functionsRules:{...common('functionsRules'),liveReadOnlyVerified:true,functionsUnchanged:true,rulesUnchanged:true,baselineRelease:PIN.baselineRelease,completedFunctionStages:11,liveInventorySha256:sha('fixture-inventory'),rulesEvidenceSha256:sha('fixture-rules')}
+  };
+  const approval={schema:'nico-ui-successor-owner-approval-v1',candidate:PIN.candidate,planSha256:PLAN_SHA,runnerHead,approvedForRelease:true,recurringCostAdded:false,approvedCeilingJpy:300,approvedAt:approved,expiresAt:expires};
+  function make({changeApproval=x=>x,changeComment=x=>x,changeBytes=x=>x,now=()=>Date.parse('2026-12-18T05:20:00Z')}={}){
+    const bytes=Object.fromEntries(Object.entries(docs).map(([k,v])=>[k,Buffer.from(JSON.stringify(v))]));
+    const evidence=Object.fromEntries(Object.entries(bytes).map(([k,v])=>[k,{object:'nico-release-control/ui-successor/evidence/'+PLAN_SHA+'/'+k+'.json',generation:'100',sha256:sha(v)}]));
+    const body=JSON.stringify(changeApproval({...approval,evidence}));
+    const c={id:ownerId,user:{login:'Keikei-p',type:'User'},issue_url:'https://api.github.com/repos/Keikei-p/-/issues/832',created_at:approved,body};
+    return createEvidenceVerifier({runnerHead,ownerCommentId:ownerId,ownerBodySha256:sha(body),readOwnerComment:async()=>changeComment(c),readPrivateEvidence:async ref=>changeBytes(bytes[ref.object.split('/').at(-1).replace('.json','')]),now});
+  }
+  return {docs,make};
+}
+test('exact new human-authorized approval and four pinned mock evidence documents accepted',async()=>{const f=evidenceFixture(),p=await f.make()();assert.equal(p.ownerVerified,true);assert.equal(p.realCandidateAccountQAVerified,true);assert.equal(p.planSha256,PLAN_SHA)});
+test('approval rejects wrong author, old comment and edited body',async()=>{const f=evidenceFixture();for(const changeComment of [c=>({...c,user:{login:'other',type:'User'}}),c=>({...c,id:124}),c=>({...c,body:c.body+' '})])await assert.rejects(f.make({changeComment})(),/OWNER_COMMENT_UNVERIFIED/)});
+test('approval rejects wrong candidate or runner',async()=>{const f=evidenceFixture();for(const changeApproval of [a=>({...a,candidate:'b'.repeat(40)}),a=>({...a,runnerHead:'b'.repeat(40)}),a=>({...a,approvedForRelease:false})])await assert.rejects(f.make({changeApproval})(),/NEW_OWNER_APPROVAL_REQUIRED/)});
+test('approval rejects expired or future authority',async()=>{const f=evidenceFixture();for(const stamp of ['2026-12-18T06:01:00Z','2026-12-18T05:01:00Z'])await assert.rejects(f.make({now:()=>Date.parse(stamp)})(),/APPROVAL_EXPIRED_OR_FUTURE/)});
+test('approval rejects changed private bytes and out of scope object',async()=>{const f=evidenceFixture();await assert.rejects(f.make({changeBytes:b=>Buffer.concat([b,Buffer.from(' ')])})(),/EVIDENCE_HASH_MISMATCH/);await assert.rejects(f.make({changeApproval:a=>({...a,evidence:{...a.evidence,review:{...a.evidence.review,object:'old-release.json'}}})})(),/EVIDENCE_PIN_INVALID/)});
+test('approval cannot substitute mock accounts or hide missing finance check',async()=>{const f=evidenceFixture();f.docs.accountQA.realAccounts=false;await assert.rejects(f.make()(),/REAL_CANDIDATE_QA_REQUIRED/);f.docs.accountQA.realAccounts=true;delete f.docs.accountQA.checks.financeBoundary;await assert.rejects(f.make()(),/REAL_CANDIDATE_QA_REQUIRED/)});
+test('approval rejects prior preflight audit as final release review',async()=>{const f=evidenceFixture();f.docs.review.schema='nico-rr006-cloud-preflight-review-v1';await assert.rejects(f.make()(),/EVIDENCE_BINDING_MISMATCH review/)});
+test('approval rejects cost exceeding ceiling or stale billing',async()=>{const f=evidenceFixture();f.docs.cost.remainingWithRollbackJpy=201;await assert.rejects(f.make()(),/COST_EVIDENCE_INVALID/);f.docs.cost.remainingWithRollbackJpy=200;f.docs.cost.validUntil='2026-12-18T05:15:00Z';await assert.rejects(f.make()(),/COST_EVIDENCE_INVALID/)});
+test('approval rejects changed live functions or rules',async()=>{const f=evidenceFixture();f.docs.functionsRules.rulesUnchanged=false;await assert.rejects(f.make()(),/FUNCTIONS_RULES_EVIDENCE_INVALID/)});
+test('approval rejects future or mismatched evidence even with matching byte hash',async()=>{const f=evidenceFixture();f.docs.accountQA.observedAt='2026-12-18T05:11:00Z';await assert.rejects(f.make()(),/EVIDENCE_BINDING_MISMATCH accountQA/);f.docs.accountQA.observedAt='2026-12-18T05:00:00Z';f.docs.accountQA.runnerHead='b'.repeat(40);await assert.rejects(f.make()(),/EVIDENCE_BINDING_MISMATCH accountQA/)});
